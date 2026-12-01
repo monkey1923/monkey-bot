@@ -201,7 +201,8 @@ def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate)
             (item_id,)).fetchone()
     return dict(updated)
 
-\nclass ActivityCreate(BaseModel):
+
+class ActivityCreate(BaseModel):
     account_id: str
     activity_type: Literal['stamina', 'rally', 'event_points', 'upgrade', 'note']
     amount: float | None = Field(default=None, ge=0, le=1_000_000_000_000)
