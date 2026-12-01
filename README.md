@@ -62,13 +62,15 @@ API endpoints:
 - `GET /api/rotation/queue` — inspect tasks (optional `status_filter`).
 - `POST /api/rotation/reserve` — atomically reserve due tasks within a 10–20
   concurrency ceiling.
+- `POST /api/rotation/queue/{item_id}/heartbeat` — renew a live reservation's
+  15-minute lease.
 - `PATCH /api/rotation/queue/{item_id}` — pause, requeue, or complete a task.
 
 Reservations have a 15-minute lease. Expired reservations are returned to the
 queue the next time the reserve endpoint runs. **Reservations do not start or
 stop Android instances.** Android provisioning, lifecycle control, continuous
-worker heartbeat/lease renewal, and runtime concurrency enforcement remain
-future work. Do not treat a reservation as proof that an instance is running.
+Android lifecycle control and runtime concurrency enforcement remain future
+work. The lease heartbeat is an API primitive; no worker is currently installed. Do not treat a reservation as proof that an instance is running.
 
 ## Scheduled maintenance
 
