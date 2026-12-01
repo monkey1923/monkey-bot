@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS rotation_queue (
  status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','reserved','paused','completed')),
  due_at TEXT NOT NULL,
  reserved_at TEXT,
+ lease_expires_at TEXT,
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
@@ -86,3 +87,6 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN heartbeat_token_hash TEXT')
         if 'runtime_seen_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
+        queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
+        if 'lease_expires_at' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
