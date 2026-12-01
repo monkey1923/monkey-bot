@@ -202,6 +202,26 @@ def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate)
     return dict(updated)
 
 
+
+@app.post('/api/rotation/queue/{item_id}/heartbeat')
+def renew_rotation_reservation(item_id: str):
+    """Renew the 15-minute reservation lease for a live external worker."""
+    current = now()
+    lease_expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    with connect() as db:
+        row = db.execute('SELECT id,status FROM rotation_queue WHERE id=?',
+                         (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Rotation queue item not found')
+        if row['status'] != 'reserved':
+            raise HTTPException(409, 'Only reserved queue items can renew a lease')
+        db.execute('''UPDATE rotation_queue SET lease_expires_at=?,updated_at=?
+            WHERE id=? AND status='reserved' ''',
+            (lease_expires, current, item_id))
+        updated = db.execute('SELECT id,status,reserved_at,lease_expires_at,updated_at '
+                             'FROM rotation_queue WHERE id=?', (item_id,)).fetchone()
+    return dict(updated)
+
 class ActivityCreate(BaseModel):
     account_id: str
     activity_type: Literal['stamina', 'rally', 'event_points', 'upgrade', 'note']
