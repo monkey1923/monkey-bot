@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monkey Bot · Account Policies</title>
+<style>
+:root{color-scheme:dark;--bg:#10150f;--panel:#1a2318;--line:#34432f;--text:#edf2e8;--muted:#aab7a0;--green:#a6c96a;--yellow:#e4c66b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}header{padding:24px max(20px,calc((100% - 1050px)/2));background:#151d13;border-bottom:1px solid var(--line)}h1{margin:0;font-size:25px}header p,.muted{color:var(--muted)}main{max-width:1050px;margin:24px auto;padding:0 18px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px;margin-bottom:16px}h2{font-size:18px;margin:0 0 14px}label{display:block;margin:9px 0}input,select,button{font:inherit;border-radius:8px;padding:10px 12px;border:1px solid var(--line);background:#111910;color:var(--text)}button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:pointer}button.secondary{background:#34432f;color:var(--text)}.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.checks{display:flex;gap:18px;flex-wrap:wrap}.checks label{display:flex;gap:8px;align-items:center}.checks input{width:auto}.stats{display:flex;gap:20px;flex-wrap:wrap;color:var(--muted)}.stats strong{color:var(--green)}.slots{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px}.slot{border:1px solid var(--line);border-radius:9px;padding:8px;text-align:center}.slot label{font-size:12px;color:var(--muted);margin:0 0 5px}.slot input{width:100%;padding:8px 4px;text-align:center}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}#message{min-height:22px;color:var(--yellow)}a{color:var(--green)}@media(max-width:650px){.row{grid-template-columns:1fr}.slots{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header><h1>🐒 Monkey Bot · Account Policies</h1><p>Per-account daily activity and 48-nest Queen milestone tracking · planning only</p></header>
+<main>
+<section class="panel">
+<h2>Dashboard access</h2>
+<form id="token-form"><div class="row"><input id="api-token" type="password" autocomplete="off" placeholder="API access token" required><button>Unlock</button></div></form>
+<p class="muted">Uses the same tab-session token as the main dashboard. <a href="/">Back to Control Center</a></p>
+</section>
+<p id="message" role="status"></p>
+<section class="panel">
+<h2>Select account</h2>
+<select id="account" style="width:100%"><option value="">Unlock dashboard first</option></select>
+</section>
+<section class="panel">
+<h2>Daily activity and upgrade eligibility</h2>
+<div class="checks">
+<label><input type="checkbox" id="daily"> Daily activity enabled</label>
+<label><input type="checkbox" id="collect"> Collect resources</label>
+<label><input type="checkbox" id="train"> Train</label>
+<label><input type="checkbox" id="upgrade"> Upgrade this account</label>
+</div>
+<div class="row">
+<label>Priority (1 = highest)
+<select id="priority"><option value="1">1 · Highest</option><option value="2">2</option><option value="3">3 · Normal</option><option value="4">4</option><option value="5">5 · Lowest</option></select>
+</label>
+<label>Tracked nests
+<input value="48 (fixed)" disabled></label>
+</div>
+<div class="actions"><button id="save-policy" type="button">Save account policy</button></div>
+<p class="muted">Daily collection and training remain separate from upgrades. Only accounts you explicitly enable are eligible for upgrade planning.</p>
+</section>
+<section class="panel">
+<h2>Queen progression</h2>
+<div class="stats">
+<span>Current stage: <strong id="stage">—</strong></span>
+<span>Completed: <strong id="completed">—</strong>/48</span>
+<span>Remaining: <strong id="remaining">—</strong></span>
+<span>Upgrade status: <strong id="upgrade-status">—</strong></span>
+</div>
+<p class="muted">All 48 nests must reach each milestone in order: Q15 → Q24 → Q37 → Q40. At Q15, move the nests to their designated states yourself before confirming the next stage. Once all 48 reach Q40, upgrades are permanently locked for this account.</p>
+<div id="slots" class="slots"></div>
+<div class="actions"><button id="save-progress" type="button">Save all 48 nest levels</button></div>
+<div id="stage-transition" style="margin-top:18px">
+<label id="state-move-wrap" style="display:none"><input type="checkbox" id="state-move"> I have manually moved these nests to their designated states.</label>
+<button id="advance-stage" type="button">Advance to next Queen milestone</button>
+</div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let token=sessionStorage.getItem('monkeyBotApiToken')||'';
+$('api-token').value=token;
+function message(value){$('message').textContent=value}
+async function api(path,options={}){const r=await fetch(path,{...options,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,...(options.headers||{})}});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||'Request failed');return data}
+async function loadAccounts(){const accounts=await api('/api/accounts');$('account').innerHTML='<option value="">Choose an account</option>'+accounts.map(a=>'<option value="'+a.id+'">'+escapeHtml(a.label)+' · '+escapeHtml(a.game_server||'No server')+'</option>').join('')}
+function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function makeSlots(nests){$('slots').innerHTML=Array.from({length:48},(_,index)=>{const slot=index+1;const item=nests.find(n=>n.nest_number===slot);return '<div class="slot"><label for="nest-'+slot+'">Nest '+slot+'</label><input id="nest-'+slot+'" data-nest="'+slot+'" type="number" min="1" max="99" value="'+(item?item.queen_level:1)+'" inputmode="numeric" aria-label="Nest '+slot+' Queen level"></div>'}).join('')}
+async function loadAccount(){const id=$('account').value;if(!id)return;const [policy,progress]=await Promise.all([api('/api/accounts/'+encodeURIComponent(id)+'/policy'),api('/api/accounts/'+encodeURIComponent(id)+'/nest-progress')]);$('daily').checked=policy.daily_enabled;$('collect').checked=policy.collect_enabled;$('train').checked=policy.train_enabled;$('upgrade').checked=policy.upgrade_enabled;$('priority').value=policy.priority;makeSlots(progress.nests);renderProgress(policy,progress)}
+function renderProgress(policy,progress){$('stage').textContent='Q'+progress.upgrade_stage;$('completed').textContent=progress.completed_nests;$('remaining').textContent=progress.remaining_nests;$('upgrade-status').textContent=policy.upgrade_locked?'Permanently locked':policy.upgrades_should_run?'Enabled':'Paused / not eligible';$('advance-stage').disabled=policy.upgrade_locked||!policy.upgrade_enabled||!progress.complete;$('advance-stage').textContent=progress.upgrade_stage===40?'Q40 is final — no further upgrades':'Advance to Q'+({15:24,24:37,37:40}[progress.upgrade_stage]||'—');$('state-move-wrap').style.display=progress.upgrade_stage===15?'block':'none';$('state-move').checked=false}
+$('token-form').addEventListener('submit',async e=>{e.preventDefault();token=$('api-token').value;sessionStorage.setItem('monkeyBotApiToken',token);try{await loadAccounts();message('Dashboard unlocked.')}catch(err){message(err.message)}});
+$('account').addEventListener('change',()=>loadAccount().catch(err=>message(err.message)));
+$('save-policy').addEventListener('click',async()=>{const id=$('account').value;if(!id)return message('Choose an account first.');try{const result=await api('/api/accounts/'+encodeURIComponent(id)+'/policy',{method:'PUT',body:JSON.stringify({daily_enabled:$('daily').checked,collect_enabled:$('collect').checked,train_enabled:$('train').checked,upgrade_enabled:$('upgrade').checked,target_nest_count:48,target_queen_level:15,priority:Number($('priority').value)})});message('Account policy saved.');await loadAccount()}catch(err){message(err.message)}});
+$('save-progress').addEventListener('click',async()=>{const id=$('account').value;if(!id)return message('Choose an account first.');const fields=[...document.querySelectorAll('[data-nest]')];try{for(const field of fields){const level=Number(field.value);if(!Number.isInteger(level)||level<1||level>99)throw new Error('Every nest must have a Queen level from 1 to 99.');await api('/api/accounts/'+encodeURIComponent(id)+'/nest-progress/'+field.dataset.nest,{method:'PUT',body:JSON.stringify({queen_level:level})})}message('All 48 nest levels saved.');await loadAccount()}catch(err){message(err.message)}});
+$('advance-stage').addEventListener('click',async()=>{const id=$('account').value;if(!id)return message('Choose an account first.');const current=$('stage').textContent;if(current==='Q15'&&!$('state-move').checked)return message('Confirm that you have moved the nests to their designated states first.');if(!confirm('Advance this account to the next Queen milestone?'))return;try{await api('/api/accounts/'+encodeURIComponent(id)+'/advance-upgrade-stage',{method:'POST',body:JSON.stringify({confirm_state_move:$('state-move').checked})});message('Queen milestone advanced.');await loadAccount()}catch(err){message(err.message)}});
+if(token){loadAccounts().then(()=>message('Choose an account to manage.')).catch(err=>message('Unlock failed: '+err.message))}
+</script>
+</body>
+</html>
