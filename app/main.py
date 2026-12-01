@@ -1,5 +1,5 @@
 """Monkey Bot API for account registry and activity logging."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 from pathlib import Path
@@ -144,8 +144,14 @@ def list_rotation_queue(status_filter: str | None = None):
 def reserve_rotation_batch(payload: RotationReserveRequest):
     """Reserve available queue slots atomically; this does not start Android instances."""
     current = now()
+    lease_expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        # Recover reservations abandoned by a worker or host that stopped checking in.
+        db.execute('''UPDATE rotation_queue SET status='queued',reserved_at=NULL,
+            lease_expires_at=NULL,updated_at=?
+            WHERE status='reserved' AND lease_expires_at IS NOT NULL AND lease_expires_at<=?''',
+            (current, current))
         reserved_count = db.execute(
             "SELECT COUNT(*) FROM rotation_queue WHERE status='reserved'").fetchone()[0]
         if reserved_count > payload.max_concurrent:
@@ -160,9 +166,10 @@ def reserve_rotation_batch(payload: RotationReserveRequest):
             ids = [row['id'] for row in candidates]
             if ids:
                 placeholders = ','.join('?' for _ in ids)
-                db.execute(f'''UPDATE rotation_queue SET status='reserved',reserved_at=?,updated_at=?
+                db.execute(f'''UPDATE rotation_queue SET status='reserved',reserved_at=?,
+                    lease_expires_at=?,updated_at=?
                     WHERE id IN ({placeholders}) AND status='queued' ''',
-                    (current, current, *ids))
+                    (current, lease_expires, current, *ids))
         rows = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
             FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
             JOIN android_instances i ON i.id=q.instance_id
@@ -186,8 +193,9 @@ def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate)
             raise HTTPException(409, 'Completed queue items cannot be changed')
         if row['status'] not in {'queued', 'reserved', 'paused'}:
             raise HTTPException(409, 'Queue item cannot be changed from its current state')
-        db.execute('''UPDATE rotation_queue SET status=?,reserved_at=NULL,updated_at=? WHERE id=?''',
-                   (payload.status, current, item_id))
+        db.execute('''UPDATE rotation_queue SET status=?,reserved_at=NULL,
+            lease_expires_at=NULL,updated_at=? WHERE id=?''',
+            (payload.status, current, item_id))
         updated = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
             FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
             JOIN android_instances i ON i.id=q.instance_id WHERE q.id=?''',
