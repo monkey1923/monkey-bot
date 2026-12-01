@@ -34,7 +34,7 @@ jobs:
 
           html = Path("app/static/index.html").read_text(encoding="utf-8")
           scripts = re.findall(
-              r"<script(?:\\s[^>]*)?>(.*?)</script>",
+              r"<script[^>]*>(.*?)</script>",
               html,
               flags=re.IGNORECASE | re.DOTALL,
           )
