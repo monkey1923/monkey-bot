@@ -63,6 +63,8 @@ def _policy_state(db, account_id: str):
         for k in DEFAULT_POLICY
     }
     stage = 15 if row is None else row["upgrade_stage"]
+    # Report the active milestone, not the original Q15 bootstrap value.
+    values["target_queen_level"] = stage
     locked = False if row is None else bool(row["upgrade_locked"])
     progress = _progress(db, account_id, stage)
     return values, stage, locked, row, progress
