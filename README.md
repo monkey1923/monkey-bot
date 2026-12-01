@@ -13,7 +13,7 @@ The current core includes:
 - Account-to-instance assignments with database-enforced one-active-assignment limits, release controls, retained assignment history, active-account-only checks, and online-instance-only assignment checks.
 - Browser dashboard for registering accounts and instances, viewing records, managing lifecycle statuses, and viewing connection diagnostics. The dashboard refreshes diagnostics manually or every 60 seconds while visible.
 - Account activity log for stamina, rallies, event points, upgrades, and notes, with timezone-aware ISO 8601 timestamps.
-- Per-account planning policies: daily activity, collection, training, optional upgrade eligibility, all 48 nest slots tracked individually, a fixed Queen Level 15 target, automatic completion status when all 48 reach Q15, and priority (1–5). These are configuration records only; no gameplay action is executed.
+- Per-account planning policies: daily activity, collection, training, optional upgrade eligibility, all 48 nest slots tracked individually, and staged Queen progression through Q15 → Q24 → Q37 → Q40 with priority (1–5). The Q15 → Q24 transition requires explicit confirmation that the user moved the nests to their designated states. Reaching Q40 on all 48 nests permanently locks upgrades for that account. These are configuration/progress records only; no gameplay action is executed.
 - Activity summary endpoint with grouped counts, summed amounts, and latest activity timestamps.
 - Host heartbeat API and Linux-side heartbeat client.
 - Separate Android runtime heartbeat API and a Python client intended for Termux. The client checks for Android environment markers and refuses to start on an ordinary Linux/ChromeOS environment. This is a best-effort platform check, not proof that the game is running.
@@ -70,7 +70,9 @@ The command prints a JSON summary. Configure the scheduler only after the databa
 - `POST /api/accounts`, `GET /api/accounts`, and `PATCH /api/accounts/{account_id}/status` (`active`, `paused`, or `archived`)
 - `POST /api/instances`, `GET /api/instances`, `PATCH /api/instances/{instance_id}/status` (`planned`, `provisioning`, `online`, `offline`, or `error`), `POST /api/instances/{instance_id}/heartbeat` (host agent), and `POST /api/instances/{instance_id}/runtime-heartbeat` (Android-side component); `POST /api/instances/health/reconcile` (optional `stale_after_seconds`, 30–86400; defaults to 300)
 - `POST /api/assignments` (requires an active account and online instance), `GET /api/assignments`, `POST /api/assignments/{assignment_id}/release`, and `GET /api/assignments/history` (optional `limit`, 1–500)
-- `GET /api/accounts/{account_id}/policy` and `PUT /api/accounts/{account_id}/policy` (planning-only daily/collect/train/upgrade flags, 48 nest slots and Queen Level 15 completion target, and priority)
+- `GET /api/accounts/{account_id}/policy` and `PUT /api/accounts/{account_id}/policy` (planning-only daily/collect/train/upgrade flags, 48 nest slots, and priority)
+- `GET /api/accounts/{account_id}/nest-progress` and `PUT /api/accounts/{account_id}/nest-progress/{nest_number}` (record the Queen level for each of the 48 nest slots)
+- `POST /api/accounts/{account_id}/advance-upgrade-stage` (advance only after all 48 nests reach the current stage: Q15 → Q24 → Q37 → Q40; Q15 → Q24 requires `{\"confirm_state_move\": true}` after the user manually moves the nests to their designated states; Q40 permanently locks upgrades)
 - `POST /api/activity` and `GET /api/activity` (optional `account_id`, `limit` query parameters)
 - `GET /api/activity/summary` (optional `account_id` query parameter)
 
