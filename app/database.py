@@ -69,3 +69,13 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN heartbeat_token_hash TEXT')
         if 'runtime_seen_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
+
+        connection.execute("""CREATE TABLE IF NOT EXISTS account_policies (
+            account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            daily_enabled INTEGER NOT NULL DEFAULT 1 CHECK(daily_enabled IN (0,1)),
+            collect_enabled INTEGER NOT NULL DEFAULT 1 CHECK(collect_enabled IN (0,1)),
+            train_enabled INTEGER NOT NULL DEFAULT 1 CHECK(train_enabled IN (0,1)),
+            upgrade_enabled INTEGER NOT NULL DEFAULT 0 CHECK(upgrade_enabled IN (0,1)),
+            target_nest_count INTEGER NOT NULL DEFAULT 48 CHECK(target_nest_count BETWEEN 1 AND 48),
+            priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5)
+        )""")
