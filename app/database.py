@@ -76,6 +76,17 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             collect_enabled INTEGER NOT NULL DEFAULT 1 CHECK(collect_enabled IN (0,1)),
             train_enabled INTEGER NOT NULL DEFAULT 1 CHECK(train_enabled IN (0,1)),
             upgrade_enabled INTEGER NOT NULL DEFAULT 0 CHECK(upgrade_enabled IN (0,1)),
-            target_nest_count INTEGER NOT NULL DEFAULT 48 CHECK(target_nest_count BETWEEN 1 AND 48),
+            target_nest_count INTEGER NOT NULL DEFAULT 48 CHECK(target_nest_count = 48),
+            target_queen_level INTEGER NOT NULL DEFAULT 15 CHECK(target_queen_level = 15),
             priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 5)
+        )""")
+        policy_columns = {row['name'] for row in connection.execute('PRAGMA table_info(account_policies)')}
+        if 'target_queen_level' not in policy_columns:
+            connection.execute("ALTER TABLE account_policies ADD COLUMN target_queen_level INTEGER NOT NULL DEFAULT 15 CHECK(target_queen_level = 15)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS account_nest_progress (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            nest_number INTEGER NOT NULL CHECK(nest_number BETWEEN 1 AND 48),
+            queen_level INTEGER NOT NULL DEFAULT 1 CHECK(queen_level BETWEEN 1 AND 99),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(account_id, nest_number)
         )""")
