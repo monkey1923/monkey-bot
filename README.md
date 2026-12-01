@@ -37,7 +37,7 @@ export MONKEY_BOT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_ur
 uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/` for the dashboard, `http://127.0.0.1:8000/docs` for interactive API documentation, and `http://127.0.0.1:8000/health` for the health check.
+Open `http://127.0.0.1:8000/` for the control center, `http://127.0.0.1:8000/account-policies.html` for per-account activity settings and 48-nest Queen milestone tracking, `http://127.0.0.1:8000/docs` for interactive API documentation, and `http://127.0.0.1:8000/health` for the health check.
 
 Install the development dependencies and run tests with:
 
