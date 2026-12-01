@@ -12,7 +12,7 @@ The current core includes:
 - SQLite account and Android-instance registry, including additive schema migrations.
 - Account-to-instance assignments with database-enforced one-active-assignment limits, release controls, retained assignment history, active-account-only checks, and online-instance-only assignment checks.
 - Browser dashboard for registering accounts and instances, viewing records, managing lifecycle statuses, and viewing connection diagnostics. The dashboard refreshes diagnostics manually or every 60 seconds while visible.
-- Account activity log for stamina, rallies, event points, upgrades, and notes, with timezone-aware ISO 8601 timestamps.
+- Account activity log for stamina, rallies, event points, upgrades, and notes, with timezone-aware ISO 8601 timestamps.\n- Per-account planning policies: daily activity, collection, training, optional upgrade eligibility, target nest count (1–48), and priority (1–5). These are configuration records only; no gameplay action is executed.
 - Activity summary endpoint with grouped counts, summed amounts, and latest activity timestamps.
 - Host heartbeat API and Linux-side heartbeat client.
 - Separate Android runtime heartbeat API and a Python client intended for Termux. The client checks for Android environment markers and refuses to start on an ordinary Linux/ChromeOS environment. This is a best-effort platform check, not proof that the game is running.
@@ -69,7 +69,7 @@ The command prints a JSON summary. Configure the scheduler only after the databa
 - `POST /api/accounts`, `GET /api/accounts`, and `PATCH /api/accounts/{account_id}/status` (`active`, `paused`, or `archived`)
 - `POST /api/instances`, `GET /api/instances`, `PATCH /api/instances/{instance_id}/status` (`planned`, `provisioning`, `online`, `offline`, or `error`), `POST /api/instances/{instance_id}/heartbeat` (host agent), and `POST /api/instances/{instance_id}/runtime-heartbeat` (Android-side component); `POST /api/instances/health/reconcile` (optional `stale_after_seconds`, 30–86400; defaults to 300)
 - `POST /api/assignments` (requires an active account and online instance), `GET /api/assignments`, `POST /api/assignments/{assignment_id}/release`, and `GET /api/assignments/history` (optional `limit`, 1–500)
-- `POST /api/activity` and `GET /api/activity` (optional `account_id`, `limit` query parameters)
+- `GET /api/accounts/{account_id}/policy` and `PUT /api/accounts/{account_id}/policy` (planning-only daily/collect/train/upgrade flags, target nest count, and priority)\n- `POST /api/activity` and `GET /api/activity` (optional `account_id`, `limit` query parameters)
 - `GET /api/activity/summary` (optional `account_id` query parameter)
 
 Activity types: `stamina`, `rally`, `event_points`, `upgrade`, and `note`.
@@ -134,7 +134,7 @@ Bearer-token authentication protects API data routes and API documentation. This
 1. Core registry and configuration (implemented).
 2. Browser dashboard (initial local version implemented; syntax fix merged).
 3. Account activity and event tracking (initial logging implemented).
-4. Account and instance lifecycle management (statuses, assignment release/history, and connection diagnostics implemented).
+4. Account and instance lifecycle management (statuses, assignment release/history, and connection diagnostics implemented).\n5. Per-account activity policy configuration (daily collection/training for all selected accounts, upgrades opt-in per account, 1–48 target nests, and priority levels; planning only).
 5. Android runtime provisioning and safe remote access.
 6. Bounded instance rotation with persistent queue/recovery and verified lifecycle control.
 7. Per-instance VPN configuration and health monitoring.
