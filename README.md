@@ -62,12 +62,13 @@ The API supports:
   reserve available due tasks without exceeding the selected reservation cap.
 - `PATCH /api/rotation/queue/{item_id}` to pause, requeue, or complete a task.
 
-Reservations are persisted and count against the concurrency ceiling until
-they are requeued, paused, or completed. A worker must explicitly release or
-complete each reservation. **This API does not start or stop Android instances**;
+Reservations are persisted and count against the concurrency ceiling. Each
+reservation has a 15-minute lease; an expired reservation is automatically
+returned to the queue the next time the reserve endpoint runs. A worker should
+complete or requeue a task before its lease expires. **This API does not start or stop Android instances**;
 it is a durable scheduling/coordination layer only. Provisioning, Android
-lifecycle control, reservation recovery after worker crashes, and actual
-runtime enforcement remain future work. Do not treat a reservation as proof
+lifecycle control, a continuous worker heartbeat/lease renewal, Android lifecycle control, and
+actual runtime enforcement remain future work. Do not treat a reservation as proof
 that an instance is running.
 
 ## Scheduled maintenance
