@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
 from .maintenance import reconcile_stale_instances
+from .account_policy import router as account_policy_router
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
@@ -413,6 +414,8 @@ def activity_summary(account_id: str | None = None, activity_type: str | None = 
         'total_amount': totals['total_amount'],
         'by_account_and_type': [dict(row) for row in rows],
     }
+
+app.include_router(account_policy_router)
 
 # Keep the dashboard mount last so it cannot shadow API routes.
 app.mount('/', StaticFiles(directory=Path(__file__).parent / 'static', html=True), name='dashboard')
