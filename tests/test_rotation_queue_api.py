@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.database import connect
 
 
 class RotationQueueApiTests(unittest.TestCase):
@@ -70,6 +71,23 @@ class RotationQueueApiTests(unittest.TestCase):
         )
         self.assertEqual(low.status_code, 422)
         self.assertEqual(high.status_code, 422)
+
+    def test_expired_reservation_is_requeued_and_recovered(self):
+        self.create_queue_items(1)
+        first = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
+        self.assertEqual(first.status_code, 200)
+        item_id = first.json()["reserved"][0]["id"]
+        with connect(self.db_path) as db:
+            db.execute(
+                "UPDATE rotation_queue SET lease_expires_at=? WHERE id=?",
+                ("2000-01-01T00:00:00+00:00", item_id),
+            )
+        recovered = self.client.post(
+            "/api/rotation/reserve", json={}, headers=self.headers,
+        )
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()["reserved_count"], 1)
+        self.assertEqual(recovered.json()["reserved"][0]["id"], item_id)
 
     def test_queue_item_can_be_paused_and_requeued(self):
         self.create_queue_items(1)
