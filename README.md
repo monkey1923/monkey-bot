@@ -14,7 +14,7 @@ The foundation includes:
 - Browser dashboard for registering accounts and instances, viewing records, creating assignments, changing lifecycle statuses, and viewing each instance's last check-in. The connection diagnostics panel supports manual refresh and automatically polls every 60 seconds while the dashboard tab is visible and unlocked.
 - Account activity log for stamina, rallies, event points, upgrades, and notes, with timezone-aware ISO 8601 timestamps.
 - Activity summary endpoint with grouped counts, summed amounts, and latest activity timestamps.
-- API tests covering registry operations and activity logging.
+- API tests covering registry operations, activity logging, and persistent rotation-queue reservations.
 
 A host-agent heartbeat API lets the Linux-side agent check in, mark its instance online, and record its last-seen time. A separate Android runtime heartbeat endpoint records check-ins from a component running inside Android; host-agent check-ins alone never mark the Android runtime verified. A manual reconciliation endpoint and dashboard control mark heartbeat-managed instances offline after 300 seconds without a check-in. The reconciliation logic is also available as a command-line maintenance runner that can be scheduled with cron or a hosting provider's scheduler. The app does not schedule reconciliation automatically. A prototype Termux-compatible Android-side runtime check-in client is included; it must be installed and run manually inside the Android environment. It is not a native APK, Android background service, or automatic boot integration. VPN integration and scheduling workers are not implemented. API bearer-token authentication now protects data endpoints and interactive API documentation. Hosting is not assumed to be provisioned. Tests are present but should be run in a clean local environment before deployment.
 
@@ -42,6 +42,30 @@ python -m unittest discover -s tests -v
 ```
 
 GitHub Actions runs the same test command on pushes and pull requests.
+
+## Bounded instance rotation (planning and queue API)
+
+The rotation planner supports up to 500 saved instance IDs. It defaults to 10
+simultaneous reservations and permits an operator-selected ceiling from 10 to
+20. Each planning batch is limited to a 15-minute window.
+
+The persistent queue stores account/instance task assignments, task type
+(`daily` or `upgrade`), priority (1–10), due time, and lifecycle status.
+The API supports:
+
+- `POST /api/rotation/queue` to add a task.
+- `GET /api/rotation/queue` (optional `status_filter`) to inspect the queue.
+- `POST /api/rotation/reserve` with `max_concurrent` (10–20) to atomically
+  reserve available due tasks without exceeding the selected reservation cap.
+- `PATCH /api/rotation/queue/{item_id}` to pause, requeue, or complete a task.
+
+Reservations are persisted and count against the concurrency ceiling until
+they are requeued, paused, or completed. A worker must explicitly release or
+complete each reservation. **This API does not start or stop Android instances**;
+it is a durable scheduling/coordination layer only. Provisioning, Android
+lifecycle control, reservation recovery after worker crashes, and actual
+runtime enforcement remain future work. Do not treat a reservation as proof
+that an instance is running.
 
 ## Scheduled maintenance
 
