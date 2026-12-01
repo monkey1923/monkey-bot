@@ -186,11 +186,8 @@ def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate)
             raise HTTPException(409, 'Completed queue items cannot be changed')
         if row['status'] not in {'queued', 'reserved', 'paused'}:
             raise HTTPException(409, 'Queue item cannot be changed from its current state')
-        reserved_at = current if payload.status == 'reserved' else None
-        if payload.status == 'reserved':
-            raise HTTPException(422, 'Reservations are created only by the atomic reserve endpoint')
-        db.execute('''UPDATE rotation_queue SET status=?,reserved_at=?,updated_at=? WHERE id=?''',
-                   (payload.status, reserved_at, current, item_id))
+        db.execute('''UPDATE rotation_queue SET status=?,reserved_at=NULL,updated_at=? WHERE id=?''',
+                   (payload.status, current, item_id))
         updated = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
             FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
             JOIN android_instances i ON i.id=q.instance_id WHERE q.id=?''',
