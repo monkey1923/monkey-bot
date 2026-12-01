@@ -9,29 +9,33 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 MAX_SAVED_INSTANCES = 500
-MAX_CONCURRENT_INSTANCES = 10
+MIN_CONCURRENT_INSTANCES = 10
+DEFAULT_CONCURRENT_INSTANCES = 10
+MAX_CONCURRENT_INSTANCES = 20
 MAX_SESSION_MINUTES = 15
 
 
 def plan_rotation_batches(
     instance_ids: Iterable[str],
     *,
-    max_concurrent: int = MAX_CONCURRENT_INSTANCES,
+    max_concurrent: int = DEFAULT_CONCURRENT_INSTANCES,
     session_minutes: int = MAX_SESSION_MINUTES,
 ) -> list[dict[str, object]]:
-    """Split saved instance IDs into ordered batches of at most 10.
+    """Split up to 500 saved IDs into ordered batches of 10–20.
 
-    Each batch is assigned a maximum run window of at most 15 minutes.
-    The caller is responsible for stopping a batch before starting the next.
+    The default is 10 simultaneous instances. The operator may raise the
+    ceiling to 20. Each batch receives a maximum 15-minute planning window;
+    the caller must enforce stop-before-next-batch behavior at runtime.
     """
     ids = list(instance_ids)
     if len(ids) > MAX_SAVED_INSTANCES:
         raise ValueError(f"at most {MAX_SAVED_INSTANCES} saved instances are supported")
     if len(ids) != len(set(ids)):
         raise ValueError("instance IDs must be unique")
-    if not 1 <= max_concurrent <= MAX_CONCURRENT_INSTANCES:
+    if not MIN_CONCURRENT_INSTANCES <= max_concurrent <= MAX_CONCURRENT_INSTANCES:
         raise ValueError(
-            f"max_concurrent must be between 1 and {MAX_CONCURRENT_INSTANCES}"
+            f"max_concurrent must be between {MIN_CONCURRENT_INSTANCES} "
+            f"and {MAX_CONCURRENT_INSTANCES}"
         )
     if not 1 <= session_minutes <= MAX_SESSION_MINUTES:
         raise ValueError(
