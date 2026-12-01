@@ -184,6 +184,8 @@ def advance_upgrade_stage(account_id: str, payload: StageAdvanceRequest):
             raise HTTPException(409, "Configure the account policy before advancing its upgrade stage")
         if locked or stage == 40:
             raise HTTPException(409, "Q40 is the final stage; upgrades are permanently locked")
+        if not values["upgrade_enabled"]:
+            raise HTTPException(409, "Upgrade planning is disabled for this account")
         if not progress["complete"]:
             raise HTTPException(409, f"All 48 nests must reach Q{stage} before advancing")
         if stage == 15 and not payload.confirm_state_move:
