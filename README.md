@@ -51,6 +51,9 @@ simultaneous reservations and permits an operator-selected ceiling from 10 to
 
 The persistent queue stores account/instance task assignments, task type
 (`daily` or `upgrade`), priority (1–10), due time, and lifecycle status.
+A browser interface is available at `/rotation.html` and is linked from the
+main control center. It uses the same session-only API token.
+
 The API supports:
 
 - `POST /api/rotation/queue` to add a task.
