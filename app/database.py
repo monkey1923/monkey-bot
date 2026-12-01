@@ -45,6 +45,24 @@ CREATE TABLE IF NOT EXISTS account_activity (
 );
 CREATE INDEX IF NOT EXISTS account_activity_recent
  ON account_activity(account_id, occurred_at DESC);
+CREATE TABLE IF NOT EXISTS rotation_queue (
+ id TEXT PRIMARY KEY,
+ account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ task_type TEXT NOT NULL DEFAULT 'daily' CHECK(task_type IN ('daily','upgrade')),
+ priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 10),
+ status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','reserved','paused','completed')),
+ due_at TEXT NOT NULL,
+ reserved_at TEXT,
+ lease_expires_at TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rotation_queue_due
+ ON rotation_queue(status, due_at, priority DESC, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
+ ON rotation_queue(account_id, instance_id, task_type)
+ WHERE status IN ('queued','reserved','paused');
 """
 
 def database_path() -> Path:
@@ -69,3 +87,6 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN heartbeat_token_hash TEXT')
         if 'runtime_seen_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
+        queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
+        if 'lease_expires_at' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
