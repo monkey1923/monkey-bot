@@ -82,6 +82,25 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(queued.status_code, 200)
         self.assertEqual(queued.json()["status"], "queued")
 
+    def test_reserved_task_can_renew_its_lease(self):
+        self.create_queue_items(1)
+        reserved = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
+        item_id = reserved.json()["reserved"][0]["id"]
+        before = reserved.json()["reserved"][0]["lease_expires_at"]
+        renewed = self.client.post(
+            f"/api/rotation/queue/{item_id}/heartbeat", headers=self.headers,
+        )
+        self.assertEqual(renewed.status_code, 200)
+        self.assertGreaterEqual(renewed.json()["lease_expires_at"], before)
+
+    def test_queued_task_cannot_renew_a_lease(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        response = self.client.post(
+            f"/api/rotation/queue/{item['id']}/heartbeat", headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+
     def test_expired_reservation_is_requeued_and_recovered(self):
         self.create_queue_items(1)
         first = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
