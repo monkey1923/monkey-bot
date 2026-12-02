@@ -1096,6 +1096,8 @@ def observe_showdown_quest_offers(event_id: str, payload: ShowdownQuestOfferBatc
     with connect() as db:
         if not db.execute('SELECT id FROM showdown_events WHERE id=?', (event_id,)).fetchone():
             raise HTTPException(404, 'Showdown event not found')
+        # Each request is a complete board snapshot; omitted offers expire.
+        db.execute('UPDATE showdown_quest_offers SET available=0 WHERE event_id=?', (event_id,))
         for item in payload.offers:
             db.execute(
                 """INSERT INTO showdown_quest_offers
