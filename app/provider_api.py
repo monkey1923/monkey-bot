@@ -986,3 +986,19 @@ def swipe_instance_screen(instance_id: str, payload: SwipeRequest):
         "from": [payload.x1, payload.y1], "to": [payload.x2, payload.y2],
         "duration_ms": payload.duration_ms,
     }
+
+
+@router.get("/api/instances/{instance_id}/showdown-ocr")
+def get_instance_showdown_ocr(instance_id: str):
+    """OCR a verified live screenshot and return review-only quest candidates."""
+    image, _ = _screen_capture(instance_id)
+    try:
+        from .showdown_ocr import QuestOCRUnavailable, read_quest_board
+        return read_quest_board(image)
+    except ImportError as exc:
+        raise HTTPException(501, "Install the optional Pillow/pytesseract dependencies and Tesseract executable") from exc
+    except Exception as exc:
+        from .showdown_ocr import QuestOCRUnavailable
+        if isinstance(exc, QuestOCRUnavailable):
+            raise HTTPException(501, str(exc)) from exc
+        raise
