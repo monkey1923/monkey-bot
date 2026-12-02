@@ -130,16 +130,23 @@ class RotationWorker:
                     ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
                 (current, *task_types, slots),
             ).fetchall()
-        started: list[str] = []
-        for row in rows:
-            try:
-                self.lifecycle.start(row["id"])
-                started.append(row["id"])
-            except ProviderError:
-                # Leave the queue item queued. Provider reconciliation can
-                # repair the environment without losing the scheduled task.
-                continue
-        return started
+        # Provider start calls are independent; issue them concurrently so a
+        # large configured pool is not serialized behind one slow boot request.
+        with ThreadPoolExecutor(
+            max_workers=min(self.max_concurrent, len(rows) or 1),
+            thread_name_prefix="monkey-bot-start",
+        ) as executor:
+            outcomes = list(executor.map(self._start_environment, rows))
+        return [instance_id for instance_id in outcomes if instance_id is not None]
+
+    def _start_environment(self, row: Any) -> str | None:
+        try:
+            self.lifecycle.start(row["id"])
+            return row["id"]
+        except ProviderError:
+            # Leave the queue item queued. Reconciliation can repair the
+            # environment without losing its scheduled task.
+            return None
 
     def _reconcile_stale_online_instances(self) -> None:
         """Inspect only stale online records before deciding which hosts to wake.
