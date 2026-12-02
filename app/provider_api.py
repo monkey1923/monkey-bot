@@ -268,7 +268,13 @@ def list_provider_capacity():
             "SELECT provider_name,COUNT(*) AS persisted_resources "
             "FROM provider_resources GROUP BY provider_name"
         ).fetchall()
+        report_rows = db.execute(
+            "SELECT provider_name,status,reported_at,kvm_available,docker_available "
+            "FROM provider_host_reports"
+        ).fetchall()
     persisted = {row["provider_name"]: row["persisted_resources"] for row in rows}
+    reports = {row["provider_name"]: dict(row) for row in report_rows}
+    now = datetime.now(timezone.utc)
     with connect() as db:
         fleet_resources = db.execute(
             "SELECT COUNT(*) FROM provider_resources WHERE simulated=0"
@@ -295,6 +301,26 @@ def list_provider_capacity():
                 pass
         if live_count is not None:
             used = live_count
+        report = reports.get(name)
+        heartbeat_age = None
+        heartbeat_status = "missing"
+        heartbeat_healthy = not name.startswith("docker-android-")
+        if report is not None:
+            try:
+                heartbeat_age = max(
+                    0, int((now - datetime.fromisoformat(report["reported_at"])).total_seconds())
+                )
+            except (TypeError, ValueError):
+                heartbeat_age = None
+            heartbeat_status = (
+                report["status"] if heartbeat_age is not None and heartbeat_age <= 90
+                else "stale"
+            )
+            heartbeat_healthy = (
+                heartbeat_status == "online"
+                and bool(report["kvm_available"])
+                and bool(report["docker_available"])
+            )
         hosts.append({
             "provider_name": name,
             "persistent_instances": provider.capabilities.persistent_instances,
@@ -305,13 +331,14 @@ def list_provider_capacity():
             "available_slots": (
                 max(0, limit - used) if limit is not None else None
             ),
+            "heartbeat_status": heartbeat_status,
+            "heartbeat_age_seconds": heartbeat_age,
+            "heartbeat_healthy": heartbeat_healthy,
             "eligible_for_auto_placement": (
                 provider.capabilities.persistent_instances
                 and limit is not None and limit > 0
-                and live_count is not None
-                if callable(count_reader) else
-                provider.capabilities.persistent_instances
-                and limit is not None and limit > 0
+                and (live_count is not None if callable(count_reader) else True)
+                and heartbeat_healthy
             ),
         })
     return {
