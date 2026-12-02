@@ -261,11 +261,11 @@ def list_provider_host_reports():
     for row in rows:
         item = dict(row)
         try:
-            age = max(0, int((now - datetime.fromisoformat(row["reported_at"])).total_seconds()))
+            age = int((now - datetime.fromisoformat(row["reported_at"])).total_seconds())
         except (TypeError, ValueError):
             age = None
         item["age_seconds"] = age
-        item["fresh"] = age is not None and age <= 90
+        item["fresh"] = age is not None and 0 <= age <= 90
         item["effective_status"] = (
             row["status"] if item["fresh"] else "stale"
         )
@@ -331,13 +331,13 @@ def list_provider_capacity():
         heartbeat_healthy = not _is_docker_android_provider(name)
         if report is not None:
             try:
-                heartbeat_age = max(
-                    0, int((now - datetime.fromisoformat(report["reported_at"])).total_seconds())
+                heartbeat_age = int(
+                    (now - datetime.fromisoformat(report["reported_at"])).total_seconds()
                 )
             except (TypeError, ValueError):
                 heartbeat_age = None
             heartbeat_status = (
-                report["status"] if heartbeat_age is not None and heartbeat_age <= 90
+                report["status"] if heartbeat_age is not None and 0 <= heartbeat_age <= 90
                 else "stale"
             )
             heartbeat_healthy = (
