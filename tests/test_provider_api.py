@@ -272,6 +272,32 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ("real-android-test", b"fake-apk-content"),
         )
 
+    def test_recover_skips_restart_when_android_is_already_healthy(self):
+        class HealthyHost(SimulatedAndroidProvider):
+            name = "healthy-recovery-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="healthy-emulator",
+                    state="running", region=region, simulated=False,
+                )
+            def android_status(self, external_id):
+                return {"android_boot_completed": True}
+            def restart(self, external_id):
+                raise AssertionError("healthy emulator must not be restarted")
+        register_provider(HealthyHost())
+        profile = self.client.post("/api/instances", json={"name": "healthy-recovery"}).json()
+        provisioned = self.client.post(
+            f"/api/instances/{profile['id']}/provision",
+            json={"provider_name": "healthy-recovery-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        response = self.client.post(f"/api/instances/{profile['id']}/recover")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["recovery_performed"])
+        self.assertTrue(response.json()["android_boot_verified"])
+        self.assertIn("already healthy", response.json()["message"])
+
     def test_verify_android_app_endpoint_reports_package_manager_result(self):
         class VerifyingHost(SimulatedAndroidProvider):
             name = "verifying-android-host"
