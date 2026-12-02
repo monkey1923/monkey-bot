@@ -154,6 +154,30 @@ The installer does not provision a VM, install Android, or deploy the Monkey Bot
 
 Bearer-token authentication protects API data routes and API documentation. This is a single shared admin token, not multi-user or role-based authorization. Per-instance tokens are stored as hashes on the server. Local client installers still need encrypted OS-backed secret storage before production use. Keep the service local until HTTPS, firewall restrictions, secure secret handling, and deployment hardening are configured. Never expose it directly to the public internet.
 
+### Opt-in rotation worker scheduler (development foundation)
+
+The API can run the bounded rotation worker on a background thread when
+explicitly enabled. It is disabled by default and creates no provider resources
+on its own. Configure it with:
+
+```bash
+export MONKEY_BOT_ENABLE_ROTATION_WORKER=1
+export MONKEY_BOT_ROTATION_MAX_CONCURRENT=10
+export MONKEY_BOT_ROTATION_INTERVAL_SECONDS=15
+```
+
+The concurrency setting must be 10–20 and the polling interval 5–300 seconds.
+The worker is stopped during application shutdown. Its status is available at
+`GET /api/rotation/worker` (requires the API bearer token). If the setting is
+omitted, the endpoint reports `enabled: false`.
+
+**Important:** no Ant Legion daily, Queen upgrade, or rally UI handlers are
+registered yet. An enabled scheduler with no handlers is deliberately inert:
+it will not wake Android instances, reserve queue items, or perform game
+actions. The scheduler is an orchestration foundation, not a claim that
+gameplay automation is ready. Do not enable it on a production host until
+compatible Android runtime and game handlers have been validated.
+
 ## Planned stages
 
 1. Core registry and configuration (implemented).
