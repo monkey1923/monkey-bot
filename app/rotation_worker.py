@@ -37,6 +37,10 @@ def _iso(value: datetime) -> str:
     return value.isoformat()
 
 
+class _NeedsOperatorReview(Exception):
+    """Internal signal for a handler that safely declined to act."""
+
+
 class RotationWorker:
     """One bounded worker tick; safe to invoke repeatedly from a scheduler."""
 
@@ -328,7 +332,25 @@ class RotationWorker:
                 or runtime["runtime_seen_at"] < cutoff
             ):
                 raise ProviderError("Android runtime heartbeat expired before task dispatch")
-            handler(task, provider, task["external_id"])
+            outcome = handler(task, provider, task["external_id"])
+            if isinstance(outcome, Mapping):
+                outcome_status = str(outcome.get("status", "completed")).strip().lower()
+                outcome_reason = str(outcome.get("reason", "Handler requested operator review"))[:500]
+                if outcome_status == "needs_review":
+                    raise _NeedsOperatorReview(outcome_reason)
+                if outcome_status == "retry":
+                    raise RuntimeError(outcome_reason)
+                if outcome_status != "completed":
+                    raise ValueError(f"Unsupported handler outcome status: {outcome_status}")
+        except _NeedsOperatorReview as exc:
+            try:
+                self.lifecycle.stop(task["instance_id"])
+            except Exception:
+                self.cleanup_failures.append(task["instance_id"])
+            self._pause_for_review(task["id"], task["reserved_at"], str(exc))
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
+            return task["id"], "needs_review"
         except Exception as exc:
             try:
                 self.lifecycle.stop(task["instance_id"])
@@ -372,6 +394,18 @@ class RotationWorker:
         thread = Thread(target=renew, name=f"monkey-bot-lease-{item_id}", daemon=True)
         thread.start()
         return stopped, thread
+    def _pause_for_review(self, item_id: str, reserved_at: str, reason: str) -> None:
+        """Pause a task when a handler cannot safely determine what to do."""
+        current = _iso(_now())
+        message = f"Needs operator review: {reason}"[:500]
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE rotation_queue SET status='paused',last_error=?,
+                   reserved_at=NULL,lease_expires_at=NULL,updated_at=?
+                   WHERE id=? AND status='reserved' AND reserved_at=?""",
+                (message, current, item_id, reserved_at),
+            )
+
     def _record_failure(self, item_id: str, reserved_at: str, error: Exception) -> None:
         """Back off failed work and pause it after a bounded number of attempts."""
         current_dt = _now()
