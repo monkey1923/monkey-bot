@@ -215,6 +215,9 @@ one named data volume per registered instance, passes through the host KVM
 device, and mounts the volume at the emulator's persistent data directory.
 Start/stop operations retain the container and volume; they do not delete the
 Android profile. No ADB or VNC port is published to the host by this adapter.
+The adapter's tap/swipe/key/text/screenshot methods use `docker exec` to
+control the emulator from inside its container. They do not connect a physical
+phone to the Chromebook.
 
 Set `MONKEY_BOT_ANDROID_IMAGE` to override the default image
 (`budtmo/docker-android:emulator_14.0`). The host must have Docker, a Linux
