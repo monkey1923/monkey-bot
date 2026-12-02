@@ -52,7 +52,7 @@ GitHub Actions runs the same test command on pushes and pull requests.
 The rotation planner supports up to 500 saved instance IDs, defaults to 10
 simultaneous reservations, and permits an operator-selected ceiling up to 20.
 The persistent queue stores account/instance task assignments, task type
-(`daily` or `upgrade`), priority (1–10), due time, and lifecycle status.
+(`daily`, `upgrade`, or `rally`), priority (1–10), due time, and lifecycle status.
 The browser interface is available at `/rotation.html` and is linked from the
 main control center.
 
