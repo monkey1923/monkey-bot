@@ -138,6 +138,72 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(response.json()["provider_name"], "host-west")
         self.assertEqual(west.created, 1)
 
+    def test_auto_placement_rejects_docker_host_without_fresh_heartbeat(self):
+        class DockerHost:
+            name = "docker-android-east"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def _managed_container_count(self):
+                return 0
+            def provision(self, *, name, region=None):
+                return ProviderInstance(self.name, "external-1", "stopped", region=region)
+            def start(self, external_id):
+                raise AssertionError("not used")
+            def stop(self, external_id):
+                raise AssertionError("not used")
+            def get_instance(self, external_id):
+                raise AssertionError("not used")
+        register_provider(DockerHost())
+        instance = self.client.post("/api/instances", json={"name": "no-heartbeat"}).json()
+        response = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "auto"},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("No configured real emulator host", response.json()["detail"])
+
+    def test_auto_placement_skips_degraded_docker_host_until_healthy_heartbeat(self):
+        class DockerHost:
+            name = "docker-android-east"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def _managed_container_count(self):
+                return 0
+            def provision(self, *, name, region=None):
+                return ProviderInstance(self.name, "external-1", "stopped", region=region)
+            def start(self, external_id):
+                raise AssertionError("not used")
+            def stop(self, external_id):
+                raise AssertionError("not used")
+            def get_instance(self, external_id):
+                raise AssertionError("not used")
+        register_provider(DockerHost())
+        heartbeat = {
+            "provider_name": "docker-android-east",
+            "status": "degraded",
+            "kvm_available": False,
+            "docker_available": True,
+        }
+        self.assertEqual(
+            self.client.post("/api/provider-hosts/heartbeat", json=heartbeat).status_code,
+            200,
+        )
+        instance = self.client.post("/api/instances", json={"name": "degraded-host"}).json()
+        rejected = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "auto"},
+        )
+        self.assertEqual(rejected.status_code, 409)
+        heartbeat.update({"status": "online", "kvm_available": True})
+        self.assertEqual(
+            self.client.post("/api/provider-hosts/heartbeat", json=heartbeat).status_code,
+            200,
+        )
+        accepted = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "auto"},
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json()["provider_name"], "docker-android-east")
+
     def test_host_status_reports_no_configured_host_without_inventing_capacity(self):
         response = self.client.get("/api/provider-host-status")
         self.assertEqual(response.status_code, 200)
