@@ -83,7 +83,11 @@ Monkey Bot then selects the least-loaded configured real host with known free
 capacity and makes a fresh placement decision for each instance in a batch.
 Docker hosts are skipped if their live managed-container count cannot be read.
 The authenticated `GET /api/providers/capacity` endpoint reports per-host
-persisted allocations, live container counts, and remaining slots.
+persisted allocations, live container counts, and remaining slots. Provisioning reservations are counted transactionally against both
+each provider's configured limit and the global 500-real-emulator ceiling, so
+parallel requests cannot simply overbook the same database-tracked fleet slots.
+The capacity response includes provisioned, in-flight, and remaining fleet totals.
+
 
 
 ## Android emulator platform (the BlueStacks / LDPlayer-style layer)
