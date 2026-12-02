@@ -95,7 +95,7 @@ class ProviderLifecycleService:
             )
 
         try:
-            resource = provider.provision(name=instance["name"], region=region)
+            resource = provider.provision(name=instance["name"], region=region, instance_id=instance_id)
         except Exception as exc:
             with connect(self.db_path) as db:
                 db.execute(
