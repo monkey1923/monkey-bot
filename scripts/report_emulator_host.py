@@ -53,7 +53,7 @@ def collect_metrics(provider_name: str) -> dict:
 
     docker_ok, docker_version = _command(["docker", "info", "--format", "{{.ServerVersion}}"])
     count_ok, container_ids = _command([
-        "docker", "ps", "-aq", "--filter", "label=com.monkey-bot.managed=true"
+        "docker", "ps", "-q", "--filter", "label=com.monkey-bot.managed=true"
     ])
     active_containers = len([line for line in container_ids.splitlines() if line]) if count_ok else 0
     kvm_path = Path("/dev/kvm")
