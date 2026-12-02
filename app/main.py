@@ -247,7 +247,7 @@ def generate_account_rotation_plan():
                FROM accounts a
                JOIN assignments x ON x.account_id=a.id AND x.released_at IS NULL
                JOIN android_instances i ON i.id=x.instance_id
-               WHERE a.status='active' AND i.status IN ('online','planned','provisioning')"""
+               WHERE a.status='active'"""
         ).fetchall()
         for row in rows:
             tasks = []
