@@ -1083,12 +1083,16 @@ class ShowdownQuestOfferItem(BaseModel):
 
 
 class ShowdownQuestOfferBatch(BaseModel):
+    # OCR output is never trusted directly; the operator must explicitly confirm the board.
+    confirmed_by_operator: bool
     offers: list[ShowdownQuestOfferItem] = Field(min_length=1, max_length=500)
 
 
 @app.put('/api/showdown/events/{event_id}/quest-offers')
 def observe_showdown_quest_offers(event_id: str, payload: ShowdownQuestOfferBatch):
-    """Store an observed quest-board snapshot; never claims, clears, or accepts offers."""
+    """Store an operator-confirmed quest-board snapshot; never claims, clears, or accepts offers."""
+    if payload.confirmed_by_operator is not True:
+        raise HTTPException(422, 'Quest offers require explicit operator confirmation')
     offer_ids = [item.offer_id.strip() for item in payload.offers]
     if any(not offer_id for offer_id in offer_ids) or len(set(offer_ids)) != len(offer_ids):
         raise HTTPException(422, 'Offer IDs must be non-empty and unique')
@@ -1113,7 +1117,8 @@ def observe_showdown_quest_offers(event_id: str, payload: ShowdownQuestOfferBatc
         'event_id': event_id, 'observed_offers': len(payload.offers),
         'available_offers': sum(1 for item in payload.offers if item.available),
         'observed_at': observed_at,
-        'board_control': 'R4-managed; offers are observed only, never claimed, cleared, or accepted',
+        'board_control': 'R4-managed; operator-confirmed offers only; never claimed, cleared, or accepted',
+        'confirmed_by_operator': True,
     }
 
 
