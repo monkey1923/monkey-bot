@@ -172,6 +172,23 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertIsNone(host["resource_limited_slot_estimate"])
         self.assertFalse(host["heartbeat_healthy"])
 
+    def test_auto_provision_requires_heartbeat_for_default_docker_android_host(self):
+        class DefaultDockerHost:
+            name = "docker-android"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def _managed_container_count(self):
+                return 0
+        register_provider(DefaultDockerHost())
+        instance = self.client.post(
+            "/api/instances", json={"name": "default-docker-no-heartbeat"}
+        ).json()
+        response = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "auto"},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("verified free provider capacity", response.json()["detail"])
+
     def test_auto_provision_chooses_least_loaded_real_host(self):
         class HostProvider:
             capabilities = ProviderCapabilities(True, True, False, 4)
