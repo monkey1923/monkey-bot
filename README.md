@@ -141,10 +141,15 @@ support a large emulator farm. Android's own emulator documentation confirms
 that accelerated Linux emulation relies on KVM; without acceleration,
 performance is unsuitable for assuming 160 concurrent game sessions.
 
-The planned platform layers are: (1) emulator host provisioning and health
-checks; (2) persistent emulator creation/start/stop; (3) app installation and
-manual first-run setup; (4) remote screen/ADB access through Monkey Bot; and
-(5) a measured capacity scheduler that only enables concurrency the host
+The implemented Android runtime foundation now includes persistent
+container creation, start/stop, Android framework boot polling, Play Store
+package-presence checks, screenshots and ADB control through Docker contexts.
+The authenticated `GET /api/instances/{id}/android-status` endpoint reports
+Android boot and Play Store presence separately; Play Store presence is not a
+claim of certification or Ant Legion compatibility. Android startup waits up
+to `MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS` (default 180 seconds). The next
+Android milestones are APK/app installation workflow, interactive first-run
+setup, and an end-to-end real-host test before any fleet scaling. the host
 actually sustains. We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
 or provisioned by this repository.
