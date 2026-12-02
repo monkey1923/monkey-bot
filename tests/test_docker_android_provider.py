@@ -101,6 +101,32 @@ class DockerAndroidProviderTests(unittest.TestCase):
                 provider.provision(name="underpowered-host")
         runner.assert_not_called()
 
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    @patch("app.docker_android_provider.os.access", return_value=True)
+    def test_host_status_reports_docker_kvm_and_limited_scope(self, _access, _exists):
+        provider = DockerAndroidProvider(runner=Mock(return_value=result("27.5.1\\n")))
+        status = provider.host_status()
+        self.assertTrue(status["docker_available"])
+        self.assertEqual(status["docker_server_version"], "27.5.1")
+        self.assertTrue(status["kvm_exists"])
+        self.assertTrue(status["kvm_accessible"])
+        self.assertTrue(status["single_emulator_preflight_passed"])
+        self.assertIn("does not establish", status["capacity_note"])
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=False)
+    @patch("app.docker_android_provider.os.access", return_value=False)
+    def test_host_status_fails_closed_without_kvm_or_docker(self, _access, _exists):
+        provider = DockerAndroidProvider(runner=Mock(
+            side_effect=ProviderError("Docker daemon unavailable")
+        ))
+        status = provider.host_status()
+        self.assertFalse(status["docker_available"])
+        self.assertFalse(status["kvm_exists"])
+        self.assertFalse(status["single_emulator_preflight_passed"])
+        self.assertTrue(any("KVM device" in item for item in status["blockers"]))
+        self.assertEqual(status["docker_error"], "Docker daemon unavailable")
+
     def test_rejects_invalid_container_identifier(self):
         provider = DockerAndroidProvider(runner=Mock())
         with self.assertRaises(ProviderError):
