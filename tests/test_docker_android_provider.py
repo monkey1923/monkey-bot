@@ -44,6 +44,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             result(expected_id + "\n"),
             result(expected_id + "|account-123|true|" + expected_id + "-data\n"),
             result(expected_id + "-data:/home/androidusr\n"),
+            result("true|account-123\n"),
             result("running\n"),
         ])
         provider = DockerAndroidProvider(runner=runner, max_instances=1)
@@ -53,7 +54,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             )
         self.assertEqual(recovered.external_id, expected_id)
         self.assertEqual(recovered.state, "running")
-        self.assertEqual(runner.call_count, 4)
+        self.assertEqual(runner.call_count, 5)
         self.assertIn("label=com.monkey-bot.instance-id=account-123",
                       runner.call_args_list[0].args[0])
 
