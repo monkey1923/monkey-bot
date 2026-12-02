@@ -87,7 +87,7 @@ class RotationWorker:
             if not slots:
                 return []
             rows = db.execute(
-                """SELECT DISTINCT i.id,p.provider_name,p.provider_state,p.simulated
+                """SELECT DISTINCT i.id,q.task_type,p.provider_name,p.provider_state,p.simulated
                    FROM rotation_queue q
                    JOIN accounts a ON a.id=q.account_id
                    JOIN android_instances i ON i.id=q.instance_id
@@ -100,6 +100,7 @@ class RotationWorker:
                    ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
                 (current, slots),
             ).fetchall()
+            rows = [row for row in rows if row['task_type'] in self.handlers]
         started: list[str] = []
         for row in rows:
             try:
