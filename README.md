@@ -167,7 +167,9 @@ export MONKEY_BOT_ROTATION_INTERVAL_SECONDS=15
 ```
 
 The concurrency setting must be 10–20 and the polling interval 5–300 seconds.
-The worker is stopped during application shutdown. Its status is available at
+The worker performs its first tick immediately after startup, then waits for the
+configured interval between subsequent ticks. The worker is stopped during
+application shutdown. Its status is available at
 `GET /api/rotation/worker` (requires the API bearer token). If the setting is
 omitted, the endpoint reports `enabled: false`.
 
