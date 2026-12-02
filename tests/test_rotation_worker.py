@@ -85,6 +85,35 @@ class RotationWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_stale_online_record_is_reconciled_before_restarting_stopped_provider(self):
+        old = "2000-01-01T00:00:00+00:00"
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (old, old),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        # The provider stopped outside Monkey Bot while the database retained
+        # an old online flag and stale cached provider state.
+        self.provider.states["external-1"] = "stopped"
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path
+        )
+        self.assertEqual(worker.start_due_environments(), ["instance-1"])
+        self.assertEqual(self.provider.started, ["external-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                """SELECT i.status,i.runtime_seen_at,p.provider_state
+                   FROM android_instances i JOIN provider_resources p
+                   ON p.instance_id=i.id WHERE i.id='instance-1'"""
+            ).fetchone()
+        self.assertEqual(row["status"], "offline")
+        self.assertIsNone(row["runtime_seen_at"])
+        self.assertEqual(row["provider_state"], "running")
+
     def test_starts_due_persistent_instance_but_does_not_claim_android_is_online(self):
         worker = RotationWorker(
             self.registry, {"daily": lambda *_: None}, db_path=self.db_path
