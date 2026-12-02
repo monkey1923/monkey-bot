@@ -384,6 +384,15 @@ class DockerAndroidProvider:
             raise ProviderError(
                 "Docker persistent data volume failed verification; manual reconciliation required"
             )
+        volume_labels = self._run([
+            "volume", "inspect", "--format",
+            "{{index .Labels "com.monkey-bot.managed"}}|{{index .Labels "com.monkey-bot.instance-id"}}",
+            expected_volume,
+        ]).stdout.strip()
+        if volume_labels != f"true|{instance_id}":
+            raise ProviderError(
+                "Docker volume ownership labels failed verification; manual reconciliation required"
+            )
         return self.get_instance(external_id)
 
     def find_instance(self, instance_id: str) -> ProviderInstance | None:
