@@ -173,6 +173,17 @@ class ShowdownEventCreate(BaseModel):
     ends_at: str = Field(min_length=20, max_length=40)
 
 
+class ShowdownNestProgressItem(BaseModel):
+    nest_id: str = Field(min_length=1, max_length=120)
+    points: int = Field(ge=0, le=1000000)
+    instance_id: str | None = None
+    last_quest: str | None = Field(default=None, max_length=160)
+
+
+class ShowdownNestProgressBatch(BaseModel):
+    nests: list[ShowdownNestProgressItem] = Field(min_length=1, max_length=500)
+
+
 class ShowdownNestProgressUpdate(BaseModel):
     points: int = Field(ge=0, le=1000000)
     instance_id: str | None = None
@@ -264,6 +275,56 @@ def update_showdown_nest_progress(
             (event_id, nest_id.strip()[:120])
         ).fetchone()
     return dict(row)
+
+
+@app.put('/api/showdown/events/{event_id}/progress/batch')
+def update_showdown_progress_batch(
+    event_id: str, payload: ShowdownNestProgressBatch
+):
+    """Record up to 500 independently observed nest results in one transaction."""
+    nest_ids = [item.nest_id.strip() for item in payload.nests]
+    if any(not nest_id for nest_id in nest_ids) or len(set(nest_ids)) != len(nest_ids):
+        raise HTTPException(422, 'Batch nest IDs must be non-empty and unique')
+    current = now()
+    with connect() as db:
+        event = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        if not event:
+            raise HTTPException(404, 'Showdown event not found')
+        instance_ids = {item.instance_id for item in payload.nests if item.instance_id}
+        if instance_ids:
+            placeholders = ','.join('?' for _ in instance_ids)
+            found = {row['id'] for row in db.execute(
+                f'SELECT id FROM android_instances WHERE id IN ({placeholders})',
+                tuple(instance_ids),
+            ).fetchall()}
+            if found != instance_ids:
+                raise HTTPException(404, 'One or more Android instances were not found')
+        for item, nest_id in zip(payload.nests, nest_ids):
+            db.execute(
+                """INSERT INTO showdown_nest_progress
+                   (event_id,nest_id,instance_id,points,last_quest,updated_at)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(event_id,nest_id) DO UPDATE SET
+                     instance_id=COALESCE(excluded.instance_id,showdown_nest_progress.instance_id),
+                     points=excluded.points,last_quest=excluded.last_quest,
+                     updated_at=excluded.updated_at""",
+                (event_id, nest_id, item.instance_id, item.points,
+                 item.last_quest.strip() if item.last_quest else None, current),
+            )
+        summary = db.execute(
+            """SELECT COUNT(*) AS tracked_nests,
+                      SUM(CASE WHEN points>=? THEN 1 ELSE 0 END) AS completed_nests,
+                      SUM(CASE WHEN points<? THEN 1 ELSE 0 END) AS below_target_nests,
+                      COALESCE(SUM(points),0) AS total_points
+               FROM showdown_nest_progress WHERE event_id=?""",
+            (event['target_points'], event['target_points'], event_id),
+        ).fetchone()
+    return {
+        'updated_nests': len(payload.nests),
+        'target_points_per_nest': event['target_points'],
+        'summary': dict(summary),
+        'note': 'Progress recording only; no quests were accepted, completed, or rewards collected.',
+    }
 
 
 @app.get('/api/showdown/events/{event_id}/progress')
