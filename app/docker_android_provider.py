@@ -212,6 +212,23 @@ class DockerAndroidProvider:
     ) -> ProviderInstance:
         if not name.strip():
             raise ValueError("Instance name must not be blank")
+        if instance_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", instance_id):
+                raise ValueError("instance_id must be a valid stable identifier")
+            identity = uuid.uuid5(
+                uuid.NAMESPACE_URL, f"monkey-bot:{self.name}:{instance_id}"
+            ).hex[:24]
+            external_id = f"monkey-android-{identity}"
+            existing = self._find_managed_instance(instance_id)
+            if existing is not None:
+                return existing
+        else:
+            slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
+            external_id = f"monkey-android-{slug}-{uuid4().hex[:8]}"
+
+        # Apply creation-only host checks after recovery lookup: a full or
+        # temporarily resource-constrained host must still recover a container
+        # that already exists and has passed ownership/storage verification.
         if not self.docker_context:
             if not os.path.exists(self.kvm_device):
                 raise ProviderError(
@@ -233,19 +250,6 @@ class DockerAndroidProvider:
                 f"Host emulator limit reached ({managed_count}/{self.max_instances}); "
                 "register another host or raise the limit after capacity testing"
             )
-        if instance_id is not None:
-            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", instance_id):
-                raise ValueError("instance_id must be a valid stable identifier")
-            identity = uuid.uuid5(
-                uuid.NAMESPACE_URL, f"monkey-bot:{self.name}:{instance_id}"
-            ).hex[:24]
-            external_id = f"monkey-android-{identity}"
-            existing = self._find_managed_instance(instance_id)
-            if existing is not None:
-                return existing
-        else:
-            slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
-            external_id = f"monkey-android-{slug}-{uuid4().hex[:8]}"
         volume_name = f"{external_id}-data"
 
         self._run(["volume", "create", volume_name])
