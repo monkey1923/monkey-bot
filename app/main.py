@@ -167,6 +167,18 @@ class RotationQueueStatusUpdate(BaseModel):
     status: Literal['queued', 'paused', 'completed']
 
 
+class ShowdownEventCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    starts_at: str = Field(min_length=20, max_length=40)
+    ends_at: str = Field(min_length=20, max_length=40)
+
+
+class ShowdownNestProgressUpdate(BaseModel):
+    points: int = Field(ge=0, le=1000000)
+    instance_id: str | None = None
+    last_quest: str | None = Field(default=None, max_length=160)
+
+
 class RecoveryRequestCreate(BaseModel):
     instance_id: str
     reason: str = Field(min_length=3, max_length=500)
@@ -179,6 +191,110 @@ class RecoveryReview(BaseModel):
 
 class RotationReserveRequest(BaseModel):
     max_concurrent: int = Field(default=160, ge=1, le=160)
+
+
+@app.post('/api/showdown/events', status_code=status.HTTP_201_CREATED)
+def create_showdown_event(payload: ShowdownEventCreate):
+    """Create a seven-day Showdown tracker; R4s retain control of the quest board."""
+    try:
+        starts = datetime.fromisoformat(payload.starts_at.replace('Z', '+00:00'))
+        ends = datetime.fromisoformat(payload.ends_at.replace('Z', '+00:00'))
+    except ValueError as exc:
+        raise HTTPException(422, 'Showdown timestamps must be ISO 8601') from exc
+    if starts.tzinfo is None or ends.tzinfo is None or ends <= starts:
+        raise HTTPException(422, 'Showdown timestamps need timezones and end after start')
+    if ends - starts != timedelta(days=7):
+        raise HTTPException(422, 'Showdown events must be exactly seven days long')
+    event_id = str(uuid4())
+    current = now()
+    with connect() as db:
+        db.execute(
+            """INSERT INTO showdown_events
+               (id,name,starts_at,ends_at,target_points,status,board_managed_by_r4,created_at,updated_at)
+               VALUES(?,?,?,?,2400,'planned',1,?,?)""",
+            (event_id, payload.name.strip(), starts.isoformat(), ends.isoformat(), current, current)
+        )
+        row = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+    return {**dict(row), 'board_control': 'R4-managed; Monkey Bot does not claim or clear quests'}
+
+
+@app.get('/api/showdown/events')
+def list_showdown_events():
+    with connect() as db:
+        rows = db.execute(
+            """SELECT e.*,
+                 COUNT(p.nest_id) AS tracked_nests,
+                 SUM(CASE WHEN p.points >= e.target_points THEN 1 ELSE 0 END) AS completed_nests,
+                 COALESCE(SUM(p.points),0) AS total_points
+               FROM showdown_events e LEFT JOIN showdown_nest_progress p ON p.event_id=e.id
+               GROUP BY e.id ORDER BY e.starts_at DESC LIMIT 30"""
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.put('/api/showdown/events/{event_id}/nests/{nest_id}')
+def update_showdown_nest_progress(
+    event_id: str, nest_id: str, payload: ShowdownNestProgressUpdate
+):
+    """Record observed points for one nest; 2,400 points completes its target."""
+    current = now()
+    with connect() as db:
+        event = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        if not event:
+            raise HTTPException(404, 'Showdown event not found')
+        if payload.instance_id and not db.execute(
+            'SELECT id FROM android_instances WHERE id=?', (payload.instance_id,)
+        ).fetchone():
+            raise HTTPException(404, 'Android instance not found')
+        db.execute(
+            """INSERT INTO showdown_nest_progress
+               (event_id,nest_id,instance_id,points,last_quest,updated_at)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(event_id,nest_id) DO UPDATE SET
+                 instance_id=COALESCE(excluded.instance_id,showdown_nest_progress.instance_id),
+                 points=excluded.points,last_quest=excluded.last_quest,updated_at=excluded.updated_at""",
+            (event_id, nest_id.strip()[:120], payload.instance_id, payload.points,
+             payload.last_quest.strip() if payload.last_quest else None, current)
+        )
+        row = db.execute(
+            """SELECT p.*,CASE WHEN p.points>=e.target_points THEN 1 ELSE 0 END AS target_met,
+                      MAX(e.target_points-p.points,0) AS points_remaining
+               FROM showdown_nest_progress p JOIN showdown_events e ON e.id=p.event_id
+               WHERE p.event_id=? AND p.nest_id=?""",
+            (event_id, nest_id.strip()[:120])
+        ).fetchone()
+    return dict(row)
+
+
+@app.get('/api/showdown/events/{event_id}/progress')
+def showdown_event_progress(event_id: str):
+    with connect() as db:
+        event = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        if not event:
+            raise HTTPException(404, 'Showdown event not found')
+        summary = db.execute(
+            """SELECT COUNT(*) AS tracked_nests,
+                      SUM(CASE WHEN points>=? THEN 1 ELSE 0 END) AS completed_nests,
+                      SUM(CASE WHEN points<? THEN 1 ELSE 0 END) AS below_target_nests,
+                      COALESCE(SUM(points),0) AS total_points
+               FROM showdown_nest_progress WHERE event_id=?""",
+            (event['target_points'], event['target_points'], event_id)
+        ).fetchone()
+        rows = db.execute(
+            """SELECT nest_id,instance_id,points,last_quest,updated_at,
+                      CASE WHEN points>=? THEN 1 ELSE 0 END AS target_met,
+                      MAX(?-points,0) AS points_remaining
+               FROM showdown_nest_progress WHERE event_id=?
+               ORDER BY target_met ASC,points ASC,nest_id LIMIT 6000""",
+            (event['target_points'], event['target_points'], event_id)
+        ).fetchall()
+    return {
+        'event': dict(event),
+        'target_points_per_nest': 2400,
+        'summary': dict(summary),
+        'nests': [dict(row) for row in rows],
+        'board_control': 'R4-managed; Monkey Bot does not claim, clear, or collect Showdown rewards',
+    }
 
 
 @app.post('/api/recovery/requests', status_code=status.HTTP_201_CREATED)
