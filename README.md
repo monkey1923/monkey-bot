@@ -181,6 +181,17 @@ actions. The scheduler is an orchestration foundation, not a claim that
 gameplay automation is ready. Do not enable it on a production host until
 compatible Android runtime and game handlers have been validated.
 
+### Screenshot and screen-state foundation
+
+Provider-backed instances expose authenticated screenshot and screen-observation
+endpoints. Captures are checked for PNG structure, bounded dimensions, and
+agreement with Android display metrics before being returned. The generic
+screen-state recognizer can classify supplied OCR/accessibility text only when
+all configured evidence groups match unambiguously; otherwise it returns
+`unknown`. It does not perform OCR, contain verified Ant Legion screen
+signatures, or trigger taps. Those require real game captures and validation
+against a compatible Android runtime.
+
 ## Planned stages
 
 1. Core registry and configuration (implemented).
