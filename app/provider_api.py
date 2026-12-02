@@ -715,6 +715,10 @@ class TapRequest(BaseModel):
     y: int = Field(ge=0, le=10000)
 
 
+class TextInputRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9@._+:/ -]+$")
+
+
 class SwipeRequest(BaseModel):
     x1: int = Field(ge=0, le=10000)
     y1: int = Field(ge=0, le=10000)
@@ -791,6 +795,20 @@ def tap_instance_screen(instance_id: str, payload: TapRequest):
     except (ProviderError, ValueError) as exc:
         raise HTTPException(409, f"Android tap failed: {exc}") from exc
     return {"instance_id": instance_id, "action": "tap", "x": payload.x, "y": payload.y}
+
+
+@router.post("/api/instances/{instance_id}/input/text")
+def type_instance_text(instance_id: str, payload: TextInputRequest):
+    """Type operator-entered text into a verified live Android session."""
+    provider, external_id, _ = _verified_control_target(instance_id)
+    type_text = getattr(provider, "type_text", None)
+    if not callable(type_text):
+        raise HTTPException(501, "This provider does not support Android text input")
+    try:
+        type_text(external_id, payload.text)
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Android text input failed: {exc}") from exc
+    return {"instance_id": instance_id, "action": "type_text", "characters": len(payload.text)}
 
 
 @router.post("/api/instances/{instance_id}/input/swipe")
