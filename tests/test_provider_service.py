@@ -1,0 +1,69 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.database import connect, initialize_database
+from app.provider_service import ProviderLifecycleService
+from app.providers import ProviderError, ProviderRegistry, SimulatedAndroidProvider
+from app.instance_pool import PoolSnapshot
+
+
+class ProviderLifecycleServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "monkey.sqlite3"
+        initialize_database(self.db_path)
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES('instance-1','pool-001','planned','now','now')"""
+            )
+        self.provider = SimulatedAndroidProvider()
+        registry = ProviderRegistry()
+        registry.register(self.provider)
+        self.service = ProviderLifecycleService(registry, self.db_path)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_provision_start_stop_preserves_resource_and_never_claims_runtime(self):
+        provisioned = self.service.provision("instance-1", "simulated", region="test")
+        self.assertEqual(provisioned["provider_name"], "simulated")
+        self.assertEqual(provisioned["provider_state"], "stopped")
+        self.assertEqual(provisioned["status"], "offline")
+        self.assertEqual(provisioned["simulated"], 1)
+
+        started = self.service.start("instance-1")
+        self.assertEqual(started["provider_state"], "running")
+        self.assertEqual(started["status"], "offline")
+        self.assertIsNone(started["runtime_seen_at"])
+
+        snapshot = PoolSnapshot.from_instances([{
+            "status": started["status"],
+            "runtime_seen_at": started["runtime_seen_at"],
+            "provider_instance_id": started["external_id"],
+            "simulated": bool(started["simulated"]),
+        }])
+        self.assertEqual(snapshot.rotation_ready, 0)
+        self.assertEqual(snapshot.provider_backed, 0)
+
+        stopped = self.service.stop("instance-1")
+        self.assertEqual(stopped["provider_state"], "stopped")
+        self.assertEqual(stopped["status"], "offline")
+        self.assertEqual(stopped["external_id"], provisioned["external_id"])
+
+    def test_unknown_instance_and_unprovisioned_instance_are_rejected(self):
+        with self.assertRaises(ProviderError):
+            self.service.provision("missing", "simulated")
+        with self.assertRaises(ProviderError):
+            self.service.start("instance-1")
+
+    def test_duplicate_provision_is_rejected(self):
+        self.service.provision("instance-1", "simulated")
+        with self.assertRaises(ProviderError):
+            self.service.provision("instance-1", "simulated")
+
+
+if __name__ == "__main__":
+    unittest.main()
