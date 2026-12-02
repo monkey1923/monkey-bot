@@ -1088,6 +1088,10 @@ class ShowdownQuestOfferBatch(BaseModel):
     offers: list[ShowdownQuestOfferItem] = Field(min_length=1, max_length=500)
 
 
+class ShowdownRecommendationBatch(BaseModel):
+    nest_ids: list[str] = Field(min_length=1, max_length=5760)
+
+
 @app.put('/api/showdown/events/{event_id}/quest-offers')
 def observe_showdown_quest_offers(event_id: str, payload: ShowdownQuestOfferBatch):
     """Store an operator-confirmed quest-board snapshot; never claims, clears, or accepts offers."""
@@ -1144,9 +1148,9 @@ def recommend_showdown_quest(event_id: str, nest_id: str):
         offer = db.execute(
             """SELECT offer_id,quest_name,points,observed_at
                FROM showdown_quest_offers
-               WHERE event_id=? AND available=1 AND points>=?
+               WHERE event_id=? AND available=1 AND points>=? AND observed_at>=?
                ORDER BY points ASC,observed_at DESC LIMIT 1""",
-            (event_id,remaining)
+            (event_id,remaining,(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat())
         ).fetchone()
         if not offer:
             return {
@@ -1159,6 +1163,60 @@ def recommend_showdown_quest(event_id: str, nest_id: str):
         'points_remaining':remaining,'target_met':False,
         'recommendation':dict(offer),
         'action_required':'Operator/R4 confirmation; this endpoint does not accept the quest.',
+    }
+
+
+@app.post('/api/showdown/events/{event_id}/recommendations')
+def recommend_showdown_quests_batch(
+    event_id: str, payload: ShowdownRecommendationBatch
+):
+    """Return recommendations for up to 5,760 nests; never accepts quests or collects rewards."""
+    nest_ids = [nest_id.strip() for nest_id in payload.nest_ids]
+    if any(not nest_id for nest_id in nest_ids) or len(set(nest_ids)) != len(nest_ids):
+        raise HTTPException(422, 'Batch nest IDs must be non-empty and unique')
+    cutoff = (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()
+    with connect() as db:
+        event = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        if not event:
+            raise HTTPException(404, 'Showdown event not found')
+        results = []
+        for nest_id in nest_ids:
+            progress = db.execute(
+                'SELECT points FROM showdown_nest_progress WHERE event_id=? AND nest_id=?',
+                (event_id, nest_id),
+            ).fetchone()
+            current_points = progress['points'] if progress else 0
+            remaining = max(0, event['target_points'] - current_points)
+            offer = None
+            if remaining:
+                row = db.execute(
+                    """SELECT offer_id,quest_name,points,observed_at
+                       FROM showdown_quest_offers
+                       WHERE event_id=? AND available=1 AND points>=? AND observed_at>=?
+                       ORDER BY points ASC,observed_at DESC LIMIT 1""",
+                    (event_id, remaining, cutoff),
+                ).fetchone()
+                offer = dict(row) if row else None
+            results.append({
+                'nest_id': nest_id,
+                'current_points': current_points,
+                'points_remaining': remaining,
+                'target_met': remaining == 0,
+                'recommendation': offer,
+                'reason': (
+                    'Nest has already reached the event target.'
+                    if remaining == 0 else
+                    'Operator/R4 review required; this endpoint does not accept the quest.'
+                    if offer else
+                    'No fresh, operator-confirmed available offer meets the remaining points.'
+                ),
+            })
+    return {
+        'event_id': event_id,
+        'target_points_per_nest': event['target_points'],
+        'requested_nests': len(results),
+        'recommendations': results,
+        'board_control': 'R4-managed; recommendations only; no quest acceptance or reward collection',
     }
 
 # Keep the dashboard mount last so it cannot shadow API routes.
