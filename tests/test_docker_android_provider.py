@@ -18,6 +18,11 @@ class DockerAndroidProviderTests(unittest.TestCase):
         )
         capacity_patch.start()
         self.addCleanup(capacity_patch.stop)
+        kvm_access_patch = patch(
+            "app.docker_android_provider.os.access", return_value=True
+        )
+        kvm_access_patch.start()
+        self.addCleanup(kvm_access_patch.stop)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_uses_kvm_and_persistent_volume_without_publishing_ports(self, _exists):
