@@ -19,6 +19,7 @@ class InputProvider:
     def __init__(self):
         self.taps = []
         self.swipes = []
+        self.state = "running"
 
     def provision(self, *, name, region=None):
         return ProviderInstance(self.name, "android-1", "stopped")
@@ -30,7 +31,7 @@ class InputProvider:
         return ProviderInstance(self.name, external_id, "stopped")
 
     def get_instance(self, external_id):
-        return ProviderInstance(self.name, external_id, "running")
+        return ProviderInstance(self.name, external_id, self.state)
 
     def display_metrics(self, external_id):
         return {"width": 1080, "height": 1920, "density_dpi": 420}
@@ -96,6 +97,15 @@ class ProviderInputApiTests(unittest.TestCase):
             json={"x": 1080, "y": 100},
         )
         self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.provider.taps, [])
+
+    def test_input_rejects_provider_that_stopped_between_heartbeats(self):
+        self.provider.state = "stopped"
+        response = self.client.post(
+            f"/api/instances/{self.instance['id']}/input/tap",
+            json={"x": 100, "y": 100},
+        )
+        self.assertEqual(response.status_code, 409)
         self.assertEqual(self.provider.taps, [])
 
     def test_input_rejects_stale_android_heartbeat(self):
