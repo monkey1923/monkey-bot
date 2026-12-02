@@ -238,6 +238,7 @@ class DockerAndroidProvider:
             self._run([
                 "create",
                 "--name", external_id,
+                "--restart", "unless-stopped",
                 "--label", "com.monkey-bot.managed=true",
                 "--label", f"com.monkey-bot.volume={volume_name}",
                 "--device", self.kvm_device,
