@@ -463,6 +463,65 @@ class RotationWorkerTests(unittest.TestCase):
                 "queued",
             )
 
+    def test_failed_task_records_error_and_exponential_retry_delay(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: (_ for _ in ()).throw(RuntimeError("screen not recognized"))},
+            db_path=self.db_path,
+        )
+        _, failed = worker.execute_ready_tasks()
+        self.assertEqual(failed, ["task-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT status,attempt_count,last_error,due_at FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(row["status"], "queued")
+        self.assertEqual(row["attempt_count"], 1)
+        self.assertIn("screen not recognized", row["last_error"])
+        self.assertGreater(
+            datetime.fromisoformat(row["due_at"]),
+            datetime.now(timezone.utc) + timedelta(minutes=14),
+        )
+
+    def test_fifth_failure_pauses_task_for_operator_review(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+            db.execute(
+                "UPDATE rotation_queue SET attempt_count=4 WHERE id='task-1'"
+            )
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: (_ for _ in ()).throw(RuntimeError("repeated failure"))},
+            db_path=self.db_path,
+        )
+        _, failed = worker.execute_ready_tasks()
+        self.assertEqual(failed, ["task-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT status,attempt_count,last_error FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(row["status"], "paused")
+        self.assertEqual(row["attempt_count"], 5)
+        self.assertIn("repeated failure", row["last_error"])
+
     def test_cleanup_failure_does_not_requeue_completed_game_action(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
