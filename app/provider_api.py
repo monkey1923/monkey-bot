@@ -281,11 +281,23 @@ def _verified_control_target(instance_id: str):
         raise HTTPException(409, "Android runtime heartbeat is stale")
     try:
         provider = provider_registry.get(row["provider_name"])
+        # The database heartbeat and cached provider state can briefly lag an
+        # external stop. Confirm the live provider state immediately before
+        # issuing input; never send taps to a container that is no longer running.
+        actual = provider.get_instance(row["external_id"])
+        if actual.state.strip().lower() != "running":
+            raise HTTPException(409, "Provider confirms the Android environment is not running")
         metrics_reader = getattr(provider, "display_metrics", None)
         if not callable(metrics_reader):
             raise HTTPException(501, "This provider does not support calibrated Android input")
         metrics = metrics_reader(row["external_id"])
-        if not isinstance(metrics, dict) or not metrics.get("width") or not metrics.get("height"):
+        if (
+            not isinstance(metrics, dict)
+            or not isinstance(metrics.get("width"), int)
+            or not isinstance(metrics.get("height"), int)
+            or not 1 <= metrics["width"] <= 10000
+            or not 1 <= metrics["height"] <= 10000
+        ):
             raise HTTPException(409, "Provider returned invalid Android display metrics")
         return provider, row["external_id"], metrics
     except HTTPException:
