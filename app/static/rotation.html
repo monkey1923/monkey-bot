@@ -54,7 +54,7 @@ let liveScreenUrl='';
 $('capture-screen').addEventListener('click',async()=>{
  const instanceId=$('screen-instance').value;
  if(!instanceId){$('screen-summary').textContent='Choose an Android instance first.';return}
- $('capture-screen').disabled=true;$('screen-summary').textContent='Checking live Android runtime and capturing…';$('screen-metadata').textContent='';
+ $('capture-screen').disabled=true;$('screen-summary').textContent='Checking live Android runtime and capturing…';$('screen-metadata').textContent='';$('live-screen').hidden=true;$('live-screen').removeAttribute('src');if(liveScreenUrl){URL.revokeObjectURL(liveScreenUrl);liveScreenUrl=''}
  try{
   const response=await fetch('/api/instances/'+encodeURIComponent(instanceId)+'/screenshot',{headers:{'Authorization':'Bearer '+token},cache:'no-store'});
   if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.detail||'Screenshot request failed')}
