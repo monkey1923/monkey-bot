@@ -1,7 +1,9 @@
 """Authenticated API routes for provider-backed Android instance lifecycle."""
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
@@ -57,6 +59,20 @@ def configure_providers_from_environment() -> None:
 
 
 configure_providers_from_environment()
+
+
+class HostHeartbeatRequest(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=80)
+    status: str = Field(default="online", pattern="^(online|degraded|offline)$")
+    cpu_count: int | None = Field(default=None, ge=1, le=4096)
+    memory_total_mb: int | None = Field(default=None, ge=1)
+    memory_available_mb: int | None = Field(default=None, ge=0)
+    disk_total_mb: int | None = Field(default=None, ge=1)
+    disk_available_mb: int | None = Field(default=None, ge=0)
+    kvm_available: bool = False
+    docker_available: bool = False
+    active_containers: int = Field(default=0, ge=0, le=10000)
+    details: dict = Field(default_factory=dict)
 
 
 class ProvisionRequest(BaseModel):
@@ -149,6 +165,75 @@ def get_provider_host_status():
             if not hosts else None
         ),
     }
+
+
+@router.post("/api/provider-hosts/heartbeat")
+def report_provider_host_heartbeat(payload: HostHeartbeatRequest):
+    """Persist a signed-in host agent's latest capacity and readiness report."""
+    try:
+        provider = provider_registry.get(payload.provider_name)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+    if payload.memory_available_mb is not None and payload.memory_total_mb is not None:
+        if payload.memory_available_mb > payload.memory_total_mb:
+            raise HTTPException(422, "Available memory cannot exceed total memory")
+    if payload.disk_available_mb is not None and payload.disk_total_mb is not None:
+        if payload.disk_available_mb > payload.disk_total_mb:
+            raise HTTPException(422, "Available disk cannot exceed total disk")
+    if len(json.dumps(payload.details, default=str)) > 4000:
+        raise HTTPException(422, "Host details must not exceed 4000 serialized characters")
+    reported_at = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute(
+            """INSERT INTO provider_host_reports
+               (provider_name,status,reported_at,cpu_count,memory_total_mb,
+                memory_available_mb,disk_total_mb,disk_available_mb,kvm_available,
+                docker_available,active_containers,details_json)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(provider_name) DO UPDATE SET
+                status=excluded.status,reported_at=excluded.reported_at,
+                cpu_count=excluded.cpu_count,memory_total_mb=excluded.memory_total_mb,
+                memory_available_mb=excluded.memory_available_mb,
+                disk_total_mb=excluded.disk_total_mb,
+                disk_available_mb=excluded.disk_available_mb,
+                kvm_available=excluded.kvm_available,
+                docker_available=excluded.docker_available,
+                active_containers=excluded.active_containers,
+                details_json=excluded.details_json""",
+            (
+                provider.name, payload.status, reported_at, payload.cpu_count,
+                payload.memory_total_mb, payload.memory_available_mb,
+                payload.disk_total_mb, payload.disk_available_mb,
+                int(payload.kvm_available), int(payload.docker_available),
+                payload.active_containers, json.dumps(payload.details, default=str),
+            ),
+        )
+    return {"provider_name": provider.name, "accepted": True, "reported_at": reported_at}
+
+
+@router.get("/api/provider-hosts")
+def list_provider_host_reports():
+    """List registered hosts and mark heartbeat reports older than 90 seconds stale."""
+    now = datetime.now(timezone.utc)
+    with connect() as db:
+        rows = db.execute(
+            "SELECT * FROM provider_host_reports ORDER BY provider_name"
+        ).fetchall()
+    reports = []
+    for row in rows:
+        item = dict(row)
+        try:
+            age = max(0, int((now - datetime.fromisoformat(row["reported_at"])).total_seconds()))
+        except (TypeError, ValueError):
+            age = None
+        item["age_seconds"] = age
+        item["fresh"] = age is not None and age <= 90
+        item["effective_status"] = (
+            row["status"] if item["fresh"] else "stale"
+        )
+        item["details"] = json.loads(item.pop("details_json") or "{}")
+        reports.append(item)
+    return {"hosts": reports, "heartbeat_stale_after_seconds": 90}
 
 
 @router.get("/api/providers/capacity")
