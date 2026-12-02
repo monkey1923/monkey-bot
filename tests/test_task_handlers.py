@@ -55,6 +55,15 @@ class DailyObservationHandlerTests(unittest.TestCase):
         self.assertEqual(result["status"], "needs_review")
         self.assertIn("invalid accessibility", result["reason"])
 
+    def test_observation_input_is_bounded(self):
+        provider = FakeAccessibilityProvider(
+            [{"text": "x" * 900} for _ in range(700)]
+        )
+        result = self.handler({"id": "task-1"}, provider, "android-5")
+        labels = result["observation"]["text_labels"]
+        self.assertEqual(len(labels), 80)
+        self.assertEqual(len(labels[0]), 500)
+
     def test_factory_enables_only_daily_observation(self):
         handlers = build_observation_handlers(self.recognizer)
         self.assertEqual(set(handlers), {"daily"})
