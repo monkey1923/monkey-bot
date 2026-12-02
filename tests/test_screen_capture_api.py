@@ -2,6 +2,7 @@ import os
 import struct
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -22,6 +23,9 @@ def png(width=1080, height=1920):
 class ScreenshotProvider:
     name = "screenshot-test"
     capabilities = ProviderCapabilities(True, True, False, 4)
+
+    def get_instance(self, external_id):
+        return ProviderInstance(self.name, external_id, "running")
 
     def screenshot(self, external_id):
         return png()
@@ -52,6 +56,12 @@ class ScreenCaptureApiTests(unittest.TestCase):
                     simulated,created_at,updated_at)
                    VALUES('instance-1','screenshot-test','android-1','running',
                           0,'now','now')"""
+            )
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (now, now),
             )
         self.original = provider_api.provider_registry
         provider_api.provider_registry = type(self.original)()
