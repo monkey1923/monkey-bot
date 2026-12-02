@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.database import connect
 from app.main import app
 from app.provider_api import configure_providers_from_environment, provider_registry, register_provider
-from app.providers import ProviderCapabilities, SimulatedAndroidProvider
+from app.providers import ProviderCapabilities, ProviderInstance, SimulatedAndroidProvider
 
 
 class ProviderLifecycleApiTests(unittest.TestCase):
@@ -43,6 +43,55 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         for name in provider_registry.names():
             provider = provider_registry.get(name)
             self.assertEqual(provider.capabilities.maximum_instances, 4)
+
+    def test_provider_capacity_reports_independent_host_slots(self):
+        class CapacityProvider(SimulatedAndroidProvider):
+            name = "capacity-host"
+            capabilities = ProviderCapabilities(True, True, False, 6)
+        register_provider(CapacityProvider())
+        response = self.client.get("/api/providers/capacity")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["fleet_target"], 500)
+        self.assertEqual(data["initial_active_rotation_limit"], 160)
+        self.assertEqual(data["hosts"][0]["available_slots"], 6)
+
+    def test_auto_provision_chooses_least_loaded_real_host(self):
+        class HostProvider:
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def __init__(self, name):
+                self.name = name
+                self.created = 0
+            def provision(self, *, name, region=None):
+                self.created += 1
+                return ProviderInstance(
+                    provider=self.name, external_id=f"{self.name}-{self.created}",
+                    state="stopped", region=region,
+                )
+            def start(self, external_id):
+                raise AssertionError("not used")
+            def stop(self, external_id):
+                raise AssertionError("not used")
+            def get_instance(self, external_id):
+                raise AssertionError("not used")
+        east = HostProvider("host-east")
+        west = HostProvider("host-west")
+        register_provider(east)
+        register_provider(west)
+        seeded = self.client.post("/api/instances", json={"name": "seed"}).json()
+        seeded_response = self.client.post(
+            f"/api/instances/{seeded['id']}/provision",
+            json={"provider_name": "host-east"},
+        )
+        self.assertEqual(seeded_response.status_code, 200)
+        target = self.client.post("/api/instances", json={"name": "auto-target"}).json()
+        response = self.client.post(
+            f"/api/instances/{target['id']}/provision",
+            json={"provider_name": "auto"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["provider_name"], "host-west")
+        self.assertEqual(west.created, 1)
 
     def test_host_status_reports_no_configured_host_without_inventing_capacity(self):
         response = self.client.get("/api/provider-host-status")
