@@ -130,8 +130,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
     def test_managed_volume_is_verified_before_attachment(self):
         runner = Mock(side_effect=[
-            result("account-volume\\n"),
-            result("true|account-123\\n"),
+            result("account-volume\n"),
+            result("true|account-123\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         provider._ensure_managed_volume("account-volume", "account-123")
@@ -141,7 +141,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
     def test_existing_foreign_volume_is_rejected_before_attachment(self):
         runner = Mock(side_effect=[
             result("account-volume\\n"),
-            result("true|different-account\\n"),
+            result("true|different-account\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaisesRegex(ProviderError, "before attachment"):
@@ -159,9 +159,9 @@ class DockerAndroidProviderTests(unittest.TestCase):
             provider.provision(
                 name="account-123", region="local", instance_id="account-123"
             )
-        self.assertEqual(runner.call_count, 2)
-        self.assertEqual(runner.call_args_list[0].args[0][1:3], ["volume", "create"])
-        self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "inspect"])
+        self.assertEqual(runner.call_count, 3)
+        self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "create"])
+        self.assertEqual(runner.call_args_list[2].args[0][1:3], ["volume", "inspect"])
         self.assertFalse(any(
             call.args[0][1] == "create"
             for call in runner.call_args_list
