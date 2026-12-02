@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#151d13">
+<title>Monkey Bot · Showdown Operations</title>
+<link rel="icon" href="/static/monkey-bot-icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#10150f;--panel:#1a2318;--line:#34432f;--text:#edf2e8;--muted:#aab7a0;--green:#a6c96a;--yellow:#e4c66b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
+header{padding:24px max(20px,calc((100% - 1120px)/2));border-bottom:1px solid var(--line);background:#151d13}
+h1{margin:0;font-size:26px}header p{margin:7px 0;color:var(--muted)}
+nav{display:flex;gap:16px;flex-wrap:wrap;margin-top:10px}a{color:var(--green)}
+main{max-width:1120px;margin:24px auto;padding:0 18px 40px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px;margin:16px 0}
+h2{font-size:18px;margin:0 0 12px}
+p{line-height:1.5}.muted{color:var(--muted)}
+form{display:grid;gap:10px;margin:10px 0}
+label{display:grid;gap:6px}
+input,select,textarea,button{font:inherit;border-radius:8px;padding:10px 12px;border:1px solid var(--line);background:#111910;color:var(--text);width:100%}
+textarea{min-height:110px;resize:vertical}
+button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+button.secondary{background:#34432f;color:var(--text)}
+.inline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.inline>*{flex:1 1 220px}
+.check{display:flex;align-items:flex-start;gap:10px}
+.check input{width:auto;margin-top:4px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.stat{background:#111910;border:1px solid var(--line);border-radius:10px;padding:12px}
+.stat small{display:block;color:var(--muted)}.stat strong{display:block;font-size:24px;color:var(--green);margin-top:5px}
+.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:680px}
+th,td{text-align:left;padding:9px 7px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:top}
+th{color:var(--muted)}
+#message{min-height:24px;color:var(--yellow);white-space:pre-wrap}
+.notice{border-left:3px solid var(--yellow);padding:8px 12px;background:#222719}
+@media(max-width:700px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}header{padding:20px}main{padding:0 12px 30px}.panel{padding:14px}}
+</style>
+</head>
+<body>
+<header>
+<h1>🐒 Monkey Bot · Showdown Operations</h1>
+<p>2,400 points per nest · multi-nest progress · bulk recommendations</p>
+<nav><a href="/">Control Center</a><a href="/rotation.html">Instance Rotation Queue</a></nav>
+</header>
+<main>
+<section class="panel">
+<h2>Dashboard access</h2>
+<form id="token-form">
+<label>API access token<input id="api-token" type="password" autocomplete="off" required placeholder="Paste the Monkey Bot API token"></label>
+<button type="submit">Unlock Showdown tools</button>
+</form>
+<p class="muted">The token is shared with the main dashboard through this browser tab's session storage. It is not written to this page or saved to the server.</p>
+</section>
+
+<section class="panel">
+<h2>1. Showdown event</h2>
+<p class="muted">Events are exactly seven days long. Every tracked nest has a fixed 2,400-point target.</p>
+<form id="create-event-form">
+<label>Event name<input id="event-name" maxlength="80" required placeholder="Alliance Showdown"></label>
+<label>Event start time<input id="event-start" type="datetime-local" required></label>
+<button type="submit">Create seven-day event</button>
+</form>
+<form id="event-select-form">
+<label>Choose event<select id="event-select" required><option value="">Unlock the dashboard to load events</option></select></label>
+<button type="submit" class="secondary">Load event progress</button>
+</form>
+<div class="stats">
+<div class="stat"><small>Nests tracked</small><strong id="tracked-count">—</strong></div>
+<div class="stat"><small>At 2,400 points</small><strong id="complete-count">—</strong></div>
+<div class="stat"><small>Below target</small><strong id="below-count">—</strong></div>
+<div class="stat"><small>Total points</small><strong id="total-points">—</strong></div>
+</div>
+</section>
+
+<section class="panel">
+<h2>2. Current quest-board snapshot</h2>
+<p class="muted">R4s keep control of the in-game board. Record the complete board exactly as it currently appears. Recommendations use only snapshots from the last five minutes.</p>
+<p class="notice">To record a cleared/empty board, leave the offers box blank, check the confirmation below, and save. This marks all previously observed offers unavailable.</p>
+<form id="board-form">
+<label>Visible offers — one per line: <code>Quest name | points</code>
+<textarea id="board-lines" placeholder="Collect resources | 400&#10;Complete a rally | 800"></textarea>
+</label>
+<label class="check"><input id="board-confirm" type="checkbox" required>
+<span>I am confirming this is the complete current board snapshot. If the box above is blank, the board is verified empty.</span></label>
+<button type="submit">Save confirmed board snapshot</button>
+</form>
+<p id="board-result" class="muted" aria-live="polite">No board snapshot submitted yet.</p>
+</section>
+
+<section class="panel">
+<h2>3. Update progress for multiple nests</h2>
+<p class="muted">Enter one nest per line using <code>nest ID | current points | optional instance ID | optional last quest</code>. Up to 500 nest updates can be saved in one batch.</p>
+<form id="progress-form">
+<label>Nest progress<textarea id="progress-lines" placeholder="nest-001 | 1800 | android-001 | Collect resources&#10;nest-002 | 2400 | android-002 | Complete rally"></textarea></label>
+<button type="submit">Save all listed nest progress</button>
+</form>
+</section>
+
+<section class="panel">
+<h2>4. Calculate quest recommendations for multiple nests</h2>
+<p class="muted">Enter one nest ID per line. The system calculates each nest's remaining points to 2,400 and looks for the smallest fresh, confirmed offer that meets that nest's remaining target. Up to 5,760 nests can be reviewed in one request.</p>
+<form id="recommend-form">
+<label>Nest IDs<textarea id="recommend-nests" placeholder="nest-001&#10;nest-002&#10;nest-003"></textarea></label>
+<div class="inline">
+<button type="submit">Calculate recommendations</button>
+<button type="button" id="load-tracked" class="secondary">Load tracked nest IDs</button>
+</div>
+</form>
+<div class="stats">
+<div class="stat"><small>Nests reviewed</small><strong id="reviewed-count">—</strong></div>
+<div class="stat"><small>Target reached</small><strong id="recommend-complete">—</strong></div>
+<div class="stat"><small>Offer match found</small><strong id="recommend-found">—</strong></div>
+<div class="stat"><small>Needs fresh board/review</small><strong id="recommend-missing">—</strong></div>
+</div>
+<div class="table-wrap" style="margin-top:14px">
+<table>
+<thead><tr><th>Nest</th><th>Current points</th><th>Points remaining</th><th>Matching offer</th><th>Status</th></tr></thead>
+<tbody id="recommend-results"><tr><td colspan="5" class="muted">No recommendation batch yet.</td></tr></tbody>
+</table>
+</div>
+</section>
+
+<p id="message" role="status"></p>
+<p class="muted">Safety boundary: Monkey Bot records progress and recommends matching offers only. It does not claim, clear, accept, or collect Showdown quests/rewards. R4s remain responsible for board availability and in-game actions. Verify every offer before using it.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let apiToken = sessionStorage.getItem('monkeyBotApiToken') || '';
+$('api-token').value = apiToken;
+
+function message(value){$('message').textContent=value}
+function currentEventId(){return $('event-select').value}
+async function api(path, options={}){
+  if(!apiToken) throw new Error('Unlock the dashboard with your API token first.');
+  const response = await fetch(path,{
+    ...options,
+    headers:{
+      'Content-Type':'application/json',
+      'Authorization':'Bearer '+apiToken,
+      ...(options.headers||{})
+    }
+  });
+  const data = await response.json().catch(()=>({}));
+  if(!response.ok) throw new Error(data.detail || 'Request failed ('+response.status+')');
+  return data;
+}
+function lines(value){return value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)}
+function setButtonBusy(button,busy){button.disabled=busy}
+
+async function loadEvents(selectId){
+  const events = await api('/api/showdown/events');
+  const select = $('event-select');
+  select.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = events.length ? 'Choose a Showdown event' : 'No events yet — create one above';
+  select.append(placeholder);
+  for(const event of events){
+    const option=document.createElement('option');
+    option.value=event.id;
+    option.textContent=event.name+' · '+new Date(event.starts_at).toLocaleString();
+    select.append(option);
+  }
+  if(selectId) select.value=selectId;
+  if(select.value) await loadProgress();
+}
+async function loadProgress(){
+  const eventId=currentEventId();
+  if(!eventId) throw new Error('Choose a Showdown event first.');
+  const data=await api('/api/showdown/events/'+encodeURIComponent(eventId)+'/progress');
+  const summary=data.summary || {};
+  $('tracked-count').textContent=String(summary.tracked_nests || 0);
+  $('complete-count').textContent=String(summary.completed_nests || 0);
+  $('below-count').textContent=String(summary.below_target_nests || 0);
+  $('total-points').textContent=String(summary.total_points || 0);
+  if(!$('recommend-nests').value.trim() && data.nests.length){
+    $('recommend-nests').value=data.nests.map(item=>item.nest_id).join('\n');
+  }
+  return data;
+}
+
+$('token-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  apiToken=$('api-token').value.trim();
+  sessionStorage.setItem('monkeyBotApiToken',apiToken);
+  const button=event.submitter;setButtonBusy(button,true);
+  try{await loadEvents();message('Showdown tools unlocked.')}
+  catch(error){message('Could not unlock: '+error.message)}
+  finally{setButtonBusy(button,false)}
+});
+
+$('create-event-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const start=new Date($('event-start').value);
+  if(Number.isNaN(start.getTime())){message('Choose a valid event start time.');return}
+  const end=new Date(start.getTime()+7*24*60*60*1000);
+  const button=event.submitter;setButtonBusy(button,true);
+  try{
+    const created=await api('/api/showdown/events',{
+      method:'POST',
+      body:JSON.stringify({
+        name:$('event-name').value.trim(),
+        starts_at:start.toISOString(),
+        ends_at:end.toISOString()
+      })
+    });
+    await loadEvents(created.id);
+    message('Seven-day Showdown event created. Nest target: 2,400 points.');
+  }catch(error){message('Could not create event: '+error.message)}
+  finally{setButtonBusy(button,false)}
+});
+
+$('event-select-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  try{await loadProgress();message('Event progress loaded.')}
+  catch(error){message(error.message)}
+});
+
+$('board-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const eventId=currentEventId();
+  if(!eventId){message('Choose a Showdown event first.');return}
+  if(!$('board-confirm').checked){message('Confirm the complete board snapshot before saving.');return}
+  const offers=[];
+  const entries=lines($('board-lines').value);
+  for(let index=0;index<entries.length;index++){
+    const parts=entries[index].split('|').map(value=>value.trim());
+    if(parts.length!==2 || !parts[0] || !/^[1-9]\d*$/.test(parts[1])){
+      message('Board line '+(index+1)+' must be: quest name | positive points');
+      return;
+    }
+    offers.push({
+      offer_id:'snapshot-'+(index+1),
+      quest_name:parts[0],
+      points:Number(parts[1]),
+      available:true
+    });
+  }
+  if(offers.length>500){message('A board snapshot can contain at most 500 offers.');return}
+  const button=event.submitter;setButtonBusy(button,true);
+  try{
+    const result=await api('/api/showdown/events/'+encodeURIComponent(eventId)+'/quest-offers',{
+      method:'PUT',
+      body:JSON.stringify({confirmed_by_operator:true,offers})
+    });
+    $('board-confirm').checked=false;
+    $('board-result').textContent=result.available_offers+' available offer(s) recorded at '+new Date(result.observed_at).toLocaleTimeString()+'.';
+    message(offers.length?'Confirmed board snapshot saved.':'Confirmed empty board saved; previous offers are now unavailable.');
+  }catch(error){message('Board snapshot failed: '+error.message)}
+  finally{setButtonBusy(button,false)}
+});
+
+$('progress-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const eventId=currentEventId();
+  if(!eventId){message('Choose a Showdown event first.');return}
+  const entries=lines($('progress-lines').value);
+  if(!entries.length){message('Enter at least one nest progress line.');return}
+  if(entries.length>500){message('A progress batch can contain at most 500 nests.');return}
+  const nests=[];
+  const seen=new Set();
+  for(let index=0;index<entries.length;index++){
+    const parts=entries[index].split('|').map(value=>value.trim());
+    if(parts.length<2 || parts.length>4 || !parts[0] || !/^\d+$/.test(parts[1])){
+      message('Progress line '+(index+1)+' must be: nest ID | points | optional instance ID | optional last quest');
+      return;
+    }
+    if(seen.has(parts[0])){message('Duplicate nest ID on line '+(index+1)+': '+parts[0]);return}
+    seen.add(parts[0]);
+    nests.push({
+      nest_id:parts[0],
+      points:Number(parts[1]),
+      instance_id:parts[2]||null,
+      last_quest:parts[3]||null
+    });
+  }
+  const button=event.submitter;setButtonBusy(button,true);
+  try{
+    const result=await api('/api/showdown/events/'+encodeURIComponent(eventId)+'/progress/batch',{
+      method:'PUT',body:JSON.stringify({nests})
+    });
+    await loadProgress();
+    message('Saved progress for '+result.updated_nests+' nests. '+result.summary.completed_nests+' tracked nests have reached 2,400 points.');
+  }catch(error){message('Progress update failed: '+error.message)}
+  finally{setButtonBusy(button,false)}
+});
+
+$('load-tracked').addEventListener('click',async()=>{
+  try{
+    const data=await loadProgress();
+    if(data.nests.length>5760){message('There are more than 5,760 tracked nests; split the review into batches.');return}
+    $('recommend-nests').value=data.nests.map(item=>item.nest_id).join('\n');
+    message('Loaded '+data.nests.length+' tracked nest IDs.');
+  }catch(error){message(error.message)}
+});
+
+$('recommend-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const eventId=currentEventId();
+  if(!eventId){message('Choose a Showdown event first.');return}
+  const nestIds=lines($('recommend-nests').value);
+  if(!nestIds.length){message('Enter at least one nest ID.');return}
+  if(nestIds.length>5760){message('A recommendation batch can contain at most 5,760 nests.');return}
+  if(new Set(nestIds).size!==nestIds.length){message('Nest IDs must be unique in a recommendation batch.');return}
+  const button=event.submitter;setButtonBusy(button,true);
+  try{
+    const result=await api('/api/showdown/events/'+encodeURIComponent(eventId)+'/recommendations',{
+      method:'POST',body:JSON.stringify({nest_ids:nestIds})
+    });
+    const rows=result.recommendations||[];
+    const complete=rows.filter(item=>item.target_met).length;
+    const found=rows.filter(item=>item.recommendation).length;
+    $('reviewed-count').textContent=String(rows.length);
+    $('recommend-complete').textContent=String(complete);
+    $('recommend-found').textContent=String(found);
+    $('recommend-missing').textContent=String(rows.length-complete-found);
+    const body=$('recommend-results');
+    body.replaceChildren();
+    for(const item of rows){
+      const tr=document.createElement('tr');
+      const offer=item.recommendation;
+      const values=[
+        item.nest_id,
+        item.current_points+' / 2400',
+        item.points_remaining,
+        offer?offer.quest_name+' · '+offer.points+' pts':'—',
+        item.target_met?'Target reached':offer?'R4/operator review':'No fresh matching offer'
+      ];
+      for(const value of values){
+        const td=document.createElement('td');
+        td.textContent=String(value);
+        tr.append(td);
+      }
+      body.append(tr);
+    }
+    message('Recommendations calculated for '+rows.length+' nests. No quests were accepted or cleared.');
+  }catch(error){message('Recommendation batch failed: '+error.message)}
+  finally{setButtonBusy(button,false)}
+});
+
+if(apiToken){
+  loadEvents().then(()=>message('Saved browser session restored.')).catch(error=>message('Dashboard could not load: '+error.message));
+}else{
+  message('Enter your API access token to unlock Showdown operations.');
+}
+</script>
+</body>
+</html>
