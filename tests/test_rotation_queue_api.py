@@ -58,6 +58,56 @@ class RotationQueueApiTests(unittest.TestCase):
             )
             self.assertEqual(queued.status_code, 201)
 
+    def test_showdown_tracks_2400_points_per_nest_and_keeps_rewards_manual(self):
+        starts = "2026-12-02T18:00:00+00:00"
+        ends = "2026-12-09T18:00:00+00:00"
+        created = self.client.post(
+            "/api/showdown/events",
+            json={"name": "December Showdown", "starts_at": starts, "ends_at": ends},
+            headers=self.headers,
+        )
+        self.assertEqual(created.status_code, 201)
+        event_id = created.json()["id"]
+        self.assertEqual(created.json()["target_points"], 2400)
+        self.assertEqual(created.json()["board_managed_by_r4"], 1)
+
+        below = self.client.put(
+            f"/api/showdown/events/{event_id}/nests/nest-001",
+            json={"points": 1850, "last_quest": "Gather resources"},
+            headers=self.headers,
+        )
+        self.assertEqual(below.status_code, 200)
+        self.assertEqual(below.json()["target_met"], 0)
+        self.assertEqual(below.json()["points_remaining"], 550)
+
+        complete = self.client.put(
+            f"/api/showdown/events/{event_id}/nests/nest-002",
+            json={"points": 2400, "last_quest": "Complete quest"},
+            headers=self.headers,
+        )
+        self.assertEqual(complete.status_code, 200)
+        self.assertEqual(complete.json()["target_met"], 1)
+        progress = self.client.get(
+            f"/api/showdown/events/{event_id}/progress", headers=self.headers
+        )
+        self.assertEqual(progress.status_code, 200)
+        self.assertEqual(progress.json()["summary"]["tracked_nests"], 2)
+        self.assertEqual(progress.json()["summary"]["completed_nests"], 1)
+        self.assertIn("does not claim", progress.json()["board_control"])
+        self.assertIn("does not", progress.json()["board_control"])
+
+    def test_showdown_event_requires_exact_seven_day_window(self):
+        response = self.client.post(
+            "/api/showdown/events",
+            json={
+                "name": "Invalid duration",
+                "starts_at": "2026-12-02T18:00:00+00:00",
+                "ends_at": "2026-12-08T18:00:00+00:00",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 422)
+
     def test_plan_generation_queues_daily_for_all_and_upgrade_only_for_selected_accounts(self):
         accounts = []
         for number in range(2):
