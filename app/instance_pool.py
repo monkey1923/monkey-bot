@@ -9,18 +9,18 @@ from typing import Iterable, Mapping
 class InstancePoolPolicy:
     registered_capacity: int = 500
     rotation_target: int = 160
-    default_concurrency: int = 10
-    maximum_concurrency: int = 20
+    default_concurrency: int = 160
+    maximum_concurrency: int = 160
 
     def __post_init__(self) -> None:
         if not 1 <= self.registered_capacity <= 500:
             raise ValueError("registered_capacity must be between 1 and 500")
         if not 1 <= self.rotation_target <= self.registered_capacity:
             raise ValueError("rotation_target must fit within registered_capacity")
-        if not 10 <= self.default_concurrency <= 20:
-            raise ValueError("default_concurrency must be between 10 and 20")
-        if not self.default_concurrency <= self.maximum_concurrency <= 20:
-            raise ValueError("maximum_concurrency must be between default_concurrency and 20")
+        if not 1 <= self.default_concurrency <= 160:
+            raise ValueError("default_concurrency must be between 1 and 160")
+        if not self.default_concurrency <= self.maximum_concurrency <= 160:
+            raise ValueError("maximum_concurrency must be between default_concurrency and 160")
         if self.maximum_concurrency > self.rotation_target:
             raise ValueError("maximum_concurrency cannot exceed rotation_target")
 
