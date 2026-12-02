@@ -141,7 +141,7 @@ def _verified_capture_target(instance_id: str):
         actual = provider.get_instance(row["external_id"])
         if actual.state.strip().lower() != "running":
             raise HTTPException(409, "Provider confirms the Android environment is not running")
-        return provider, external_id
+        return provider, row["external_id"]
     except HTTPException:
         raise
     except (ProviderError, ValueError) as exc:
@@ -299,13 +299,13 @@ def _verified_control_target(instance_id: str):
         # The database heartbeat and cached provider state can briefly lag an
         # external stop. Confirm the live provider state immediately before
         # issuing input; never send taps to a container that is no longer running.
-        actual = provider.get_instance(external_id)
+        actual = provider.get_instance(row["external_id"])
         if actual.state.strip().lower() != "running":
             raise HTTPException(409, "Provider confirms the Android environment is not running")
         metrics_reader = getattr(provider, "display_metrics", None)
         if not callable(metrics_reader):
             raise HTTPException(501, "This provider does not support calibrated Android input")
-        metrics = metrics_reader(external_id)
+        metrics = metrics_reader(row["external_id"])
         if (
             not isinstance(metrics, dict)
             or not isinstance(metrics.get("width"), int)
@@ -314,7 +314,7 @@ def _verified_control_target(instance_id: str):
             or not 1 <= metrics["height"] <= 10000
         ):
             raise HTTPException(409, "Provider returned invalid Android display metrics")
-        return provider, external_id, metrics
+        return provider, row["external_id"], metrics
     except HTTPException:
         raise
     except (ProviderError, ValueError) as exc:
