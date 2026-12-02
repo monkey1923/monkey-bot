@@ -1,0 +1,193 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.database import connect, initialize_database
+from app.providers import ProviderCapabilities, ProviderInstance, ProviderRegistry
+from app.rotation_worker import RotationWorker
+
+
+class FakeProvider:
+    name = "fake"
+    capabilities = ProviderCapabilities(
+        persistent_instances=True, start_stop=True, snapshots=False,
+        maximum_instances=500,
+    )
+
+    def __init__(self):
+        self.states = {"external-1": "stopped"}
+        self.started = []
+        self.stopped = []
+
+    def provision(self, *, name, region=None):
+        self.states["external-1"] = "stopped"
+        return ProviderInstance(self.name, "external-1", "stopped", region)
+
+    def start(self, external_id):
+        self.states[external_id] = "running"
+        self.started.append(external_id)
+        return ProviderInstance(self.name, external_id, "running")
+
+    def stop(self, external_id):
+        self.states[external_id] = "stopped"
+        self.stopped.append(external_id)
+        return ProviderInstance(self.name, external_id, "stopped")
+
+    def get_instance(self, external_id):
+        return ProviderInstance(
+            self.name, external_id, self.states[external_id]
+        )
+
+
+class RotationWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "monkey.sqlite3"
+        initialize_database(self.db_path)
+        self.provider = FakeProvider()
+        self.registry = ProviderRegistry()
+        self.registry.register(self.provider)
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO accounts(id,label,status,created_at,updated_at)
+                   VALUES('account-1','Test account','active',?,?)""",
+                (current, current),
+            )
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at,runtime_seen_at,runtime_verified_at)
+                   VALUES('instance-1','Test emulator','offline',?,?,NULL,?)""",
+                (current, current, current),
+            )
+            db.execute(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                   VALUES('instance-1','fake','external-1','stopped',0,?,?)""",
+                (current, current),
+            )
+            db.execute(
+                """INSERT INTO assignments(id,account_id,instance_id,assigned_at)
+                   VALUES('assignment-1','account-1','instance-1',?)""",
+                (current,),
+            )
+            db.execute(
+                """INSERT INTO rotation_queue
+                   (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
+                   VALUES('task-1','account-1','instance-1','daily',8,'queued',?,?,?)""",
+                (current, current, current),
+            )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_starts_due_persistent_instance_but_does_not_claim_android_is_online(self):
+        worker = RotationWorker(self.registry, db_path=self.db_path)
+        started = worker.start_due_environments()
+        self.assertEqual(started, ["instance-1"])
+        self.assertEqual(self.provider.started, ["external-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                """SELECT i.status,i.runtime_seen_at,p.provider_state
+                   FROM android_instances i JOIN provider_resources p
+                   ON p.instance_id=i.id WHERE i.id='instance-1'"""
+            ).fetchone()
+        self.assertEqual(row["status"], "offline")
+        self.assertIsNone(row["runtime_seen_at"])
+        self.assertEqual(row["provider_state"], "running")
+
+    def test_executes_only_fresh_verified_online_work_then_stops_instance(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        calls = []
+
+        def daily_handler(task, provider, external_id):
+            calls.append((task["id"], provider.name, external_id))
+            return {"ok": True}
+
+        worker = RotationWorker(
+            self.registry, {"daily": daily_handler}, db_path=self.db_path
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, ["task-1"])
+        self.assertEqual(failed, [])
+        self.assertEqual(calls, [("task-1", "fake", "external-1")])
+        self.assertEqual(self.provider.stopped, ["external-1"])
+        with connect(self.db_path) as db:
+            task = db.execute(
+                "SELECT status,lease_expires_at FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+            instance = db.execute(
+                "SELECT status,runtime_seen_at FROM android_instances WHERE id='instance-1'"
+            ).fetchone()
+        self.assertEqual(task["status"], "completed")
+        self.assertIsNone(task["lease_expires_at"])
+        self.assertEqual(instance["status"], "offline")
+        self.assertIsNone(instance["runtime_seen_at"])
+
+    def test_unverified_or_stale_instance_is_never_dispatched(self):
+        old = "2000-01-01T00:00:00+00:00"
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=NULL WHERE id='instance-1'""",
+                (old,),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: self.fail("must not run")},
+            db_path=self.db_path,
+        )
+        self.assertEqual(worker.execute_ready_tasks(), ([], []))
+        with connect(self.db_path) as db:
+            status = db.execute(
+                "SELECT status FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()[0]
+        self.assertEqual(status, "queued")
+
+    def test_handler_failure_requeues_and_stops_environment(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+
+        def broken_handler(*_):
+            raise RuntimeError("automation failed safely")
+
+        worker = RotationWorker(
+            self.registry, {"daily": broken_handler}, db_path=self.db_path
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, [])
+        self.assertEqual(failed, ["task-1"])
+        self.assertEqual(self.provider.stopped, ["external-1"])
+        with connect(self.db_path) as db:
+            self.assertEqual(
+                db.execute("SELECT status FROM rotation_queue WHERE id='task-1'").fetchone()[0],
+                "queued",
+            )
+
+    def test_rejects_concurrency_above_twenty(self):
+        with self.assertRaises(ValueError):
+            RotationWorker(self.registry, db_path=self.db_path, max_concurrent=21)
+
+
+if __name__ == "__main__":
+    unittest.main()
