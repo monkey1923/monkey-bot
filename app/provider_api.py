@@ -715,6 +715,10 @@ class TapRequest(BaseModel):
     y: int = Field(ge=0, le=10000)
 
 
+class KeyInputRequest(BaseModel):
+    keycode: int = Field(ge=0, le=300)
+
+
 class TextInputRequest(BaseModel):
     text: str = Field(min_length=1, max_length=256)
 
@@ -795,6 +799,23 @@ def tap_instance_screen(instance_id: str, payload: TapRequest):
     except (ProviderError, ValueError) as exc:
         raise HTTPException(409, f"Android tap failed: {exc}") from exc
     return {"instance_id": instance_id, "action": "tap", "x": payload.x, "y": payload.y}
+
+
+@router.post("/api/instances/{instance_id}/input/key")
+def press_instance_key(instance_id: str, payload: KeyInputRequest):
+    """Send only common navigation keys to a verified live Android session."""
+    allowed_keycodes = {3, 4, 61, 66, 67, 111}
+    if payload.keycode not in allowed_keycodes:
+        raise HTTPException(422, "Android key is not in the operator allowlist")
+    provider, external_id, _ = _verified_control_target(instance_id)
+    press_key = getattr(provider, "press_key", None)
+    if not callable(press_key):
+        raise HTTPException(501, "This provider does not support Android key input")
+    try:
+        press_key(external_id, payload.keycode)
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Android key input failed: {exc}") from exc
+    return {"instance_id": instance_id, "action": "key", "keycode": payload.keycode}
 
 
 @router.post("/api/instances/{instance_id}/input/text")
