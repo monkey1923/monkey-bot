@@ -85,7 +85,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_uses_kvm_and_persistent_volume_without_publishing_ports(self, _exists):
-        runner = Mock(side_effect=[result("volume-id\n"), result("container-id\n")])
+        runner = Mock(side_effect=[result("volume-id\n"), result("true|<no value>\n"), result("container-id\n")])
         provider = DockerAndroidProvider(runner=runner)
         created = provider.provision(name="THC Nest 01", region="local")
 
@@ -112,7 +112,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     @patch.dict("os.environ", {"MONKEY_BOT_ANDROID_DEVICE_PROFILE": "Pixel 7"})
     def test_device_profile_can_be_configured_for_emulator_image(self, _exists):
-        runner = Mock(side_effect=[result("volume-id"), result("container-id")])
+        runner = Mock(side_effect=[result("volume-id"), result("true|<no value>"), result("container-id")])
         provider = DockerAndroidProvider(runner=runner)
         provider.provision(name="pixel-profile")
         create_command = runner.call_args_list[1].args[0]
@@ -313,11 +313,11 @@ class DockerAndroidProviderTests(unittest.TestCase):
         failure = subprocess.CalledProcessError(
             1, ["docker", "create"], stderr="image unavailable"
         )
-        runner = Mock(side_effect=[result("volume-id"), failure])
+        runner = Mock(side_effect=[result("volume-id"), result("true|<no value>"), failure])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaises(ProviderError):
             provider.provision(name="test")
-        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_count, 3)
         self.assertEqual(runner.call_args_list[0].args[0][1:3], ["volume", "create"])
 
 
