@@ -311,6 +311,53 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(resources[0]["provider_name"], "simulated")
         self.assertTrue(resources[0]["simulated"])
 
+    def test_real_emulator_provisioning_enforces_global_500_fleet_limit(self):
+        class LargeCapacityProvider:
+            name = "large-host"
+            capabilities = ProviderCapabilities(True, True, False, 600)
+            def provision(self, *, name, region=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="unexpected-new-resource",
+                    state="stopped", region=region,
+                )
+            def start(self, external_id):
+                raise AssertionError("not used")
+            def stop(self, external_id):
+                raise AssertionError("not used")
+            def get_instance(self, external_id):
+                raise AssertionError("not used")
+
+        register_provider(LargeCapacityProvider())
+        with connect() as db:
+            db.executemany(
+                """INSERT INTO android_instances
+                   (id,name,status,provider,created_at,updated_at)
+                   VALUES(?,?,'offline','large-host','now','now')""",
+                [(f"existing-{n}", f"existing-{n}") for n in range(500)],
+            )
+            db.executemany(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,
+                    simulated,created_at,updated_at)
+                   VALUES(?,'large-host',?,'stopped',0,'now','now')""",
+                [(f"existing-{n}", f"resource-{n}") for n in range(500)],
+            )
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES('one-too-many','one-too-many','planned','now','now')"""
+            )
+        response = self.client.post(
+            "/api/instances/one-too-many/provision",
+            json={"provider_name": "large-host"},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("fleet limit", response.json()["detail"])
+        self.assertEqual(
+            self.client.get("/api/instances/one-too-many/provider-status").json()["status"],
+            "planned",
+        )
+
     def test_instance_registry_rejects_more_than_500_records(self):
         with connect() as db:
             db.executemany(
