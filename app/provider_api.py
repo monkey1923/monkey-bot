@@ -66,6 +66,10 @@ class LaunchAppRequest(BaseModel):
     package_name: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
 
 
+class VerifyAppRequest(BaseModel):
+    package_name: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
+
+
 class HostHeartbeatRequest(BaseModel):
     provider_name: str = Field(min_length=1, max_length=80)
     status: str = Field(default="online", pattern="^(online|degraded|offline)$")
@@ -521,6 +525,32 @@ def launch_android_app(instance_id: str, payload: LaunchAppRequest):
             raise HTTPException(501, "Configured provider does not expose Android app launch")
         launcher(row["external_id"], payload.package_name)
         return {"instance_id": instance_id, "package_name": payload.package_name, "launched": True}
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/{instance_id}/verify-app")
+def verify_android_app_installed(instance_id: str, payload: VerifyAppRequest):
+    """Verify Android Package Manager reports the requested package installed."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT provider_name,external_id,simulated
+               FROM provider_resources WHERE instance_id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances do not contain an Android runtime")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        verifier = getattr(provider, "verify_app_installed", None)
+        if not callable(verifier):
+            raise HTTPException(501, "Configured provider does not expose Android package verification")
+        result = verifier(row["external_id"], payload.package_name)
+        return {"instance_id": instance_id, **result}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except ProviderError as exc:
         _raise_provider_http_error(exc)
 
