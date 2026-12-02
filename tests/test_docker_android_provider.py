@@ -379,7 +379,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
             args=[], returncode=0, stdout=png_header, stderr=b""
         )
         runner = Mock(side_effect=[
-            result(""), result(""), result(""), result(""), result(""), screenshot
+            result(""), result(""), result(""), result(""), result(""),
+            result("package:/data/app/game/base.apk\\n"), result(""), screenshot
         ])
         provider = DockerAndroidProvider(runner=runner)
         instance_id = "monkey-android-test-12345678"
@@ -491,6 +492,15 @@ class DockerAndroidProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(ProviderError, "did not finish booting"):
                 provider.wait_for_android_boot("monkey-android-test-12345678")
         provider.android_status.assert_called()
+
+    def test_launch_app_refuses_missing_package_before_starting_activity(self):
+        runner = Mock(return_value=result(""))
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaisesRegex(ProviderError, "does not report it installed"):
+            provider.launch_app("monkey-android-test-12345678", "com.example.game")
+        runner.assert_called_once()
+        self.assertIn("pm", runner.call_args.args[0])
+        self.assertIn("path", runner.call_args.args[0])
 
     def test_verify_app_installed_confirms_package_manager_presence(self):
         runner = Mock(return_value=result("package:/data/app/game/base.apk\n"))
