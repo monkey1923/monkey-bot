@@ -157,7 +157,7 @@ def _screen_capture(instance_id: str):
         if not callable(screenshot) or not callable(metrics_reader):
             raise HTTPException(501, "This provider does not support Android screenshots")
         image = screenshot(external_id)
-        metrics = metrics_reader(row["external_id"])
+        metrics = metrics_reader(external_id)
         observation = observe_screenshot(image, expected_metrics=metrics)
         return image, observation
     except HTTPException:
