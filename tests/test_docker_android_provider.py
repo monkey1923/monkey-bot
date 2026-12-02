@@ -85,7 +85,6 @@ class DockerAndroidProviderTests(unittest.TestCase):
             "budtmo/docker-android:emulator_playstore_14.0",
         )
 
-    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_restart_restarts_container_and_waits_for_android_boot(self):
         runner = Mock(side_effect=[
             result(""), result("running"),
@@ -102,6 +101,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             "monkey-android-test-12345678"
         )
 
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_start_and_stop_report_provider_state_without_claiming_runtime(self, _exists):
         runner = Mock(side_effect=[
             result("container-id\n"), result("running\n"),
