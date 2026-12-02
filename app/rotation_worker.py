@@ -271,45 +271,49 @@ class RotationWorker:
                         WHERE q.id IN ({marks}) AND q.status='reserved'""",
                     reserved_ids,
                 ).fetchall()
-        completed: list[str] = []
-        failed: list[str] = []
-        for row in reserved:
-            task = dict(row)
-            handler = self.handlers.get(task["task_type"])
-            if handler is None:
-                self._release(task["id"], "queued", task["reserved_at"])
-                continue
-            heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(
-                task["id"], task["reserved_at"]
-            )
-            try:
-                provider = self.registry.get(task["provider_name"])
-                handler(task, provider, task["external_id"])
-            except Exception:
-                # A handler failure is retryable. Stop the environment if
-                # possible, then release the task back to the queue.
-                try:
-                    self.lifecycle.stop(task["instance_id"])
-                except Exception:
-                    self.cleanup_failures.append(task["instance_id"])
-                self._release(task["id"], "queued", task["reserved_at"])
-                heartbeat_stop.set()
-                heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
-                failed.append(task["id"])
-                continue
+        # Execute independent Android sessions concurrently. Reserving a
+        # batch and then processing it serially would not meet the active
+        # session capacity this worker is configured to support.
+        with ThreadPoolExecutor(
+            max_workers=min(self.max_concurrent, len(reserved) or 1),
+            thread_name_prefix="monkey-bot-session",
+        ) as executor:
+            outcomes = list(executor.map(self._execute_reserved_task, reserved))
+        completed = [item_id for item_id, state in outcomes if state == "completed"]
+        failed = [item_id for item_id, state in outcomes if state == "failed"]
+        return completed, failed
 
-            # The game action has completed. A stop failure must not requeue
-            # the action, or the next tick could repeat a completed upgrade or
-            # rally. Lifecycle service marks an un-stoppable instance as error.
+    def _execute_reserved_task(self, row: Any) -> tuple[str, str]:
+        task = dict(row)
+        handler = self.handlers.get(task["task_type"])
+        if handler is None:
+            self._release(task["id"], "queued", task["reserved_at"])
+            return task["id"], "skipped"
+        heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(
+            task["id"], task["reserved_at"]
+        )
+        try:
+            provider = self.registry.get(task["provider_name"])
+            handler(task, provider, task["external_id"])
+        except Exception:
             try:
                 self.lifecycle.stop(task["instance_id"])
             except Exception:
                 self.cleanup_failures.append(task["instance_id"])
-            self._release(task["id"], "completed", task["reserved_at"])
+            self._release(task["id"], "queued", task["reserved_at"])
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
-            completed.append(task["id"])
-        return completed, failed
+            return task["id"], "failed"
+
+        # A completed game action must not be requeued if cleanup fails.
+        try:
+            self.lifecycle.stop(task["instance_id"])
+        except Exception:
+            self.cleanup_failures.append(task["instance_id"])
+        self._release(task["id"], "completed", task["reserved_at"])
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
+        return task["id"], "completed"
 
     def _start_lease_heartbeat(self, item_id: str, reserved_at: str) -> tuple[Event, Thread]:
         """Extend a task lease while its handler is still executing."""
