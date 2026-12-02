@@ -138,7 +138,7 @@ def _verified_capture_target(instance_id: str):
         raise HTTPException(409, "Android runtime heartbeat is stale")
     try:
         provider = provider_registry.get(row["provider_name"])
-        actual = provider.get_instance(external_id)
+        actual = provider.get_instance(row["external_id"])
         if actual.state.strip().lower() != "running":
             raise HTTPException(409, "Provider confirms the Android environment is not running")
         return provider, external_id
@@ -157,7 +157,7 @@ def _screen_capture(instance_id: str):
         if not callable(screenshot) or not callable(metrics_reader):
             raise HTTPException(501, "This provider does not support Android screenshots")
         image = screenshot(external_id)
-        metrics = metrics_reader(external_id)
+        metrics = metrics_reader(row["external_id"])
         observation = observe_screenshot(image, expected_metrics=metrics)
         return image, observation
     except HTTPException:
