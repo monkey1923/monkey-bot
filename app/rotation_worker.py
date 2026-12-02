@@ -72,6 +72,8 @@ class RotationWorker:
 
     def start_due_environments(self) -> list[str]:
         """Wake offline persistent instances with due work, within the cap."""
+        if not self.handlers:
+            return []
         current = _iso(_now())
         with connect(self.db_path) as db:
             online = db.execute(
