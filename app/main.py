@@ -1074,5 +1074,85 @@ def activity_summary(account_id: str | None = None, activity_type: str | None = 
         'by_account_and_type': [dict(row) for row in rows],
     }
 
+
+class ShowdownQuestOfferItem(BaseModel):
+    offer_id: str = Field(min_length=1, max_length=120)
+    quest_name: str = Field(min_length=1, max_length=160)
+    points: int = Field(gt=0, le=1000000)
+    available: bool = True
+
+
+class ShowdownQuestOfferBatch(BaseModel):
+    offers: list[ShowdownQuestOfferItem] = Field(min_length=1, max_length=500)
+
+
+@app.put('/api/showdown/events/{event_id}/quest-offers')
+def observe_showdown_quest_offers(event_id: str, payload: ShowdownQuestOfferBatch):
+    """Store an observed quest-board snapshot; never claims, clears, or accepts offers."""
+    offer_ids = [item.offer_id.strip() for item in payload.offers]
+    if any(not offer_id for offer_id in offer_ids) or len(set(offer_ids)) != len(offer_ids):
+        raise HTTPException(422, 'Offer IDs must be non-empty and unique')
+    observed_at = now()
+    with connect() as db:
+        if not db.execute('SELECT id FROM showdown_events WHERE id=?', (event_id,)).fetchone():
+            raise HTTPException(404, 'Showdown event not found')
+        for item in payload.offers:
+            db.execute(
+                """INSERT INTO showdown_quest_offers
+                   (event_id,offer_id,quest_name,points,available,observed_at)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(event_id,offer_id) DO UPDATE SET
+                     quest_name=excluded.quest_name,points=excluded.points,
+                     available=excluded.available,observed_at=excluded.observed_at""",
+                (event_id,item.offer_id.strip(),item.quest_name.strip(),
+                 item.points,int(item.available),observed_at)
+            )
+    return {
+        'event_id': event_id, 'observed_offers': len(payload.offers),
+        'available_offers': sum(1 for item in payload.offers if item.available),
+        'observed_at': observed_at,
+        'board_control': 'R4-managed; offers are observed only, never claimed, cleared, or accepted',
+    }
+
+
+@app.get('/api/showdown/events/{event_id}/nests/{nest_id}/recommendation')
+def recommend_showdown_quest(event_id: str, nest_id: str):
+    """Recommend the smallest available offer meeting this nest's remaining target."""
+    with connect() as db:
+        event = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        if not event:
+            raise HTTPException(404, 'Showdown event not found')
+        progress = db.execute(
+            'SELECT points FROM showdown_nest_progress WHERE event_id=? AND nest_id=?',
+            (event_id,nest_id)
+        ).fetchone()
+        current_points = progress['points'] if progress else 0
+        remaining = max(0,event['target_points']-current_points)
+        if remaining == 0:
+            return {
+                'event_id':event_id,'nest_id':nest_id,'current_points':current_points,
+                'points_remaining':0,'target_met':True,'recommendation':None,
+                'reason':'Nest has already reached the 2,400-point target.',
+            }
+        offer = db.execute(
+            """SELECT offer_id,quest_name,points,observed_at
+               FROM showdown_quest_offers
+               WHERE event_id=? AND available=1 AND points>=?
+               ORDER BY points ASC,observed_at DESC LIMIT 1""",
+            (event_id,remaining)
+        ).fetchone()
+        if not offer:
+            return {
+                'event_id':event_id,'nest_id':nest_id,'current_points':current_points,
+                'points_remaining':remaining,'target_met':False,'recommendation':None,
+                'reason':'No currently observed available offer meets the remaining points.',
+            }
+    return {
+        'event_id':event_id,'nest_id':nest_id,'current_points':current_points,
+        'points_remaining':remaining,'target_met':False,
+        'recommendation':dict(offer),
+        'action_required':'Operator/R4 confirmation; this endpoint does not accept the quest.',
+    }
+
 # Keep the dashboard mount last so it cannot shadow API routes.
 app.mount('/', StaticFiles(directory=Path(__file__).parent / 'static', html=True), name='dashboard')
