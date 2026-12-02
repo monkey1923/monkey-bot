@@ -39,6 +39,9 @@ class ScreenshotProvider:
     def type_text(self, external_id, value):
         self.typed = (external_id, value)
 
+    def press_key(self, external_id, keycode):
+        self.key_pressed = (external_id, keycode)
+
 
 class ScreenCaptureApiTests(unittest.TestCase):
     def setUp(self):
@@ -108,6 +111,23 @@ class ScreenCaptureApiTests(unittest.TestCase):
         result = provider_api._read_instance_ui_text("instance-1")
         self.assertFalse(result["text_available"])
         self.assertIn("graphics-rendered", result["warning"])
+
+    def test_allowlisted_android_navigation_keys_reach_verified_provider(self):
+        result = provider_api.press_instance_key(
+            "instance-1", provider_api.KeyInputRequest(keycode=66)
+        )
+        self.assertEqual(result["action"], "key")
+        self.assertEqual(
+            provider_api.provider_registry.get("screenshot-test").key_pressed,
+            ("android-1", 66),
+        )
+
+    def test_android_key_input_rejects_non_allowlisted_keycodes(self):
+        with self.assertRaises(HTTPException) as failure:
+            provider_api.press_instance_key(
+                "instance-1", provider_api.KeyInputRequest(keycode=26)
+            )
+        self.assertEqual(failure.exception.status_code, 422)
 
     def test_manual_text_input_requires_verified_live_android_and_calls_provider(self):
         request = provider_api.TextInputRequest(text="user@example.com")
