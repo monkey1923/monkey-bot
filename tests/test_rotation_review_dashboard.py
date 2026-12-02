@@ -38,6 +38,15 @@ class RotationReviewDashboardTests(unittest.TestCase):
         self.assertIn("shot.width", html)
         self.assertIn("shot.height", html)
 
+    def test_android_emulator_controls_support_refresh_and_letterbox_aware_taps(self):
+        html = (Path(__file__).parents[1] / "app" / "static" / "index.html").read_text()
+        self.assertIn('id="refresh-android-screen"', html)
+        self.assertIn("async function refreshAndroidScreen(id)", html)
+        self.assertIn("const renderedWidth=image.naturalWidth*scale", html)
+        self.assertIn("const offsetX=(rect.width-renderedWidth)/2", html)
+        self.assertIn("const offsetY=(rect.height-renderedHeight)/2", html)
+        self.assertIn("/input/tap", html)
+
     def test_review_evidence_is_rendered_as_escaped_text(self):
         html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
         self.assertIn("esc((o.evidence.text_labels||[]).join", html)
