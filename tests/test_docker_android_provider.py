@@ -1,5 +1,6 @@
 import struct
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -272,6 +273,39 @@ class DockerAndroidProviderTests(unittest.TestCase):
         command = runner.call_args.args[0]
         self.assertEqual(command[:4], ["docker", "--context", "farm-east", "exec"])
         self.assertIn("monkey-android-test-12345678", command)
+
+    def test_installs_apk_through_remote_docker_context_and_cleans_container_copy(self):
+        runner = Mock(side_effect=[
+            result(""), result("Success"), result("")
+        ])
+        provider = DockerAndroidProvider(
+            docker_context="farm-east", provider_name="docker-android-farm-east",
+            runner=runner,
+        )
+        with tempfile.NamedTemporaryFile(suffix=".apk") as apk:
+            apk.write(b"fake-apk-bytes")
+            apk.flush()
+            outcome = provider.install_apk(
+                "monkey-android-test-12345678", apk.name
+            )
+        self.assertTrue(outcome["installed"])
+        commands = [call.args[0] for call in runner.call_args_list]
+        self.assertEqual(commands[0][:4], ["docker", "--context", "farm-east", "cp"])
+        self.assertEqual(commands[1][0:4], ["docker", "--context", "farm-east", "exec"])
+        self.assertIn("adb", commands[1])
+        self.assertEqual(commands[2][0:4], ["docker", "--context", "farm-east", "exec"])
+        self.assertIn("rm", commands[2])
+
+    def test_apk_install_rejects_non_apk_and_empty_files(self):
+        provider = DockerAndroidProvider(runner=Mock())
+        with tempfile.NamedTemporaryFile(suffix=".txt") as other:
+            other.write(b"not apk")
+            other.flush()
+            with self.assertRaises(ValueError):
+                provider.install_apk("monkey-android-test-12345678", other.name)
+        with tempfile.NamedTemporaryFile(suffix=".apk") as empty:
+            with self.assertRaises(ValueError):
+                provider.install_apk("monkey-android-test-12345678", empty.name)
 
     def test_android_status_distinguishes_boot_from_play_store_presence(self):
         runner = Mock(side_effect=[
