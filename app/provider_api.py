@@ -149,7 +149,7 @@ def _select_provider_with_capacity():
         # Docker/KVM hosts must prove fresh health before automatic placement.
         # Other provider adapters retain compatibility unless they opt into
         # reporting; any existing report that is stale/degraded is disqualifying.
-        if name.startswith("docker-android-") and report is None:
+        if _is_docker_android_provider(name) and report is None:
             continue
         if report is not None:
             try:
