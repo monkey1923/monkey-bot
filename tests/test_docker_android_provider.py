@@ -94,7 +94,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertFalse(created.simulated)
         self.assertTrue(created.external_id.startswith("monkey-android-thc-nest-01-"))
         volume_command = runner.call_args_list[0].args[0]
-        container_command = runner.call_args_list[1].args[0]
+        container_command = runner.call_args_list[2].args[0]
         self.assertEqual(volume_command[1:3], ["volume", "create"])
         self.assertIn("com.monkey-bot.managed=true", volume_command)
         self.assertIn("--restart", container_command)
@@ -115,12 +115,12 @@ class DockerAndroidProviderTests(unittest.TestCase):
         runner = Mock(side_effect=[result("volume-id"), result("true|<no value>"), result("container-id")])
         provider = DockerAndroidProvider(runner=runner)
         provider.provision(name="pixel-profile")
-        create_command = runner.call_args_list[1].args[0]
+        create_command = runner.call_args_list[2].args[0]
         self.assertIn("EMULATOR_DEVICE=Pixel 7", create_command)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_explicit_device_profile_overrides_environment(self, _exists):
-        runner = Mock(side_effect=[result("volume-id"), result("container-id")])
+        runner = Mock(side_effect=[result("volume-id"), result("true|<no value>"), result("container-id")])
         provider = DockerAndroidProvider(
             device_profile="Samsung Galaxy S10", runner=runner
         )
