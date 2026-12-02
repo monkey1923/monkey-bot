@@ -68,6 +68,8 @@ on that host. The API reports no host as configured when no adapter exposes
 live host diagnostics.
 
 ### Persistent host inventory and agent heartbeats
+Install and run the Linux reporter using the [Emulator host agent guide](docs/EMULATOR_HOST_AGENT.md). The reporter is a read-only service and does not provision containers.
+
 
 A configured host agent can report its latest measurements through the
 authenticated `POST /api/provider-hosts/heartbeat` endpoint. The provider name
