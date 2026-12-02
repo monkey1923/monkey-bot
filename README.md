@@ -90,6 +90,30 @@ To run it every five minutes with cron, add an entry using the absolute path to 
 
 The command prints a JSON summary. Configure the scheduler only after the database path and runtime environment are set correctly.
 
+## Provider-backed Android control
+
+The provider adapter exposes lifecycle, diagnostics, and narrowly scoped input
+operations for a real Android environment:
+
+- `GET /api/providers` — list configured provider adapters.
+- `POST /api/instances/{id}/provision`, `/start`, and `/stop` — manage a
+  persistent provider resource.
+- `POST /api/instances/provider/reconcile` — refresh provider-side state.
+- `GET /api/instances/{id}/screenshot`, `/screen-observation`, and
+  `/ui-text` — inspect a live Android display.
+- `POST /api/instances/{id}/input/tap` with `{"x":120,"y":240}`.
+- `POST /api/instances/{id}/input/swipe` with start/end coordinates and an
+  optional duration in milliseconds.
+
+Tap and swipe require a real (not simulated) provider resource, an online
+instance with a runtime heartbeat no older than five minutes, a live provider
+state of `running`, and validated display dimensions. Coordinates are pixel
+coordinates and must fall inside the active display. These primitives do not
+constitute an Ant Legion task handler: no guessed tap sequences, login flow, or
+game-state assumptions are included. Keep the API behind HTTPS and its bearer
+token; do not expose it directly to the public internet without an authenticated
+front end.
+
 ## API
 
 - `GET /health`
