@@ -157,5 +157,37 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
 
 
+    def test_empty_operator_confirmed_snapshot_clears_the_board(self):
+        event_id = self.event['id']
+        url = f'/api/showdown/events/{event_id}/quest-offers'
+        first = self.client.put(url, json={
+            'confirmed_by_operator': True,
+            'offers': [
+                {'offer_id': 'board-1', 'quest_name': 'Old offer', 'points': 600}
+            ],
+        })
+        self.assertEqual(first.status_code, 200)
+        cleared = self.client.put(url, json={
+            'confirmed_by_operator': True,
+            'offers': [],
+        })
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()['observed_offers'], 0)
+        self.assertEqual(cleared.json()['available_offers'], 0)
+
+        with __import__('app.database', fromlist=['connect']).connect() as db:
+            old = db.execute(
+                'SELECT available FROM showdown_quest_offers WHERE event_id=? AND offer_id=?',
+                (event_id, 'board-1'),
+            ).fetchone()
+        self.assertEqual(old['available'], 0)
+
+        recommendation = self.client.get(
+            f'/api/showdown/events/{event_id}/nests/nest-1/recommendation'
+        ).json()
+        self.assertIsNone(recommendation['recommendation'])
+        self.assertIn('No fresh', recommendation['reason'])
+
+
 if __name__ == '__main__':
     unittest.main()

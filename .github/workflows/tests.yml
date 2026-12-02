@@ -57,7 +57,7 @@ jobs:
                       self._capture = False
                       self._parts = []
 
-          for page in ("index.html", "rotation.html"):
+          for page in ("index.html", "rotation.html", "showdown.html"):
               parser = InlineScripts()
               parser.feed(Path("app/static", page).read_text(encoding="utf-8"))
               if not parser.scripts:
