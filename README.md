@@ -163,7 +163,10 @@ for letterboxing so the selected point maps to the actual Android display.
 Google sign-in and first-run game setup remain manual in the emulator. These
 controls provide operator-driven setup, not unattended game-play automation.
 The next Android milestone is an end-to-end real-host test and verified Ant
-Legion installation/launch before any fleet scaling.
+Legion installation/launch before any fleet scaling. Android boot and Play
+Store package presence are reported separately from `game_ready`; the latter
+intentionally remains false until the actual game has been installed and
+verified on a real emulator.
 
 We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
