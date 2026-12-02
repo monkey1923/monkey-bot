@@ -42,13 +42,13 @@ class DailyObservationHandler:
         # Only text labels are passed to the recognizer. Element bounds and
         # coordinates are deliberately not converted into taps here.
         labels: list[str] = []
-        for entry in entries:
+        for entry in entries[:500]:
             if isinstance(entry, Mapping):
                 value = entry.get("text")
                 if isinstance(value, str) and value.strip():
-                    labels.append(value.strip())
+                    labels.append(value.strip()[:500])
             elif isinstance(entry, str) and entry.strip():
-                labels.append(entry.strip())
+                labels.append(entry.strip()[:500])
 
         recognition = self.recognizer.recognize("\\n".join(labels))
         if recognition.state == ScreenStateRecognizer.UNKNOWN:
