@@ -392,10 +392,20 @@ class DockerAndroidProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             provider.read_ui_text("monkey-android-test-12345678")
 
-    def test_rejects_unsafe_text_and_coordinates(self):
+    def test_types_shell_metacharacters_as_text_without_shell_interpolation(self):
+        runner = Mock(return_value=result(""))
+        provider = DockerAndroidProvider(runner=runner)
+        value = "P@ss;word!#$%"
+        provider.type_text("monkey-android-test-12345678", value)
+        command = runner.call_args.args[0]
+        self.assertEqual(command[1:3], ["exec", "monkey-android-test-12345678"])
+        self.assertIn("base64 -d", command[-1])
+        self.assertNotIn(value, command[-1])
+
+    def test_rejects_control_characters_and_unsafe_coordinates(self):
         provider = DockerAndroidProvider(runner=Mock())
         with self.assertRaises(ValueError):
-            provider.type_text("monkey-android-test-12345678", "hello; rm -rf /")
+            provider.type_text("monkey-android-test-12345678", "line one\\nline two")
         with self.assertRaises(ValueError):
             provider.tap("monkey-android-test-12345678", -1, 20)
 
