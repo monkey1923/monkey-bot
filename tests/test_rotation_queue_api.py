@@ -96,6 +96,52 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertIn("does not claim", progress.json()["board_control"])
         self.assertIn("does not", progress.json()["board_control"])
 
+    def test_showdown_batch_progress_updates_multiple_nests_atomically(self):
+        created = self.client.post(
+            "/api/showdown/events",
+            json={
+                "name": "Batch Showdown",
+                "starts_at": "2026-12-02T18:00:00+00:00",
+                "ends_at": "2026-12-09T18:00:00+00:00",
+            },
+            headers=self.headers,
+        )
+        event_id = created.json()["id"]
+        response = self.client.put(
+            f"/api/showdown/events/{event_id}/progress/batch",
+            json={"nests": [
+                {"nest_id": f"nest-{number:03d}", "points": points}
+                for number, points in enumerate([2400, 2100, 900], start=1)
+            ]},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["updated_nests"], 3)
+        self.assertEqual(response.json()["summary"]["tracked_nests"], 3)
+        self.assertEqual(response.json()["summary"]["completed_nests"], 1)
+        self.assertEqual(response.json()["summary"]["below_target_nests"], 2)
+        self.assertIn("no quests were accepted", response.json()["note"])
+
+    def test_showdown_batch_rejects_duplicate_nest_ids(self):
+        created = self.client.post(
+            "/api/showdown/events",
+            json={
+                "name": "Duplicate test",
+                "starts_at": "2026-12-02T18:00:00+00:00",
+                "ends_at": "2026-12-09T18:00:00+00:00",
+            },
+            headers=self.headers,
+        )
+        response = self.client.put(
+            f"/api/showdown/events/{created.json()['id']}/progress/batch",
+            json={"nests": [
+                {"nest_id": "same", "points": 100},
+                {"nest_id": "same", "points": 200},
+            ]},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 422)
+
     def test_showdown_event_requires_exact_seven_day_window(self):
         response = self.client.post(
             "/api/showdown/events",
