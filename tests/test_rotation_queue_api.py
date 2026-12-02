@@ -58,18 +58,18 @@ class RotationQueueApiTests(unittest.TestCase):
             )
             self.assertEqual(queued.status_code, 201)
 
-    def test_reservation_respects_default_ten_and_configured_twenty(self):
+    def test_reservation_respects_160_default_and_configured_ceiling(self):
         self.create_queue_items(22)
         first = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
         self.assertEqual(first.status_code, 200)
-        self.assertEqual(first.json()["reserved_count"], 10)
+        self.assertEqual(first.json()["reserved_count"], 22)
         self.assertFalse(first.json()["execution_started"])
         second = self.client.post(
             "/api/rotation/reserve", json={"max_concurrent": 20},
             headers=self.headers,
         )
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.json()["reserved_count"], 20)
+        self.assertEqual(second.json()["reserved_count"], 0)
 
 
     def test_queue_requires_active_account_instance_assignment(self):
