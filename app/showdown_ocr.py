@@ -14,7 +14,7 @@ import pytesseract
 from .screen_observation import observe_screenshot
 
 
-POINTS_RE = re.compile(r"(?<![\\d,])([1-9]\\d{0,5})(?![\\d,])")
+POINTS_RE = re.compile(r"(?<!\d)([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,5})(?!\d)")
 
 
 class QuestOCRUnavailable(RuntimeError):
