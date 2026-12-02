@@ -34,6 +34,26 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertNotIn("-p", container_command)
         self.assertNotIn("--publish", container_command)
 
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    @patch.dict("os.environ", {"MONKEY_BOT_ANDROID_DEVICE_PROFILE": "Pixel 7"})
+    def test_device_profile_can_be_configured_for_emulator_image(self, _exists):
+        runner = Mock(side_effect=[result("volume-id"), result("container-id")])
+        provider = DockerAndroidProvider(runner=runner)
+        provider.provision(name="pixel-profile")
+        create_command = runner.call_args_list[1].args[0]
+        self.assertIn("EMULATOR_DEVICE=Pixel 7", create_command)
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    def test_explicit_device_profile_overrides_environment(self, _exists):
+        runner = Mock(side_effect=[result("volume-id"), result("container-id")])
+        provider = DockerAndroidProvider(
+            device_profile="Samsung Galaxy S10", runner=runner
+        )
+        provider.provision(name="explicit-profile")
+        create_command = runner.call_args_list[1].args[0]
+        self.assertIn("EMULATOR_DEVICE=Samsung Galaxy S10", create_command)
+
     def test_default_image_includes_google_play_store(self):
         provider = DockerAndroidProvider(runner=Mock())
         self.assertEqual(
