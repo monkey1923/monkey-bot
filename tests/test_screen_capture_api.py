@@ -36,6 +36,9 @@ class ScreenshotProvider:
     def read_ui_text(self, external_id):
         return [{"text": "Daily Rewards", "bounds": "[10,20][200,60]"}]
 
+    def type_text(self, external_id, value):
+        self.typed = (external_id, value)
+
 
 class ScreenCaptureApiTests(unittest.TestCase):
     def setUp(self):
@@ -105,6 +108,20 @@ class ScreenCaptureApiTests(unittest.TestCase):
         result = provider_api._read_instance_ui_text("instance-1")
         self.assertFalse(result["text_available"])
         self.assertIn("graphics-rendered", result["warning"])
+
+    def test_manual_text_input_requires_verified_live_android_and_calls_provider(self):
+        request = provider_api.TextInputRequest(text="user@example.com")
+        result = provider_api.type_instance_text("instance-1", request)
+        self.assertEqual(result["action"], "type_text")
+        self.assertEqual(result["characters"], len("user@example.com"))
+        self.assertEqual(
+            provider_api.provider_registry.get("screenshot-test").typed,
+            ("android-1", "user@example.com"),
+        )
+
+    def test_manual_text_input_rejects_unsupported_characters(self):
+        with self.assertRaises(Exception):
+            provider_api.TextInputRequest(text="bad; command")
 
     def test_rejects_screenshot_when_display_metrics_do_not_match(self):
         class MismatchedProvider(ScreenshotProvider):
