@@ -84,6 +84,11 @@ are never treated as completed gameplay. A normal return (including `None`)
 remains a completed outcome for backward compatibility.
 
 The scheduler is opt-in with `MONKEY_BOT_ENABLE_ROTATION_WORKER=1`.
+Set `MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER=1` to register the
+observation-only daily handler. It does not tap or swipe; with no configured
+signatures it safely pauses tasks for operator review. Review evidence is
+stored in `rotation_observations` and is available from the authenticated
+`GET /api/rotation/queue/{item_id}/observations` endpoint.
 Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
 `MONKEY_BOT_ROTATION_INTERVAL_SECONDS` (5–300), and
 `MONKEY_BOT_STOP_AFTER_TASK` (defaults to false). **No task handlers are
