@@ -29,6 +29,9 @@ class ScreenshotProvider:
     def display_metrics(self, external_id):
         return {"width": 1080, "height": 1920, "density_dpi": 420}
 
+    def read_ui_text(self, external_id):
+        return [{"text": "Daily Rewards", "bounds": "[10,20][200,60]"}]
+
 
 class ScreenCaptureApiTests(unittest.TestCase):
     def setUp(self):
@@ -76,6 +79,22 @@ class ScreenCaptureApiTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as simulated:
             provider_api._screen_capture("instance-1")
         self.assertEqual(simulated.exception.status_code, 409)
+
+    def test_returns_accessibility_text_for_real_instance(self):
+        result = provider_api._read_instance_ui_text("instance-1")
+        self.assertEqual(result["source"], "android_accessibility_hierarchy")
+        self.assertTrue(result["text_available"])
+        self.assertEqual(result["entries"][0]["text"], "Daily Rewards")
+
+    def test_empty_accessibility_tree_is_not_misreported_as_a_screen(self):
+        class EmptyTextProvider(ScreenshotProvider):
+            def read_ui_text(self, external_id):
+                return []
+        provider_api.provider_registry = type(self.original)()
+        provider_api.provider_registry.register(EmptyTextProvider())
+        result = provider_api._read_instance_ui_text("instance-1")
+        self.assertFalse(result["text_available"])
+        self.assertIn("graphics-rendered", result["warning"])
 
     def test_rejects_screenshot_when_display_metrics_do_not_match(self):
         class MismatchedProvider(ScreenshotProvider):
