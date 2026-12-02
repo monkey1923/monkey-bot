@@ -44,6 +44,48 @@ class ProviderLifecycleService:
             ).fetchone()
             if existing:
                 raise ProviderError("Instance already has a provider resource")
+
+            # Reserve capacity transactionally before the external provider call.
+            # SQLite's BEGIN IMMEDIATE serializes competing reservations so
+            # simultaneous requests cannot all claim the same final fleet slots.
+            fleet_allocated = db.execute(
+                """SELECT
+                     (SELECT COUNT(*) FROM provider_resources WHERE simulated=0)
+                     +
+                     (SELECT COUNT(*) FROM android_instances i
+                      WHERE i.status='provisioning' AND i.provider=?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM provider_resources p
+                        WHERE p.instance_id=i.id
+                      ))""",
+                (provider.name,),
+            ).fetchone()[0]
+            if fleet_allocated >= 500:
+                raise ProviderError(
+                    "The real emulator fleet limit has been reached (500 persistent instances)"
+                )
+
+            provider_limit = provider.capabilities.maximum_instances
+            if provider_limit is not None:
+                provider_allocated = db.execute(
+                    """SELECT
+                         (SELECT COUNT(*) FROM provider_resources
+                          WHERE provider_name=? AND simulated=0)
+                         +
+                         (SELECT COUNT(*) FROM android_instances i
+                          WHERE i.status='provisioning' AND i.provider=?
+                          AND NOT EXISTS (
+                            SELECT 1 FROM provider_resources p
+                            WHERE p.instance_id=i.id
+                          ))""",
+                    (provider.name, provider.name),
+                ).fetchone()[0]
+                if provider_allocated >= provider_limit:
+                    raise ProviderError(
+                        f"Provider '{provider.name}' has reached its configured capacity "
+                        f"({provider_allocated}/{provider_limit})"
+                    )
+
             db.execute(
                 "UPDATE android_instances SET status='provisioning',provider=?,region=?,updated_at=? WHERE id=?",
                 (provider.name, region, _now(), instance_id),
