@@ -104,7 +104,7 @@ class ProviderLifecycleService:
     def get_status(self, instance_id: str) -> dict:
         with connect(self.db_path) as db:
             row = db.execute(
-                """SELECT i.id,i.name,i.status,i.runtime_seen_at,
+                """SELECT i.id,i.name,i.status,i.runtime_seen_at,i.runtime_verified_at,
                           p.provider_name,p.external_id,p.provider_state,
                           p.region,p.endpoint,p.simulated
                    FROM android_instances i
