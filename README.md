@@ -192,6 +192,13 @@ all configured evidence groups match unambiguously; otherwise it returns
 signatures, or trigger taps. Those require real game captures and validation
 against a compatible Android runtime.
 
+The Docker Android adapter also exposes an authenticated
+`GET /api/instances/{instance_id}/ui-text` endpoint. It reads Android's
+accessibility hierarchy and omits password and editable text fields. This is
+not OCR: games that draw their interface directly into a graphics surface may
+return no useful labels. An empty result is reported as unavailable, not
+classified as a game screen.
+
 ## Planned stages
 
 1. Core registry and configuration (implemented).
