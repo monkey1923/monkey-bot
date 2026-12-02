@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -31,7 +32,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
 
 
     def test_environment_registers_each_configured_docker_context_as_a_host(self):
-        with unittest.mock.patch.dict(os.environ, {
+        with patch.dict(os.environ, {
             "MONKEY_BOT_ENABLE_DOCKER_ANDROID": "1",
             "MONKEY_BOT_DOCKER_ANDROID_CONTEXTS": "farm-east,farm-west",
         }, clear=False):
