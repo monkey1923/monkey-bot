@@ -9,13 +9,47 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
 from .providers import ProviderCapabilities, ProviderError, ProviderInstance
+
+
+def _host_capacity_blockers() -> list[str]:
+    """Return resource blockers before creating a persistent emulator container.
+
+    These conservative minimums are a safety floor for one emulator, not a
+    promise that a host can run any particular number of instances.
+    """
+    blockers: list[str] = []
+    try:
+        meminfo = Path("/proc/meminfo").read_text()
+        available_kib = next(
+            int(line.split()[1]) for line in meminfo.splitlines()
+            if line.startswith("MemAvailable:")
+        )
+        available_gib = available_kib / 1024 / 1024
+        if available_gib < 4:
+            blockers.append(
+                f"Only {available_gib:.2f} GiB RAM is available; at least 4 GiB is required for one emulator"
+            )
+    except (OSError, StopIteration, ValueError):
+        blockers.append("Unable to verify available host memory")
+
+    try:
+        free_gib = shutil.disk_usage(Path.home()).free / 1024**3
+        if free_gib < 20:
+            blockers.append(
+                f"Only {free_gib:.1f} GiB disk space is free; at least 20 GiB is required"
+            )
+    except OSError:
+        blockers.append("Unable to verify free disk space")
+    return blockers
 
 
 class DockerAndroidProvider:
@@ -52,6 +86,12 @@ class DockerAndroidProvider:
         if not os.path.exists(self.kvm_device):
             raise ProviderError(
                 f"KVM device '{self.kvm_device}' is unavailable on this host"
+            )
+        blockers = _host_capacity_blockers()
+        if blockers:
+            raise ProviderError(
+                "Host is not ready to provision an Android emulator: "
+                + "; ".join(blockers)
             )
         slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
         suffix = uuid4().hex[:8]
