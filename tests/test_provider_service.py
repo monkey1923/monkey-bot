@@ -132,6 +132,18 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         self.assertEqual(first["provider"], "uncertain")
         self.assertEqual(second["status"], "planned")
 
+    def test_uncertain_failed_provision_cannot_be_retried_blindly(self):
+        class FailingProvider(SimulatedAndroidProvider):
+            name = "failing"
+
+            def provision(self, *, name, region=None):
+                raise TimeoutError("unknown remote outcome")
+
+        self.service.registry.register(FailingProvider())
+        with self.assertRaises(ProviderError):
+            self.service.provision("instance-1", "failing")
+        with self.assertRaisesRegex(ProviderError, "reconcile it before provisioning again"):
+            self.service.provision("instance-1", "failing")
     def test_duplicate_provision_is_rejected(self):
         self.service.provision("instance-1", "simulated")
         with self.assertRaises(ProviderError):
