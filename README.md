@@ -78,6 +78,14 @@ has been benchmarked; it does not claim or assume capacity for 160 live
 emulators. The endpoint provisions emulator resources only—it does not install
 Ant Legion, sign in to accounts, or verify gameplay.
 
+Single-instance and batch provisioning also accept `provider_name: "auto"`.
+Monkey Bot then selects the least-loaded configured real host with known free
+capacity and makes a fresh placement decision for each instance in a batch.
+Docker hosts are skipped if their live managed-container count cannot be read.
+The authenticated `GET /api/providers/capacity` endpoint reports per-host
+persisted allocations, live container counts, and remaining slots.
+
+
 ## Android emulator platform (the BlueStacks / LDPlayer-style layer)
 
 Monkey Bot is intended to create and manage its own Android emulators; it does
