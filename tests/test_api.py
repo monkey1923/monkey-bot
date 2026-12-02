@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
+from app.database import connect
 from app.main import app
 
 class RegistryTests(unittest.TestCase):
@@ -51,9 +52,94 @@ class RegistryTests(unittest.TestCase):
         token = issued.json()['heartbeat_token']
         agent = TestClient(app, headers={'Authorization': 'Bearer ' + token})
         self.assertEqual(agent.post('/api/instances/' + instance['id'] + '/heartbeat').status_code, 200)
-        healthy = self.client.get('/api/instances/health').json()['instances'][0]
+        health_report = self.client.get('/api/instances/health').json()
+        healthy = health_report['instances'][0]
         self.assertEqual(healthy['health'], 'healthy')
         self.assertIsNone(healthy.get('heartbeat_token_hash'))
+        self.assertEqual(health_report['counts']['healthy'], 1)
+        self.assertEqual(health_report['runtime_counts']['unverified'], 1)
+        self.assertEqual(health_report['runtime_verified'], 0)
+        self.assertEqual(health_report['runtime_overdue'], 0)
+        self.assertEqual(healthy['provider_health'], 'unmanaged')
+
+    def test_instance_health_distinguishes_real_running_and_simulated_providers(self):
+        from datetime import datetime, timezone
+        current = datetime.now(timezone.utc).isoformat()
+        real = self.client.post('/api/instances', json={'name': 'real-provider-node'}).json()
+        simulated = self.client.post('/api/instances', json={'name': 'simulated-provider-node'}).json()
+        with connect() as db:
+            db.executemany(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                [
+                    (real['id'], 'docker-android-test', 'container-real', 'running', 0, current, current),
+                    (simulated['id'], 'simulated', 'container-sim', 'running', 1, current, current),
+                ],
+            )
+        report = self.client.get('/api/instances/health').json()
+        states = {item['name']: item['provider_health'] for item in report['instances']}
+        self.assertEqual(states['real-provider-node'], 'running')
+        self.assertEqual(states['simulated-provider-node'], 'simulated')
+
+    def _recovery_instance(self, simulated=0, provider_state='stopped'):
+        from datetime import datetime, timezone
+        instance = self.client.post('/api/instances', json={'name': 'recovery-node'}).json()
+        current = datetime.now(timezone.utc).isoformat()
+        with connect() as db:
+            db.execute(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (instance['id'], 'docker-android-test', 'container-' + instance['id'],
+                 provider_state, simulated, current, current)
+            )
+        return instance
+
+    def test_recovery_request_rejects_simulated_and_unmanaged_instances(self):
+        simulated = self._recovery_instance(simulated=1)
+        unmanaged = self.client.post('/api/instances', json={'name': 'unmanaged'}).json()
+        for instance in (simulated, unmanaged):
+            response = self.client.post('/api/recovery/requests', json={
+                'instance_id': instance['id'], 'reason': 'Provider reports unhealthy'
+            })
+            self.assertEqual(response.status_code, 409)
+
+    def test_recovery_request_is_deduplicated_and_requires_operator_review(self):
+        instance = self._recovery_instance()
+        payload = {'instance_id': instance['id'], 'reason': 'Provider reports stopped'}
+        first = self.client.post('/api/recovery/requests', json=payload)
+        second = self.client.post('/api/recovery/requests', json=payload)
+        self.assertEqual(first.status_code, 201)
+        self.assertFalse(first.json()['execution_started'])
+        self.assertEqual(second.status_code, 201)
+        self.assertTrue(second.json()['duplicate'])
+        self.assertEqual(first.json()['id'], second.json()['id'])
+        reviewed = self.client.patch(
+            '/api/recovery/requests/' + first.json()['id'],
+            json={'status': 'approved', 'reviewed_by': 'operator'}
+        )
+        self.assertEqual(reviewed.status_code, 200)
+        self.assertFalse(reviewed.json()['execution_started'])
+        self.assertIn('not implemented', reviewed.json()['note'])
+        self.assertEqual(self.client.get('/api/recovery/requests').status_code, 200)
+
+    def test_recovery_request_limit_is_three_per_instance_in_thirty_minutes(self):
+        instance = self._recovery_instance()
+        for number in range(3):
+            created = self.client.post('/api/recovery/requests', json={
+                'instance_id': instance['id'], 'reason': f'Attempt {number + 1}'
+            })
+            self.assertEqual(created.status_code, 201)
+            dismissed = self.client.patch(
+                '/api/recovery/requests/' + created.json()['id'],
+                json={'status': 'dismissed', 'reviewed_by': 'operator'}
+            )
+            self.assertEqual(dismissed.status_code, 200)
+        limited = self.client.post('/api/recovery/requests', json={
+            'instance_id': instance['id'], 'reason': 'Fourth request'
+        })
+        self.assertEqual(limited.status_code, 429)
 
     def test_instance_health_rejects_invalid_threshold(self):
         self.assertEqual(self.client.get('/api/instances/health?stale_after_seconds=1').status_code, 422)
@@ -68,6 +154,39 @@ class RegistryTests(unittest.TestCase):
             'account_id':account.json()['id'], 'instance_id':instance.json()['id']})
         self.assertEqual(assigned.status_code, 201)
         self.assertEqual(len(self.client.get('/api/assignments').json()), 1)
+
+    def test_account_plan_defaults_daily_on_and_nest_building_off(self):
+        account = self.client.post('/api/accounts', json={'label': 'Daily only'}).json()
+        listed = self.client.get('/api/accounts').json()[0]
+        self.assertEqual(listed['id'], account['id'])
+        self.assertEqual(listed['daily_enabled'], 1)
+        self.assertEqual(listed['nest_goal_enabled'], 0)
+        self.assertEqual(listed['nest_target'], 48)
+        self.assertEqual(listed['queen_target'], 15)
+
+    def test_account_plan_configures_selected_nest_building_and_queen_stage(self):
+        account = self.client.post('/api/accounts', json={'label': 'Priority nest'}).json()
+        response = self.client.patch('/api/accounts/' + account['id'] + '/plan', json={
+            'daily_enabled': True, 'nest_goal_enabled': True, 'nest_target': 48,
+            'queen_level': 15, 'queen_target': 24,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['daily_enabled'], 1)
+        self.assertEqual(response.json()['nest_goal_enabled'], 1)
+        self.assertEqual(response.json()['queen_level'], 15)
+        self.assertEqual(response.json()['queen_target'], 24)
+
+    def test_account_plan_rejects_invalid_nest_and_queen_targets(self):
+        account = self.client.post('/api/accounts', json={'label': 'Invalid plan'}).json()
+        for payload in ({'nest_target': 49}, {'queen_target': 30}, {'queen_level': 41},
+                        {'nest_goal_enabled': None}):
+            response = self.client.patch('/api/accounts/' + account['id'] + '/plan', json=payload)
+            self.assertEqual(response.status_code, 422)
+
+    def test_account_plan_requires_at_least_one_field_and_existing_account(self):
+        self.assertEqual(self.client.patch('/api/accounts/missing/plan', json={}).status_code, 422)
+        self.assertEqual(self.client.patch('/api/accounts/missing/plan',
+                                           json={'daily_enabled': False}).status_code, 404)
 
     def test_prevents_account_double_assignment(self):
         account = self.client.post('/api/accounts', json={'label':'Main nest'}).json()

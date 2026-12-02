@@ -8,8 +8,8 @@ class InstancePoolPolicyTests(unittest.TestCase):
         policy = InstancePoolPolicy()
         self.assertEqual(policy.registered_capacity, 500)
         self.assertEqual(policy.rotation_target, 160)
-        self.assertEqual(policy.default_concurrency, 10)
-        self.assertEqual(policy.maximum_concurrency, 20)
+        self.assertEqual(policy.default_concurrency, 160)
+        self.assertEqual(policy.maximum_concurrency, 160)
 
     def test_rejects_rotation_pool_larger_than_registry(self):
         with self.assertRaises(ValueError):
@@ -17,9 +17,9 @@ class InstancePoolPolicyTests(unittest.TestCase):
 
     def test_rejects_concurrency_outside_policy(self):
         with self.assertRaises(ValueError):
-            InstancePoolPolicy(default_concurrency=5)
+            InstancePoolPolicy(default_concurrency=0)
         with self.assertRaises(ValueError):
-            InstancePoolPolicy(default_concurrency=10, maximum_concurrency=25)
+            InstancePoolPolicy(default_concurrency=160, maximum_concurrency=161)
 
     def test_simulated_or_unverified_instances_do_not_count_as_ready(self):
         snapshot = PoolSnapshot.from_instances([

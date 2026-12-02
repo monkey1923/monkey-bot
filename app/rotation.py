@@ -9,9 +9,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 MAX_SAVED_INSTANCES = 500
-MIN_CONCURRENT_INSTANCES = 10
-DEFAULT_CONCURRENT_INSTANCES = 10
-MAX_CONCURRENT_INSTANCES = 20
+MIN_CONCURRENT_INSTANCES = 1
+DEFAULT_CONCURRENT_INSTANCES = 160
+MAX_CONCURRENT_INSTANCES = 160
 MAX_SESSION_MINUTES = 15
 
 
@@ -21,7 +21,7 @@ def plan_rotation_batches(
     max_concurrent: int = DEFAULT_CONCURRENT_INSTANCES,
     session_minutes: int = MAX_SESSION_MINUTES,
 ) -> list[dict[str, object]]:
-    """Split up to 500 saved IDs into ordered batches of 10–20."""
+    """Split up to 500 saved IDs into ordered batches of 1–160."""
     ids = list(instance_ids)
     if len(ids) > MAX_SAVED_INSTANCES:
         raise ValueError(f"at most {MAX_SAVED_INSTANCES} saved instances are supported")

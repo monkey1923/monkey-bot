@@ -58,6 +58,11 @@ class RotationQueueMigrationTests(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(old_item["task_type"], "upgrade")
                 self.assertEqual(old_item["priority"], 8)
+                retry_metadata = migrated.execute(
+                    "SELECT attempt_count,last_error FROM rotation_queue WHERE id='task-1'"
+                ).fetchone()
+                self.assertEqual(retry_metadata["attempt_count"], 0)
+                self.assertIsNone(retry_metadata["last_error"])
                 migrated.execute(
                     """INSERT INTO rotation_queue
                        (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)

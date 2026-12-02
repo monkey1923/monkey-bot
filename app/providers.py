@@ -47,8 +47,10 @@ class AndroidProvider(Protocol):
     name: str
     capabilities: ProviderCapabilities
 
-    def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
-        """Create one persistent Android environment."""
+    def provision(
+        self, *, name: str, region: str | None = None, instance_id: str | None = None
+    ) -> ProviderInstance:
+        """Create one persistent Android environment with a stable optional owner ID."""
         ...
 
     def start(self, external_id: str) -> ProviderInstance:
@@ -86,6 +88,10 @@ class AndroidControlProvider(Protocol):
         ...
 
     def screenshot(self, external_id: str) -> bytes:
+        ...
+
+    def display_metrics(self, external_id: str) -> dict[str, int]:
+        """Return validated Android width, height, and density DPI."""
         ...
 
 
@@ -131,7 +137,9 @@ class SimulatedAndroidProvider:
         self._instances: dict[str, ProviderInstance] = {}
         self._next_id = 1
 
-    def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
+    def provision(
+        self, *, name: str, region: str | None = None, instance_id: str | None = None
+    ) -> ProviderInstance:
         if not name.strip():
             raise ValueError("Instance name must not be blank")
         external_id = f"sim-{self._next_id:04d}"

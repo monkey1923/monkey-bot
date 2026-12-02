@@ -36,6 +36,20 @@ CREATE TABLE IF NOT EXISTS provider_resources (
  updated_at TEXT NOT NULL,
  UNIQUE(provider_name, external_id)
 );
+CREATE TABLE IF NOT EXISTS provider_host_reports (
+ provider_name TEXT PRIMARY KEY,
+ status TEXT NOT NULL CHECK(status IN ('online','degraded','offline')),
+ reported_at TEXT NOT NULL,
+ cpu_count INTEGER,
+ memory_total_mb INTEGER,
+ memory_available_mb INTEGER,
+ disk_total_mb INTEGER,
+ disk_available_mb INTEGER,
+ kvm_available INTEGER NOT NULL DEFAULT 0 CHECK(kvm_available IN (0,1)),
+ docker_available INTEGER NOT NULL DEFAULT 0 CHECK(docker_available IN (0,1)),
+ active_containers INTEGER NOT NULL DEFAULT 0,
+ details_json TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS assignments (
  id TEXT PRIMARY KEY,
  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -68,11 +82,74 @@ CREATE TABLE IF NOT EXISTS rotation_queue (
  due_at TEXT NOT NULL,
  reserved_at TEXT,
  lease_expires_at TEXT,
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+ last_error TEXT,
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rotation_queue_due
  ON rotation_queue(status, due_at, priority DESC, created_at);
+CREATE TABLE IF NOT EXISTS rotation_observations (
+ id TEXT PRIMARY KEY,
+ queue_item_id TEXT NOT NULL REFERENCES rotation_queue(id) ON DELETE CASCADE,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ observed_at TEXT NOT NULL,
+ state TEXT NOT NULL,
+ confidence REAL NOT NULL,
+ reason TEXT NOT NULL,
+ evidence_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rotation_observations_task
+ ON rotation_observations(queue_item_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS showdown_events (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ starts_at TEXT NOT NULL,
+ ends_at TEXT NOT NULL,
+ target_points INTEGER NOT NULL DEFAULT 2400 CHECK(target_points=2400),
+ status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','active','completed')),
+ board_managed_by_r4 INTEGER NOT NULL DEFAULT 1 CHECK(board_managed_by_r4 IN (0,1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ CHECK(ends_at > starts_at)
+);
+CREATE TABLE IF NOT EXISTS showdown_nest_progress (
+ event_id TEXT NOT NULL REFERENCES showdown_events(id) ON DELETE CASCADE,
+ nest_id TEXT NOT NULL,
+ instance_id TEXT REFERENCES android_instances(id) ON DELETE SET NULL,
+ points INTEGER NOT NULL DEFAULT 0 CHECK(points >= 0),
+ last_quest TEXT,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(event_id,nest_id)
+);
+CREATE INDEX IF NOT EXISTS showdown_progress_event_points
+ ON showdown_nest_progress(event_id,points DESC);
+CREATE TABLE IF NOT EXISTS showdown_quest_offers (
+ event_id TEXT NOT NULL REFERENCES showdown_events(id) ON DELETE CASCADE,
+ offer_id TEXT NOT NULL,
+ quest_name TEXT NOT NULL,
+ points INTEGER NOT NULL CHECK(points > 0),
+ available INTEGER NOT NULL DEFAULT 1 CHECK(available IN (0,1)),
+ observed_at TEXT NOT NULL,
+ PRIMARY KEY(event_id,offer_id)
+);
+CREATE INDEX IF NOT EXISTS showdown_offers_available
+ ON showdown_quest_offers(event_id,available,points);
+CREATE TABLE IF NOT EXISTS recovery_requests (
+ id TEXT PRIMARY KEY,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ reason TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending'
+   CHECK(status IN ('pending','approved','dismissed','completed')),
+ requested_at TEXT NOT NULL,
+ reviewed_at TEXT,
+ reviewed_by TEXT,
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 3),
+ last_attempt_at TEXT
+);
+CREATE INDEX IF NOT EXISTS recovery_requests_instance_recent
+ ON recovery_requests(instance_id, requested_at DESC);
+
 CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
  ON rotation_queue(account_id, instance_id, task_type)
  WHERE status IN ('queued','reserved','paused');
@@ -92,6 +169,19 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 def initialize_database(db_path: str | Path | None = None) -> None:
     with connect(db_path) as connection:
         connection.executescript(SCHEMA)
+        # Additive account-plan migration; defaults preserve daily coverage for
+        # every existing account while keeping nest building opt-in.
+        account_columns = {row['name'] for row in connection.execute('PRAGMA table_info(accounts)')}
+        account_plan_columns = {
+            'daily_enabled': 'INTEGER NOT NULL DEFAULT 1 CHECK(daily_enabled IN (0,1))',
+            'nest_goal_enabled': 'INTEGER NOT NULL DEFAULT 0 CHECK(nest_goal_enabled IN (0,1))',
+            'nest_target': 'INTEGER NOT NULL DEFAULT 48 CHECK(nest_target BETWEEN 1 AND 48)',
+            'queen_level': 'INTEGER CHECK(queen_level BETWEEN 1 AND 40)',
+            'queen_target': 'INTEGER NOT NULL DEFAULT 15 CHECK(queen_target IN (15,24,37,40))',
+        }
+        for column, definition in account_plan_columns.items():
+            if column not in account_columns:
+                connection.execute(f'ALTER TABLE accounts ADD COLUMN {column} {definition}')
         # Additive migration for databases created before instance heartbeats existed.
         columns = {row['name'] for row in connection.execute('PRAGMA table_info(android_instances)')}
         if 'last_seen_at' not in columns:
@@ -105,6 +195,10 @@ def initialize_database(db_path: str | Path | None = None) -> None:
         queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
         if 'lease_expires_at' not in queue_columns:
             connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
+        if 'attempt_count' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0')
+        if 'last_error' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN last_error TEXT')
         queue_definition = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='rotation_queue'"
         ).fetchone()['sql']
@@ -123,14 +217,16 @@ def initialize_database(db_path: str | Path | None = None) -> None:
                 due_at TEXT NOT NULL,
                 reserved_at TEXT,
                 lease_expires_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+                last_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )""")
             connection.execute("""INSERT INTO rotation_queue_new
                 (id,account_id,instance_id,task_type,priority,status,due_at,
-                 reserved_at,lease_expires_at,created_at,updated_at)
+                 reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at)
                 SELECT id,account_id,instance_id,task_type,priority,status,due_at,
-                       reserved_at,lease_expires_at,created_at,updated_at
+                       reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at
                 FROM rotation_queue""")
             connection.execute("DROP TABLE rotation_queue")
             connection.execute("ALTER TABLE rotation_queue_new RENAME TO rotation_queue")

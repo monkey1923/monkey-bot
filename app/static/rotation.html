@@ -13,11 +13,15 @@ button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:poi
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 7px;border-bottom:1px solid var(--line);font-size:13px}
 th,.muted{color:var(--muted)}.table-wrap{overflow:auto}#message{min-height:22px;color:var(--yellow)}
 @media(max-width:700px){.grid{grid-template-columns:1fr}}
-</style></head><body>
-<header><h1>🐒 Instance Rotation</h1><p>Persistent task queue · 10 default reservations · 20 maximum</p><p><a href="/">← Control Center</a></p></header>
+</style><meta name="theme-color" content="#151d13">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/monkey-bot-icon.svg" type="image/svg+xml">
+</head><body>
+<header><h1>🐒 Instance Rotation</h1><p>Persistent task queue · target 160 simultaneous sessions</p><p><a href="/">← Control Center</a></p></header>
 <main>
 <section class="panel"><h2>Dashboard access</h2><form id="token-form"><input id="api-token" type="password" placeholder="API access token" autocomplete="off" required><button>Unlock rotation queue</button></form><p class="muted">Uses the same browser-tab token as the main dashboard.</p></section>
 <div id="message" role="status"></div>
+<section class="panel"><h2>Worker status</h2><p id="worker-status" class="muted">Loading worker status…</p><p id="worker-handlers" class="muted">Task handlers: checking…</p></section>
 <section class="grid">
 <div class="panel"><h2>Add a task</h2><form id="queue-form">
 <label>Account<select id="account" required><option value="">Choose account</option></select></label>
@@ -25,20 +29,70 @@ th,.muted{color:var(--muted)}.table-wrap{overflow:auto}#message{min-height:22px;
 <label>Task type<select id="task-type"><option value="daily">Daily collection / training</option><option value="upgrade">Upgrade work (selected accounts only)</option><option value="rally">Rally work</option></select></label>
 <label>Priority (1–10)<input id="priority" type="number" min="1" max="10" value="3" required></label>
 <label>Due time (optional)<input id="due-at" type="datetime-local"></label><button>Add to persistent queue</button></form></div>
-<div class="panel"><h2>Reserve a batch</h2><p class="muted">Reserving tasks holds a slot; it does not start or stop Android instances.</p>
-<form id="reserve-form"><label>Maximum simultaneous reservations<select id="max-concurrent"><option value="10">10 (default)</option><option value="15">15</option><option value="20">20</option></select></label><button>Reserve available tasks</button></form>
+<div class="panel"><h2>Generate from account plans</h2><p class="muted">Create daily tasks for every assigned active account with daily coverage enabled, plus upgrade tasks only for accounts selected for nest building or with a recorded Queen level below their target.</p><button type="button" id="generate-plan" class="secondary">Generate planned tasks</button><p id="plan-summary" class="muted">No plan generation requested yet.</p></div>
+<div class="panel"><h2>Reserve a batch</h2><p class="muted">Reservations hold task slots. The worker separately starts eligible provider-backed Android environments and waits for verified Android runtime check-in before executing tasks.</p>
+<form id="reserve-form"><label>Maximum simultaneous sessions<select id="max-concurrent"><option value="160" selected>160 (target)</option><option value="120">120</option><option value="80">80</option><option value="40">40</option><option value="20">20</option><option value="10">10</option><option value="1">1</option></select></label><button>Reserve available tasks</button></form>
 <p id="reservation-summary" class="muted">No reservation request made yet.</p></div></section>
-<section class="panel"><h2>Queue status</h2><div class="table-wrap"><table><thead><tr><th>Account</th><th>Instance</th><th>Task</th><th>Priority</th><th>Status</th><th>Due</th><th>Action</th></tr></thead><tbody id="queue-rows"><tr><td colspan="7" class="muted">Unlock to load queue.</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Queue status</h2><div class="table-wrap"><table><thead><tr><th>Account</th><th>Instance</th><th>Task</th><th>Priority</th><th>Status</th><th>Due</th><th>Review</th><th>Action</th></tr></thead><tbody id="queue-rows"><tr><td colspan="8" class="muted">Unlock to load queue.</td></tr></tbody></table></div></section>
+<section class="panel" id="review-panel" hidden><h2>Operator review evidence</h2><p id="review-summary" class="muted">Select a task to inspect its latest screen observation.</p><div id="review-evidence" class="muted" aria-live="polite"></div></section>
+<section class="panel"><h2>Live Android screen inspection</h2><p class="muted">Capture a current screenshot from a verified, running Android instance. This does not send input or interact with the game.</p><div class="grid"><label>Android instance<select id="screen-instance"><option value="">Choose instance</option></select></label><div><button type="button" id="capture-screen">Capture live screen</button> <button type="button" class="secondary" id="read-screen-text">Read visible text</button></div></div><p id="screen-summary" class="muted" aria-live="polite">No live screenshot captured.</p><img id="live-screen" alt="Live Android screen capture" hidden style="max-width:100%;max-height:75vh;object-fit:contain;border:1px solid var(--line);border-radius:8px"><p id="screen-metadata" class="muted"></p><h3>Android accessibility text</h3><p id="ui-text-summary" class="muted" aria-live="polite">No accessibility text read.</p><pre id="ui-text-content" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto"></pre></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('monkeyBotApiToken')||'';$('api-token').value=token;
 function msg(t){$('message').textContent=t}
 async function api(path,options={}){const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||'Request failed');return data}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function refresh(){const [accounts,instances,queue]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/rotation/queue')]);$('account').innerHTML='<option value="">Choose active account</option>'+accounts.filter(a=>a.status==='active').map(a=>'<option value="'+esc(a.id)+'">'+esc(a.label)+'</option>').join('');$('instance').innerHTML='<option value="">Choose saved instance</option>'+instances.map(i=>'<option value="'+esc(i.id)+'">'+esc(i.name)+' · '+esc(i.status)+'</option>').join('');$('queue-rows').innerHTML=queue.length?queue.map(q=>'<tr><td>'+esc(q.account_label)+'</td><td>'+esc(q.instance_name)+'</td><td>'+esc(q.task_type)+'</td><td>'+esc(q.priority)+'</td><td>'+esc(q.status)+'</td><td>'+esc(new Date(q.due_at).toLocaleString())+'</td><td>'+(q.status==='completed'?'—':'<button class="secondary" data-id="'+esc(q.id)+'" data-next="'+(q.status==='paused'?'queued':q.status==='queued'?'paused':'completed')+'">'+(q.status==='paused'?'Requeue':q.status==='queued'?'Pause':'Complete')+'</button>')+'</td></tr>').join(''):'<tr><td colspan="7" class="muted">Queue is empty.</td></tr>'}
+async function refresh(){const [accounts,instances,queue,worker]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/rotation/queue'),api('/api/rotation/worker')]);
+$('worker-status').textContent=worker.running?'Scheduler running · '+worker.interval_seconds+'s polling · '+worker.runs+' ticks completed':(worker.enabled?'Scheduler enabled but not running':'Scheduler disabled');
+$('worker-handlers').textContent='Task handlers: '+(worker.handlers_enabled&&worker.handlers_enabled.length?worker.handlers_enabled.join(', '):'none installed — queued work will not execute yet');$('account').innerHTML='<option value="">Choose active account</option>'+accounts.filter(a=>a.status==='active').map(a=>'<option value="'+esc(a.id)+'">'+esc(a.label)+'</option>').join('');$('instance').innerHTML='<option value="">Choose saved instance</option>'+instances.map(i=>'<option value="'+esc(i.id)+'">'+esc(i.name)+' · '+esc(i.status)+'</option>').join('');$('screen-instance').innerHTML='<option value="">Choose instance</option>'+instances.map(i=>'<option value="'+esc(i.id)+'">'+esc(i.name)+' · '+esc(i.status)+'</option>').join('');$('queue-rows').innerHTML=queue.length?queue.map(q=>'<tr><td>'+esc(q.account_label)+'</td><td>'+esc(q.instance_name)+'</td><td>'+esc(q.task_type)+'</td><td>'+esc(q.priority)+'</td><td>'+esc(q.status)+'</td><td>'+esc(new Date(q.due_at).toLocaleString())+'</td><td><button class="secondary" data-review="'+esc(q.id)+'">Evidence</button></td><td>'+(q.status==='completed'?'—':'<button class="secondary" data-id="'+esc(q.id)+'" data-next="'+(q.status==='paused'?'queued':q.status==='queued'?'paused':'completed')+'">'+(q.status==='paused'?'Requeue':q.status==='queued'?'Pause':'Complete')+'</button>')+'</td></tr>').join(''):'<tr><td colspan="8" class="muted">Queue is empty.</td></tr>'}
 $('token-form').addEventListener('submit',async e=>{e.preventDefault();token=$('api-token').value;sessionStorage.setItem('monkeyBotApiToken',token);try{await refresh();msg('Rotation queue unlocked.')}catch(err){msg(err.message)}});
 $('queue-form').addEventListener('submit',async e=>{e.preventDefault();try{const due=$('due-at').value;await api('/api/rotation/queue',{method:'POST',body:JSON.stringify({account_id:$('account').value,instance_id:$('instance').value,task_type:$('task-type').value,priority:Number($('priority').value),due_at:due?new Date(due).toISOString():null})});e.target.reset();$('priority').value=3;msg('Task saved to persistent queue.');await refresh()}catch(err){msg(err.message)}});
-$('reserve-form').addEventListener('submit',async e=>{e.preventDefault();try{const result=await api('/api/rotation/reserve',{method:'POST',body:JSON.stringify({max_concurrent:Number($('max-concurrent').value)})});$('reservation-summary').textContent=result.reserved_count+' task(s) reserved against a '+result.max_concurrent+' slot ceiling. Android execution has not started.';msg('Reservations updated.');await refresh()}catch(err){msg(err.message)}});
-$('queue-rows').addEventListener('click',async e=>{const b=e.target.closest('[data-id]');if(!b)return;try{await api('/api/rotation/queue/'+encodeURIComponent(b.dataset.id),{method:'PATCH',body:JSON.stringify({status:b.dataset.next})});msg('Queue item updated.');await refresh()}catch(err){msg(err.message)}});
+$('generate-plan').addEventListener('click',async()=>{try{const result=await api('/api/rotation/plan',{method:'POST',body:'{}'});$('plan-summary').textContent=result.created.daily+' daily + '+result.created.upgrade+' upgrade task(s) created ('+result.total_created+' total). '+result.message;msg('Account plans processed.');await refresh()}catch(err){msg(err.message)}});
+$('reserve-form').addEventListener('submit',async e=>{e.preventDefault();try{const result=await api('/api/rotation/reserve',{method:'POST',body:JSON.stringify({max_concurrent:Number($('max-concurrent').value)})});$('reservation-summary').textContent=result.reserved_count+' task(s) reserved against a '+result.max_concurrent+' slot ceiling. The worker executes only after a real Android runtime checks in.';msg('Reservations updated.');await refresh()}catch(err){msg(err.message)}});
+
+let liveScreenUrl='';
+$('read-screen-text').addEventListener('click',async()=>{
+ const instanceId=$('screen-instance').value;
+ if(!instanceId){$('ui-text-summary').textContent='Choose an Android instance first.';return}
+ $('read-screen-text').disabled=true;$('ui-text-summary').textContent='Reading verified Android accessibility hierarchy…';$('ui-text-content').textContent='';
+ try{
+  const result=await api('/api/instances/'+encodeURIComponent(instanceId)+'/ui-text');
+  const entries=Array.isArray(result.entries)?result.entries:[];
+  $('ui-text-summary').textContent=entries.length+' visible text item(s) · source: '+result.source+(result.warning?' · '+result.warning:'');
+  $('ui-text-content').textContent=entries.map(item=>String(item.text||'')+(item.bounds?'  '+String(item.bounds):'')).join('\\n')||'No accessibility labels were exposed by this screen.';
+ }catch(err){$('ui-text-summary').textContent='Could not read accessibility text: '+err.message}
+ finally{$('read-screen-text').disabled=false}
+});
+$('capture-screen').addEventListener('click',async()=>{
+ const instanceId=$('screen-instance').value;
+ if(!instanceId){$('screen-summary').textContent='Choose an Android instance first.';return}
+ $('capture-screen').disabled=true;$('screen-summary').textContent='Checking live Android runtime and capturing…';$('screen-metadata').textContent='';$('live-screen').hidden=true;$('live-screen').removeAttribute('src');if(liveScreenUrl){URL.revokeObjectURL(liveScreenUrl);liveScreenUrl=''}
+ try{
+  const response=await fetch('/api/instances/'+encodeURIComponent(instanceId)+'/screenshot',{headers:{'Authorization':'Bearer '+token},cache:'no-store'});
+  if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.detail||'Screenshot request failed')}
+  const blob=await response.blob();
+  if(!blob.type.startsWith('image/'))throw new Error('Provider did not return an image');
+  if(liveScreenUrl)URL.revokeObjectURL(liveScreenUrl);
+  liveScreenUrl=URL.createObjectURL(blob);$('live-screen').src=liveScreenUrl;$('live-screen').hidden=false;
+  const width=response.headers.get('X-Screen-Width')||'unknown',height=response.headers.get('X-Screen-Height')||'unknown',hash=response.headers.get('X-Screen-SHA256')||'not supplied';
+  $('screen-summary').textContent='Live screenshot captured. No game actions were sent.';
+  $('screen-metadata').textContent='Display: '+width+' × '+height+' · SHA-256: '+hash;
+ }catch(err){$('screen-summary').textContent='Capture unavailable: '+err.message}
+ finally{$('capture-screen').disabled=false}
+});
+$('queue-rows').addEventListener('click',async e=>{
+const review=e.target.closest('[data-review]');
+if(review){const id=review.dataset.review;$('review-panel').hidden=false;$('review-summary').textContent='Loading retained screen evidence…';$('review-evidence').textContent='';
+try{const result=await api('/api/rotation/queue/'+encodeURIComponent(id)+'/observations');$('review-summary').textContent='Queue item '+id+' · '+result.observations.length+' saved observation(s)';
+if(!result.observations.length){$('review-evidence').textContent='No screen evidence has been saved for this task yet.';return}
+$('review-evidence').innerHTML=result.observations.map(o=>{const shot=o.evidence.screenshot||{status:'not recorded'};const visual=shot.status==='captured'?'Screenshot fingerprint: '+shot.width+'×'+shot.height+' · SHA-256 '+shot.sha256:'Screenshot: '+shot.status;return '<article class="panel"><p><strong>'+esc(o.state)+'</strong> · confidence '+esc(o.confidence)+' · '+esc(new Date(o.observed_at).toLocaleString())+'</p><p>'+esc(o.reason)+'</p><p>Visual evidence: '+esc(visual)+'</p><p>Observed labels: '+esc((o.evidence.text_labels||[]).join(' · ')||'None')+'</p><p>Matched phrases: '+esc((o.evidence.matched_phrases||[]).join(' · ')||'None')+'</p></article>'}).join('');
+}catch(err){$('review-summary').textContent='Could not load review evidence: '+err.message}return}
+const b=e.target.closest('[data-id]');if(!b)return;try{await api('/api/rotation/queue/'+encodeURIComponent(b.dataset.id),{method:'PATCH',body:JSON.stringify({status:b.dataset.next})});msg('Queue item updated.');await refresh()}catch(err){msg(err.message)}});
+window.addEventListener('beforeunload',()=>{if(liveScreenUrl)URL.revokeObjectURL(liveScreenUrl)});
 if(token)refresh().then(()=>msg('Rotation queue loaded.')).catch(err=>msg('Unlock failed: '+err.message));
+</script>
+<script>
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/static/service-worker.js").catch(() => {}));
+}
 </script></body></html>
