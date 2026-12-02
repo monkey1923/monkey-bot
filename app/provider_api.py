@@ -1,9 +1,12 @@
 """Authenticated API routes for provider-backed Android instance lifecycle."""
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from .docker_android_provider import DockerAndroidProvider
 from .instance_pool import InstancePoolPolicy, PoolSnapshot
 from .database import connect
 from .provider_service import ProviderLifecycleService
@@ -22,6 +25,16 @@ provider_lifecycle = ProviderLifecycleService(provider_registry)
 def register_provider(provider: AndroidProvider) -> None:
     """Register a real adapter during application startup."""
     provider_registry.register(provider)
+
+
+def configure_providers_from_environment() -> None:
+    """Opt in to the self-hosted Docker adapter explicitly."""
+    enabled = os.getenv("MONKEY_BOT_ENABLE_DOCKER_ANDROID", "").strip().lower()
+    if enabled in {"1", "true", "yes"} and "docker-android" not in provider_registry.names():
+        register_provider(DockerAndroidProvider())
+
+
+configure_providers_from_environment()
 
 
 class ProvisionRequest(BaseModel):
