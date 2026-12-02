@@ -157,9 +157,13 @@ must only install APKs from trusted sources. The dashboard's authenticated
 live-screen preview supports calibrated operator taps and bounded manual text
 entry for first-run setup. Text entry is validated and not written to the
 application database; operators should enter credentials themselves and avoid
-sharing them in chat. Google sign-in and first-run game setup remain manual in
-the emulator. The next Android milestone is an end-to-end real-host test and
-verified Ant Legion installation/launch before any fleet scaling.
+sharing them in chat. The screen inspector includes refresh, Back/Enter/Delete/
+Tab keys, and a package-name launcher for any installed app. Screen taps account
+for letterboxing so the selected point maps to the actual Android display.
+Google sign-in and first-run game setup remain manual in the emulator. These
+controls provide operator-driven setup, not unattended game-play automation.
+The next Android milestone is an end-to-end real-host test and verified Ant
+Legion installation/launch before any fleet scaling.
 
 We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
