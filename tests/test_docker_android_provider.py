@@ -35,6 +35,23 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.addCleanup(managed_count_patch.stop)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    def test_provision_recovers_existing_container_by_stable_instance_id(self, _exists):
+        runner = Mock(side_effect=[
+            result("monkey-android-existing\n"),
+            result("account-123|true\n"),
+            result("running\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        recovered = provider.provision(
+            name="renamed display name", region="local", instance_id="account-123"
+        )
+        self.assertEqual(recovered.external_id, "monkey-android-existing")
+        self.assertEqual(recovered.state, "running")
+        self.assertEqual(runner.call_count, 3)
+        self.assertIn("label=com.monkey-bot.instance-id=account-123",
+                      runner.call_args_list[0].args[0])
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_uses_kvm_and_persistent_volume_without_publishing_ports(self, _exists):
         runner = Mock(side_effect=[result("volume-id\n"), result("container-id\n")])
         provider = DockerAndroidProvider(runner=runner)
