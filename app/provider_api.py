@@ -109,11 +109,14 @@ def reconcile_provider_instances():
         raise HTTPException(422, str(exc)) from exc
 
 
-def _screen_capture(instance_id: str):
-    """Capture a real provider-backed Android screen and validate its dimensions."""
+def _verified_capture_target(instance_id: str):
+    """Require a fresh, live Android runtime before reading its screen."""
+    from datetime import datetime, timedelta, timezone
+
     with connect() as db:
         row = db.execute(
-            """SELECT p.provider_name,p.external_id,p.simulated
+            """SELECT p.provider_name,p.external_id,p.simulated,p.provider_state,
+                      i.status,i.runtime_seen_at,i.runtime_verified_at
                FROM provider_resources p
                JOIN android_instances i ON i.id=p.instance_id
                WHERE i.id=?""",
@@ -122,9 +125,33 @@ def _screen_capture(instance_id: str):
     if not row:
         raise HTTPException(404, "Provider-backed Android instance not found")
     if row["simulated"]:
-        raise HTTPException(409, "Simulated instances cannot provide real screenshots")
+        raise HTTPException(409, "Simulated instances cannot provide live Android screen data")
+    if row["provider_state"] != "running" or row["status"] != "online":
+        raise HTTPException(409, "Android instance must be running and online")
+    if not row["runtime_verified_at"] or not row["runtime_seen_at"]:
+        raise HTTPException(409, "Android runtime has not been verified")
+    try:
+        seen = datetime.fromisoformat(row["runtime_seen_at"])
+    except ValueError as exc:
+        raise HTTPException(409, "Android runtime heartbeat timestamp is invalid") from exc
+    if seen.tzinfo is None or seen < datetime.now(timezone.utc) - timedelta(minutes=5):
+        raise HTTPException(409, "Android runtime heartbeat is stale")
     try:
         provider = provider_registry.get(row["provider_name"])
+        actual = provider.get_instance(row["external_id"])
+        if actual.state.strip().lower() != "running":
+            raise HTTPException(409, "Provider confirms the Android environment is not running")
+        return provider, row["external_id"]
+    except HTTPException:
+        raise
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Unable to verify Android screen target: {exc}") from exc
+
+
+def _screen_capture(instance_id: str):
+    """Capture a real provider-backed Android screen and validate its dimensions."""
+    provider, external_id = _verified_capture_target(instance_id)
+    try:
         screenshot = getattr(provider, "screenshot", None)
         metrics_reader = getattr(provider, "display_metrics", None)
         if not callable(screenshot) or not callable(metrics_reader):
@@ -141,24 +168,12 @@ def _screen_capture(instance_id: str):
 
 def _read_instance_ui_text(instance_id: str):
     """Read non-editable accessibility labels from a real provider-backed instance."""
-    with connect() as db:
-        row = db.execute(
-            """SELECT p.provider_name,p.external_id,p.simulated
-               FROM provider_resources p
-               JOIN android_instances i ON i.id=p.instance_id
-               WHERE i.id=?""",
-            (instance_id,),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Provider-backed Android instance not found")
-    if row["simulated"]:
-        raise HTTPException(409, "Simulated instances cannot provide Android UI text")
+    provider, external_id = _verified_capture_target(instance_id)
     try:
-        provider = provider_registry.get(row["provider_name"])
         reader = getattr(provider, "read_ui_text", None)
         if not callable(reader):
             raise HTTPException(501, "This provider does not support Android UI hierarchy text")
-        entries = reader(row["external_id"])
+        entries = reader(external_id)
         return {
             "instance_id": instance_id,
             "source": "android_accessibility_hierarchy",
