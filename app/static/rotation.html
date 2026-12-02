@@ -13,7 +13,10 @@ button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:poi
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 7px;border-bottom:1px solid var(--line);font-size:13px}
 th,.muted{color:var(--muted)}.table-wrap{overflow:auto}#message{min-height:22px;color:var(--yellow)}
 @media(max-width:700px){.grid{grid-template-columns:1fr}}
-</style></head><body>
+</style><meta name="theme-color" content="#151d13">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/monkey-bot-icon.svg" type="image/svg+xml">
+</head><body>
 <header><h1>🐒 Instance Rotation</h1><p>Persistent task queue · target 160 simultaneous sessions</p><p><a href="/">← Control Center</a></p></header>
 <main>
 <section class="panel"><h2>Dashboard access</h2><form id="token-form"><input id="api-token" type="password" placeholder="API access token" autocomplete="off" required><button>Unlock rotation queue</button></form><p class="muted">Uses the same browser-tab token as the main dashboard.</p></section>
@@ -41,4 +44,9 @@ $('queue-form').addEventListener('submit',async e=>{e.preventDefault();try{const
 $('reserve-form').addEventListener('submit',async e=>{e.preventDefault();try{const result=await api('/api/rotation/reserve',{method:'POST',body:JSON.stringify({max_concurrent:Number($('max-concurrent').value)})});$('reservation-summary').textContent=result.reserved_count+' task(s) reserved against a '+result.max_concurrent+' slot ceiling. The worker executes only after a real Android runtime checks in.';msg('Reservations updated.');await refresh()}catch(err){msg(err.message)}});
 $('queue-rows').addEventListener('click',async e=>{const b=e.target.closest('[data-id]');if(!b)return;try{await api('/api/rotation/queue/'+encodeURIComponent(b.dataset.id),{method:'PATCH',body:JSON.stringify({status:b.dataset.next})});msg('Queue item updated.');await refresh()}catch(err){msg(err.message)}});
 if(token)refresh().then(()=>msg('Rotation queue loaded.')).catch(err=>msg('Unlock failed: '+err.message));
+</script>
+<script>
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/static/service-worker.js").catch(() => {}));
+}
 </script></body></html>
