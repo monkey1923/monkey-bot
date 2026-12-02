@@ -98,6 +98,15 @@ def get_provider_instance_status(instance_id: str):
         _raise_provider_http_error(exc)
 
 
+@router.post("/api/instances/provider/reconcile")
+def reconcile_provider_instances():
+    """Refresh provider lifecycle records without creating or deleting resources."""
+    try:
+        return provider_lifecycle.reconcile()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/api/instance-pool")
 def get_instance_pool():
     """Report registered records separately from real, verified Android capacity."""
