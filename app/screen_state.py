@@ -37,10 +37,12 @@ class ScreenSignature:
 
 def load_screen_signatures(raw: str | None) -> tuple[ScreenSignature, ...]:
     """Parse operator-supplied JSON signatures; never invent default labels."""
-    if raw is None or not raw.strip():
+    if raw is None:
         return ()
     if len(raw) > 20_000:
         raise ValueError("screen signature configuration exceeds 20000 characters")
+    if not raw.strip():
+        return ()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
