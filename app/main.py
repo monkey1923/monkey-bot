@@ -71,7 +71,7 @@ class AssignmentCreate(BaseModel):
 class RotationQueueCreate(BaseModel):
     account_id: str
     instance_id: str
-    task_type: Literal['daily', 'upgrade'] = 'daily'
+    task_type: Literal['daily', 'upgrade', 'rally'] = 'daily'
     priority: int = Field(default=3, ge=1, le=10)
     due_at: str | None = Field(default=None, max_length=40)
 
