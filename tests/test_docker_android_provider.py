@@ -46,10 +46,11 @@ class DockerAndroidProviderTests(unittest.TestCase):
             result(expected_id + "-data:/home/androidusr\n"),
             result("running\n"),
         ])
-        provider = DockerAndroidProvider(runner=runner)
-        recovered = provider.provision(
-            name="renamed display name", region="local", instance_id="account-123"
-        )
+        provider = DockerAndroidProvider(runner=runner, max_instances=1)
+        with patch.object(provider, "_managed_container_count", return_value=1):
+            recovered = provider.provision(
+                name="renamed display name", region="local", instance_id="account-123"
+            )
         self.assertEqual(recovered.external_id, expected_id)
         self.assertEqual(recovered.state, "running")
         self.assertEqual(runner.call_count, 4)
