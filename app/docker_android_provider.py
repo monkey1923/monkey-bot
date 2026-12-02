@@ -156,8 +156,8 @@ class DockerAndroidProvider:
         density_result = self._run([
             "exec", external_id, "adb", "shell", "wm", "density"
         ])
-        size_match = re.search(r"(?:Override size|Physical size):\\s*(\\d+)x(\\d+)", size_result.stdout)
-        density_match = re.search(r"(?:Override density|Physical density):\\s*(\\d+)", density_result.stdout)
+        size_match = re.search(r"(?:Override size|Physical size):\s*(\d+)x(\d+)", size_result.stdout)
+        density_match = re.search(r"(?:Override density|Physical density):\s*(\d+)", density_result.stdout)
         if not size_match or not density_match:
             raise ProviderError("Android returned unrecognized display metrics")
         width, height = (int(value) for value in size_match.groups())
