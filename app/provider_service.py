@@ -116,6 +116,76 @@ class ProviderLifecycleService:
             raise ProviderError(f"Unknown Monkey Bot instance '{instance_id}'")
         return dict(row)
 
+    def reconcile(self, *, runtime_freshness_seconds: int = 300) -> dict:
+        """Refresh saved provider states without starting, stopping, or deleting resources."""
+        if runtime_freshness_seconds < 30:
+            raise ValueError("runtime_freshness_seconds must be at least 30")
+        cutoff = datetime.fromtimestamp(
+            datetime.now(timezone.utc).timestamp() - runtime_freshness_seconds,
+            timezone.utc,
+        ).isoformat()
+        with connect(self.db_path) as db:
+            resources = db.execute(
+                """SELECT p.instance_id,p.provider_name,p.external_id,p.provider_state,
+                          i.status,i.runtime_seen_at,i.runtime_verified_at
+                   FROM provider_resources p
+                   JOIN android_instances i ON i.id=p.instance_id
+                   ORDER BY p.instance_id"""
+            ).fetchall()
+
+        refreshed: list[str] = []
+        failures: list[dict[str, str]] = []
+        for row in resources:
+            try:
+                provider = self.registry.get(row["provider_name"])
+                actual = provider.get_instance(row["external_id"])
+                timestamp = _now()
+                state = actual.state.strip().lower()
+                with connect(self.db_path) as db:
+                    db.execute(
+                        """UPDATE provider_resources
+                           SET provider_state=?,endpoint=?,updated_at=?
+                           WHERE instance_id=?""",
+                        (actual.state, actual.endpoint, timestamp, row["instance_id"]),
+                    )
+                    if state in {"stopped", "terminated"}:
+                        db.execute(
+                            """UPDATE android_instances
+                               SET status='offline',runtime_seen_at=NULL,updated_at=?
+                               WHERE id=?""",
+                            (timestamp, row["instance_id"]),
+                        )
+                    elif state in {"error", "dead", "failed"}:
+                        db.execute(
+                            "UPDATE android_instances SET status='error',updated_at=? WHERE id=?",
+                            (timestamp, row["instance_id"]),
+                        )
+                    elif state in {"running", "starting", "booting"}:
+                        verified_fresh = (
+                            state == "running"
+                            and row["runtime_verified_at"] is not None
+                            and row["runtime_seen_at"] is not None
+                            and row["runtime_seen_at"] >= cutoff
+                        )
+                        db.execute(
+                            """UPDATE android_instances SET status=?,updated_at=?
+                               WHERE id=?""",
+                            ("online" if verified_fresh else "offline",
+                             timestamp, row["instance_id"]),
+                        )
+                refreshed.append(row["instance_id"])
+            except Exception as exc:
+                failures.append({
+                    "instance_id": row["instance_id"],
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+        return {
+            "refreshed": refreshed,
+            "failed": failures,
+            "count": len(refreshed),
+            "failure_count": len(failures),
+        }
+
     def _change_state(self, instance_id: str, action: str) -> dict:
         with connect(self.db_path) as db:
             resource = db.execute(
