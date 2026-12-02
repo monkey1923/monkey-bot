@@ -27,6 +27,11 @@ provider_registry = ProviderRegistry()
 provider_lifecycle = ProviderLifecycleService(provider_registry)
 
 
+def _is_docker_android_provider(name: str) -> bool:
+    """Match both the default provider name and named Docker contexts."""
+    return name == "docker-android" or _is_docker_android_provider(name)
+
+
 def register_provider(provider: AndroidProvider) -> None:
     """Register a real adapter during application startup."""
     provider_registry.register(provider)
