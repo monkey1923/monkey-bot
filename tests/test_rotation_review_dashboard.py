@@ -22,6 +22,14 @@ class RotationReviewDashboardTests(unittest.TestCase):
         self.assertIn("URL.createObjectURL(blob)", html)
         self.assertIn("No game actions were sent.", html)
 
+    def test_dashboard_can_read_and_safely_display_live_accessibility_text(self):
+        html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
+        self.assertIn('id="read-screen-text"', html)
+        self.assertIn('id="ui-text-content"', html)
+        self.assertIn("'/api/instances/'+encodeURIComponent(instanceId)+'/ui-text'", html)
+        self.assertIn("$('ui-text-content').textContent=", html)
+        self.assertIn("No accessibility labels were exposed", html)
+
     def test_review_panel_displays_screenshot_fingerprint_metadata(self):
         html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
         self.assertIn("Visual evidence:", html)
