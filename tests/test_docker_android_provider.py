@@ -23,6 +23,12 @@ class DockerAndroidProviderTests(unittest.TestCase):
         )
         kvm_access_patch.start()
         self.addCleanup(kvm_access_patch.stop)
+        managed_count_patch = patch(
+            "app.docker_android_provider.DockerAndroidProvider._managed_container_count",
+            return_value=0,
+        )
+        managed_count_patch.start()
+        self.addCleanup(managed_count_patch.stop)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_uses_kvm_and_persistent_volume_without_publishing_ports(self, _exists):
@@ -143,6 +149,31 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertFalse(status["single_emulator_preflight_passed"])
         self.assertTrue(any("KVM device" in item for item in status["blockers"]))
         self.assertEqual(status["docker_error"], "Docker daemon unavailable")
+
+    def test_rejects_provision_when_configured_host_limit_is_reached(self):
+        runner = Mock()
+        provider = DockerAndroidProvider(max_instances=4, runner=runner)
+        with patch.object(provider, "_managed_container_count", return_value=4):
+            with patch("app.docker_android_provider.os.path.exists", return_value=True):
+                with self.assertRaisesRegex(ProviderError, "limit reached \(4/4\)"):
+                    provider.provision(name="fifth-emulator")
+        runner.assert_not_called()
+
+    def test_managed_container_count_includes_stopped_containers(self):
+        runner = Mock(return_value=result("abc123\ndef456\n"))
+        provider = DockerAndroidProvider(runner=runner)
+        self.assertEqual(provider._managed_container_count(), 2)
+        self.assertIn("--all", runner.call_args.args[0])
+
+    def test_host_status_exposes_configured_capacity_and_remaining_slots(self):
+        provider = DockerAndroidProvider(max_instances=6, runner=Mock(return_value=result("27.5.1\n")))
+        with patch.object(provider, "_managed_container_count", return_value=2):
+            with patch("app.docker_android_provider.os.path.exists", return_value=True):
+                with patch("app.docker_android_provider.os.access", return_value=True):
+                    status = provider.host_status()
+        self.assertEqual(status["configured_instance_limit"], 6)
+        self.assertEqual(status["managed_emulator_count"], 2)
+        self.assertEqual(status["remaining_instance_slots"], 4)
 
     def test_rejects_invalid_container_identifier(self):
         provider = DockerAndroidProvider(runner=Mock())
