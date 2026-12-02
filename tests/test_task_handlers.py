@@ -1,3 +1,4 @@
+import struct
 import unittest
 
 from app.screen_state import ScreenSignature, ScreenStateRecognizer
@@ -12,6 +13,16 @@ class FakeAccessibilityProvider:
     def read_ui_text(self, external_id):
         self.read_ids.append(external_id)
         return self.entries
+
+
+class ScreenshotAccessibilityProvider(FakeAccessibilityProvider):
+    def screenshot(self, external_id):
+        return (b"\\x89PNG\\r\\n\\x1a\\n" +
+                b"\\x00\\x00\\x00\\rIHDR" +
+                struct.pack(">II", 1080, 1920))
+
+    def display_metrics(self, external_id):
+        return {"width": 1080, "height": 1920}
 
 
 class DailyObservationHandlerTests(unittest.TestCase):
@@ -43,6 +54,26 @@ class DailyObservationHandlerTests(unittest.TestCase):
             result["observation"]["matched_phrases"],
             ["daily rewards", "claim"],
         )
+
+    def test_observation_includes_screenshot_fingerprint_when_provider_supports_it(self):
+        provider = ScreenshotAccessibilityProvider([
+            {"text": "Daily Rewards"}, {"text": "Claim"},
+        ])
+        result = self.handler({"id": "task-1"}, provider, "android-6")
+        screenshot = result["observation"]["screenshot"]
+        self.assertEqual(screenshot["status"], "captured")
+        self.assertEqual(screenshot["width"], 1080)
+        self.assertEqual(screenshot["height"], 1920)
+        self.assertEqual(len(screenshot["sha256"]), 64)
+        self.assertNotIn("image", screenshot)
+
+    def test_screenshot_dimension_mismatch_is_recorded_as_capture_failure(self):
+        provider = ScreenshotAccessibilityProvider([
+            {"text": "Daily Rewards"}, {"text": "Claim"},
+        ])
+        provider.display_metrics = lambda _external_id: {"width": 720, "height": 1280}
+        result = self.handler({"id": "task-1"}, provider, "android-7")
+        self.assertEqual(result["observation"]["screenshot"], {"status": "capture_failed"})
 
     def test_missing_accessibility_support_fails_closed(self):
         result = self.handler({"id": "task-1"}, object(), "android-3")
