@@ -31,6 +31,22 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 7px
 <section class="grid" style="margin-top:16px">
 <div class="panel wide"><h2>Instance capacity</h2><p class="muted">Monkey Bot is designed for up to 500 total persistent virtual Android instances. For the initial operating phase, no more than 160 should be active in rotation at once. The 500 registry slots track the full fleet; actual provisioning still requires enough tested Linux emulator hosts and storage.</p><div class="stats"><div class="stat"><small>Managed instances / 500</small><strong id="pool-registered">—</strong></div><div class="stat"><small>Verified rotation-ready / 160</small><strong id="pool-ready">—</strong></div><div class="stat"><small>Online right now / max 160</small><strong id="pool-online">—</strong></div></div><p class="muted" id="pool-detail">Capacity status has not loaded. Registered profiles are not the same as provisioned or verified emulators.</p></div>
 </section>
+<section class="grid" style="margin-top:16px">
+<div class="panel wide"><h2>Showdown fleet tracker</h2>
+<p class="muted">Paste a Showdown event ID and the nest IDs to review. Recommendations cover up to 5,760 nests per request and use only fresh, operator-confirmed board offers. This tool does not accept quests or collect rewards.</p>
+<form id="showdown-batch-form">
+<label>Showdown event ID<input id="showdown-event-id" required maxlength="120" placeholder="Event ID from Monkey Bot"></label>
+<label>Nest IDs — one per line<textarea id="showdown-nest-ids" rows="5" required placeholder="nest-001&#10;nest-002&#10;nest-003" style="width:100%;font:inherit;border-radius:8px;padding:10px 12px;border:1px solid var(--line);background:#111910;color:var(--text)"></textarea></label>
+<button type="submit">Calculate Showdown recommendations</button>
+</form>
+<div class="stats" style="margin-top:14px">
+<div class="stat"><small>Nests reviewed</small><strong id="showdown-reviewed">—</strong></div>
+<div class="stat"><small>Target reached</small><strong id="showdown-complete">—</strong></div>
+<div class="stat"><small>Quest recommendation available</small><strong id="showdown-recommended">—</strong></div>
+</div>
+<p class="muted" id="showdown-summary">No Showdown batch has been reviewed in this session.</p>
+<div class="table-wrap"><table><thead><tr><th>Nest</th><th>Points</th><th>Remaining</th><th>Recommendation</th><th>Status</th></tr></thead><tbody id="showdown-results"></tbody></table></div>
+</div></section>
 <div class="panel" style="margin:16px 0"><h2>Dashboard access</h2><form id="token-form"><input id="api-token" type="password" autocomplete="off" placeholder="API access token" required><button type="submit">Unlock dashboard</button></form><p class="muted">Token is kept only in this browser tab and cleared when the tab session ends.</p></div>
 <div id="message" role="status"></div>
 <dialog id="heartbeat-dialog"><h2>Instance heartbeat token</h2><p class="muted">Copy this token now. It is shown only once and is not saved in the dashboard. Rotating it invalidates the previous token.</p><input id="heartbeat-token-value" type="password" readonly autocomplete="off"><div class="actions"><button type="button" id="copy-heartbeat-token">Copy token</button><button type="button" class="secondary" id="close-heartbeat-dialog">Close</button></div><p id="heartbeat-copy-status" class="muted" role="status"></p></dialog>
@@ -125,6 +141,32 @@ $('heartbeat-dialog').addEventListener('close',clearHeartbeatToken);
 $('assignments').addEventListener('click',async e=>{const button=e.target.closest('[data-release]');if(!button)return;if(!confirm('Release this account from its Android instance?'))return;try{await api('/api/assignments/'+encodeURIComponent(button.dataset.release)+'/release',{method:'POST'});message('Assignment released.');await refresh()}catch(err){message(err.message)}});
 $('summary-filter').addEventListener('submit',async e=>{e.preventDefault();try{await refresh()}catch(err){message(err.message)}});
 function message(text){$('message').textContent=text}
+$('showdown-batch-form').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const eventId=$('showdown-event-id').value.trim();
+ const nestIds=$('showdown-nest-ids').value.split(/\\r?\\n/).map(v=>v.trim()).filter(Boolean);
+ if(!nestIds.length){message('Enter at least one nest ID.');return}
+ if(nestIds.length>5760){message('A Showdown batch can contain at most 5,760 nests.');return}
+ const button=e.submitter;button.disabled=true;
+ try{
+  const result=await api('/api/showdown/events/'+encodeURIComponent(eventId)+'/recommendations',{method:'POST',body:JSON.stringify({nest_ids:nestIds})});
+  const rows=result.recommendations||[];
+  const complete=rows.filter(x=>x.target_met).length;
+  const recommended=rows.filter(x=>x.recommendation).length;
+  $('showdown-reviewed').textContent=String(rows.length);
+  $('showdown-complete').textContent=String(complete);
+  $('showdown-recommended').textContent=String(recommended);
+  $('showdown-summary').textContent=(rows.length-complete-recommended)+' nests need a fresh matching board offer or operator review. Board remains R4-managed; no quest was accepted.';
+  $('showdown-results').replaceChildren(...rows.map(item=>{
+   const tr=document.createElement('tr');
+   const values=[item.nest_id,item.current_points+' / '+result.target_points_per_nest,item.points_remaining,item.recommendation?(item.recommendation.quest_name+' · '+item.recommendation.points+' pts'):'—',item.target_met?'Target reached':item.recommendation?'Review recommendation':'Needs attention'];
+   for(const value of values){const td=document.createElement('td');td.textContent=String(value);tr.append(td)}
+   return tr;
+  }));
+  message('Showdown recommendations calculated for '+rows.length+' nests. No quests were accepted.');
+ }catch(err){message('Showdown review failed: '+err.message)}
+ finally{button.disabled=false}
+});
 $('account-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/accounts',{method:'POST',body:JSON.stringify(formData(e.target))});e.target.reset();message('Account saved.');await refresh()}catch(err){message(err.message)}});
 $('instance-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/instances',{method:'POST',body:JSON.stringify(formData(e.target))});e.target.reset();message('Instance registered.');await refresh()}catch(err){message(err.message)}});
 $('apk-install-form').addEventListener('submit',async e=>{e.preventDefault();const id=$('apk-instance').value;const file=$('apk-file').files[0];if(!id||!file){message('Choose an Android instance and an APK file.');return}if(!file.name.toLowerCase().endsWith('.apk')){message('Choose a file ending in .apk.');return}if(file.size>200*1024*1024){message('APK exceeds the 200 MiB limit.');return}if(!confirm('Install '+file.name+' on this Android emulator? Only install APKs you trust.'))return;const button=e.submitter;button.disabled=true;try{const body=new FormData();body.append('apk',file,file.name);const response=await fetch('/api/instances/'+encodeURIComponent(id)+'/install-apk',{method:'POST',headers:{'Authorization':'Bearer '+apiToken},body});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.detail||'APK installation failed');message('APK installation completed: '+(result.output||'installed'));e.target.reset()}catch(err){message('APK installation failed: '+err.message)}finally{button.disabled=false}});
