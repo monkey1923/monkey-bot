@@ -153,7 +153,7 @@ class ScreenCaptureApiTests(unittest.TestCase):
         provider_api.provider_registry.register(MismatchedProvider())
         with self.assertRaises(HTTPException) as failure:
             provider_api._screen_capture("instance-1")
-        self.assertEqual(failure.exception.status_code, 409)
+        self.assertEqual(failure.exception.status_code, 422)
 
 
 if __name__ == "__main__":
