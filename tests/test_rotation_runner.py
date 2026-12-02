@@ -34,9 +34,10 @@ class RotationWorkerSchedulerTests(unittest.TestCase):
         self.assertTrue(scheduler.start())
         self.assertFalse(scheduler.start())
         self.assertTrue(scheduler.snapshot()["running"])
+        self.assertTrue(worker.called.wait(1), "first tick should run immediately")
         self.assertTrue(scheduler.stop(timeout_seconds=1))
         self.assertFalse(scheduler.snapshot()["running"])
-        self.assertEqual(worker.calls, 0)
+        self.assertGreaterEqual(worker.calls, 1)
 
     def test_runs_ticks_and_reports_status(self):
         worker = FakeWorker()
