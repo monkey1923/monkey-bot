@@ -60,6 +60,15 @@ class DockerAndroidProviderTests(unittest.TestCase):
             provider.find_instance("account-123")
         self.assertEqual(runner.call_count, 1)
 
+    def test_find_instance_rejects_unsafe_identity_before_docker_call(self):
+        runner = Mock()
+        provider = DockerAndroidProvider(runner=runner)
+        for invalid in ("../account", "account/name", "account\\nother", ""):
+            with self.subTest(instance_id=invalid):
+                with self.assertRaises(ValueError):
+                    provider.find_instance(invalid)
+        runner.assert_not_called()
+
     def test_provision_recovers_existing_container_by_stable_instance_id(self):
         import uuid
         expected_id = "monkey-android-" + uuid.uuid5(
