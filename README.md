@@ -97,7 +97,7 @@ Ant Legion, sign in to accounts, or verify gameplay.
 Single-instance and batch provisioning also accept `provider_name: "auto"`.
 Monkey Bot then selects the least-loaded configured real host with known free
 capacity and makes a fresh placement decision for each instance in a batch.
-Docker hosts are skipped if their live managed-container count cannot be read.
+Docker hosts are skipped if their live managed-container count cannot be read, or if they lack a fresh (90-second) online heartbeat reporting both KVM and Docker available.
 The authenticated `GET /api/providers/capacity` endpoint reports per-host
 persisted allocations, live container counts, and remaining slots. Provisioning reservations are counted transactionally against both
 each provider's configured limit and the global 500-real-emulator ceiling, so
