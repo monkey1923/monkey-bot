@@ -201,6 +201,24 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ).json().get("external_id")
         )
 
+
+    def test_provider_resource_list_separates_created_resources_from_profiles(self):
+        register_provider(SimulatedAndroidProvider())
+        instance = self.client.post(
+            "/api/instances", json={"name": "resource-list-test"}
+        ).json()
+        self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "simulated"},
+        )
+        response = self.client.get("/api/provider-resources")
+        self.assertEqual(response.status_code, 200)
+        resources = response.json()["resources"]
+        self.assertEqual(len(resources), 1)
+        self.assertEqual(resources[0]["instance_id"], instance["id"])
+        self.assertEqual(resources[0]["provider_name"], "simulated")
+        self.assertTrue(resources[0]["simulated"])
+
     def test_instance_registry_rejects_more_than_500_records(self):
         with connect() as db:
             db.executemany(
