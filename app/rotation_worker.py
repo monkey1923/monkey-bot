@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
+import json
+from uuid import uuid4
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
@@ -39,6 +41,10 @@ def _iso(value: datetime) -> str:
 
 class _NeedsOperatorReview(Exception):
     """Internal signal for a handler that safely declined to act."""
+
+    def __init__(self, reason: str, observation: Mapping[str, Any] | None = None):
+        super().__init__(reason)
+        self.observation = observation
 
 
 class RotationWorker:
@@ -339,7 +345,11 @@ class RotationWorker:
                 outcome_status = str(outcome.get("status", "completed")).strip().lower()
                 outcome_reason = str(outcome.get("reason", "Handler requested operator review"))[:500]
                 if outcome_status == "needs_review":
-                    raise _NeedsOperatorReview(outcome_reason)
+                    observation = outcome.get("observation")
+                    raise _NeedsOperatorReview(
+                        outcome_reason,
+                        observation if isinstance(observation, Mapping) else None,
+                    )
                 if outcome_status == "retry":
                     raise RuntimeError(outcome_reason)
                 if outcome_status != "completed":
@@ -349,7 +359,10 @@ class RotationWorker:
                 self.lifecycle.stop(task["instance_id"])
             except Exception:
                 self.cleanup_failures.append(task["instance_id"])
-            self._pause_for_review(task["id"], task["reserved_at"], str(exc))
+            self._pause_for_review(
+                task["id"], task["instance_id"], task["reserved_at"],
+                str(exc), exc.observation,
+            )
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
             return task["id"], "needs_review"
@@ -396,17 +409,42 @@ class RotationWorker:
         thread = Thread(target=renew, name=f"monkey-bot-lease-{item_id}", daemon=True)
         thread.start()
         return stopped, thread
-    def _pause_for_review(self, item_id: str, reserved_at: str, reason: str) -> None:
-        """Pause a task when a handler cannot safely determine what to do."""
+    def _pause_for_review(
+        self,
+        item_id: str,
+        instance_id: str,
+        reserved_at: str,
+        reason: str,
+        observation: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Pause uncertain work and retain its bounded screen evidence."""
         current = _iso(_now())
         message = f"Needs operator review: {reason}"[:500]
         with connect(self.db_path) as db:
-            db.execute(
+            updated = db.execute(
                 """UPDATE rotation_queue SET status='paused',last_error=?,
                    reserved_at=NULL,lease_expires_at=NULL,updated_at=?
                    WHERE id=? AND status='reserved' AND reserved_at=?""",
                 (message, current, item_id, reserved_at),
             )
+            if updated.rowcount and observation is not None:
+                state = str(observation.get("state", "unknown"))[:80]
+                confidence = observation.get("confidence", 0.0)
+                try:
+                    confidence = float(confidence)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                confidence = min(1.0, max(0.0, confidence))
+                evidence = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+                if len(evidence) > 20000:
+                    evidence = evidence[:20000]
+                db.execute(
+                    """INSERT INTO rotation_observations
+                       (id,queue_item_id,instance_id,observed_at,state,confidence,reason,evidence_json)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (str(uuid4()), item_id, instance_id, current, state,
+                     confidence, message, evidence),
+                )
 
     def _record_failure(self, item_id: str, reserved_at: str, error: Exception) -> None:
         """Back off failed work and pause it after a bounded number of attempts."""
