@@ -626,10 +626,20 @@ def instance_health(stale_after_seconds: int = 300):
                     item['diagnosis'] = 'Last check-in is recent, but the instance is marked offline.'
         instances.append(item)
     counts = {}
+    runtime_counts = {}
     for item in instances:
         counts[item['health']] = counts.get(item['health'], 0) + 1
-    return {'stale_after_seconds': stale_after_seconds, 'total': len(instances),
-            'counts': counts, 'instances': instances}
+        runtime_health = item['runtime_health']
+        runtime_counts[runtime_health] = runtime_counts.get(runtime_health, 0) + 1
+    return {
+        'stale_after_seconds': stale_after_seconds,
+        'total': len(instances),
+        'counts': counts,
+        'runtime_counts': runtime_counts,
+        'runtime_verified': runtime_counts.get('verified', 0),
+        'runtime_overdue': runtime_counts.get('overdue', 0),
+        'instances': instances,
+    }
 
 
 @app.post('/api/assignments', status_code=status.HTTP_201_CREATED)
