@@ -227,6 +227,8 @@ class ProviderLifecycleApiTests(unittest.TestCase):
                     provider=self.name, external_id="real-android-test",
                     state="created", region=region, simulated=False,
                 )
+            def launch_app(self, external_id, package_name):
+                self.launched = (external_id, package_name)
             def android_status(self, external_id):
                 return {
                     "container_id": external_id,
@@ -246,6 +248,21 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["android_boot_completed"])
         self.assertTrue(response.json()["play_store_installed"])
+        launch = self.client.post(
+            f"/api/instances/{instance['id']}/launch-app",
+            json={"package_name": "com.android.vending"},
+        )
+        self.assertEqual(launch.status_code, 200)
+        self.assertTrue(launch.json()["launched"])
+        self.assertEqual(provider_registry.get("android-runtime-host").launched,
+                         ("real-android-test", "com.android.vending"))
+
+    def test_launch_app_rejects_malformed_package_name(self):
+        response = self.client.post(
+            "/api/instances/unused/launch-app",
+            json={"package_name": "bad; package"},
+        )
+        self.assertEqual(response.status_code, 422)
 
     def test_android_status_endpoint_rejects_simulated_provider_resources(self):
         register_provider(SimulatedAndroidProvider())
