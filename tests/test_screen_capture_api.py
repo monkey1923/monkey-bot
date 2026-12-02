@@ -119,9 +119,11 @@ class ScreenCaptureApiTests(unittest.TestCase):
             ("android-1", "user@example.com"),
         )
 
-    def test_manual_text_input_rejects_unsupported_characters(self):
-        with self.assertRaises(Exception):
-            provider_api.TextInputRequest(text="bad; command")
+    def test_manual_text_input_rejects_control_characters(self):
+        request = provider_api.TextInputRequest(text="line one\\nline two")
+        with self.assertRaises(HTTPException) as failure:
+            provider_api.type_instance_text("instance-1", request)
+        self.assertEqual(failure.exception.status_code, 409)
 
     def test_rejects_screenshot_when_display_metrics_do_not_match(self):
         class MismatchedProvider(ScreenshotProvider):
