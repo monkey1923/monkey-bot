@@ -106,6 +106,19 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 def initialize_database(db_path: str | Path | None = None) -> None:
     with connect(db_path) as connection:
         connection.executescript(SCHEMA)
+        # Additive account-plan migration; defaults preserve daily coverage for
+        # every existing account while keeping nest building opt-in.
+        account_columns = {row['name'] for row in connection.execute('PRAGMA table_info(accounts)')}
+        account_plan_columns = {
+            'daily_enabled': 'INTEGER NOT NULL DEFAULT 1 CHECK(daily_enabled IN (0,1))',
+            'nest_goal_enabled': 'INTEGER NOT NULL DEFAULT 0 CHECK(nest_goal_enabled IN (0,1))',
+            'nest_target': 'INTEGER NOT NULL DEFAULT 48 CHECK(nest_target BETWEEN 1 AND 48)',
+            'queen_level': 'INTEGER CHECK(queen_level BETWEEN 1 AND 40)',
+            'queen_target': 'INTEGER NOT NULL DEFAULT 15 CHECK(queen_target IN (15,24,37,40))',
+        }
+        for column, definition in account_plan_columns.items():
+            if column not in account_columns:
+                connection.execute(f'ALTER TABLE accounts ADD COLUMN {column} {definition}')
         # Additive migration for databases created before instance heartbeats existed.
         columns = {row['name'] for row in connection.execute('PRAGMA table_info(android_instances)')}
         if 'last_seen_at' not in columns:
