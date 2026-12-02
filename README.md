@@ -57,6 +57,17 @@ The control center is a responsive web app/PWA and can be opened from a Chromebo
 
 For a read-only check of whether the Chromebook's Linux environment can host accelerated emulators, run `python3 scripts/check_emulator_host.py`. See [Emulator host readiness](docs/EMULATOR_HOST_CHECK.md) for the device-role breakdown and what the results mean.
 
+### Bounded emulator provisioning API
+
+The authenticated `POST /api/instances/provision-batch` endpoint accepts
+between one and five already-registered instance IDs per request. It rejects
+duplicate IDs and checks a provider's advertised hard instance limit before
+creating resources. Results are reported per instance so a partial provider
+failure is visible. This is deliberately a small batch size until a real host
+has been benchmarked; it does not claim or assume capacity for 160 live
+emulators. The endpoint provisions emulator resources only—it does not install
+Ant Legion, sign in to accounts, or verify gameplay.
+
 ## Android emulator platform (the BlueStacks / LDPlayer-style layer)
 
 Monkey Bot is intended to create and manage its own Android emulators; it does
