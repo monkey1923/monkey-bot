@@ -13,6 +13,7 @@ import shutil
 import struct
 import time
 import uuid
+import base64
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -359,14 +360,20 @@ class DockerAndroidProvider:
         self._adb(external_id, ["shell", "input", "keyevent", str(keycode)])
 
     def type_text(self, external_id: str, value: str) -> None:
-        # Keep the remote shell command injection-safe. Login credentials and
-        # recovery codes should be entered manually, not stored or automated.
-        if not value or len(value) > 256 or not re.fullmatch(
-            r"[A-Za-z0-9@._+:/ -]+", value
+        # Base64 keeps shell metacharacters in operator-entered text from
+        # becoming remote shell syntax. Android input uses %s for spaces.
+        if (
+            not isinstance(value, str) or not value or len(value) > 256
+            or any(ord(character) < 32 or ord(character) == 127 for character in value)
         ):
-            raise ValueError("Text contains unsupported characters or is too long")
-        encoded = value.replace(" ", "%s")
-        self._adb(external_id, ["shell", "input", "text", encoded])
+            raise ValueError("Text must be 1–256 printable characters")
+        encoded = base64.b64encode(
+            value.replace(" ", "%s").encode("utf-8")
+        ).decode("ascii")
+        command = (
+            "input text \"$(printf '%s' '" + encoded + "' | base64 -d)\""
+        )
+        self._adb(external_id, ["shell", "sh", "-c", command])
 
     def install_apk(self, external_id: str, apk_path: str | Path) -> dict:
         """Install an operator-supplied APK through the selected Docker context."""
