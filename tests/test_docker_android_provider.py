@@ -95,6 +95,25 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertTrue(all("connect" not in command for command in commands))
         self.assertEqual(commands[0][-3:], ["tap", "100", "200"])
 
+    def test_reads_android_display_metrics_for_ui_calibration(self):
+        runner = Mock(side_effect=[
+            result("Physical size: 1080x1920\\n"),
+            result("Physical density: 420\\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        metrics = provider.display_metrics("monkey-android-test-12345678")
+        self.assertEqual(metrics, {
+            "width": 1080, "height": 1920, "density_dpi": 420
+        })
+        self.assertEqual(runner.call_args_list[0].args[0][-3:], ["wm", "size"])
+        self.assertEqual(runner.call_args_list[1].args[0][-3:], ["wm", "density"])
+
+    def test_rejects_unrecognized_android_display_metrics(self):
+        runner = Mock(side_effect=[result("unknown"), result("unknown")])
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaises(ProviderError):
+            provider.display_metrics("monkey-android-test-12345678")
+
     def test_rejects_unsafe_text_and_coordinates(self):
         provider = DockerAndroidProvider(runner=Mock())
         with self.assertRaises(ValueError):
