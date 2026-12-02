@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -363,6 +364,23 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(task["status"], "completed")
         self.assertEqual(instance["status"], "error")
 
+    def test_long_running_handler_renews_its_task_lease(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute("UPDATE android_instances SET status=?,runtime_seen_at=?,runtime_verified_at=? WHERE id=?", ("online", current, current, "instance-1"))
+            db.execute("UPDATE provider_resources SET provider_state=? WHERE instance_id=?", ("running", "instance-1"))
+        observed = {}
+        def slow_handler(task, provider, external_id):
+            with connect(self.db_path) as db:
+                observed["before"] = db.execute("SELECT lease_expires_at FROM rotation_queue WHERE id=?", (task["id"],)).fetchone()[0]
+            time.sleep(0.08)
+            with connect(self.db_path) as db:
+                observed["after"] = db.execute("SELECT lease_expires_at FROM rotation_queue WHERE id=?", (task["id"],)).fetchone()[0]
+        worker = RotationWorker(self.registry, {"daily": slow_handler}, db_path=self.db_path, lease_renew_interval_seconds=0.02)
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, ["task-1"])
+        self.assertEqual(failed, [])
+        self.assertGreater(observed["after"], observed["before"])
     def test_recovers_legacy_reserved_task_without_lease_expiry(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
