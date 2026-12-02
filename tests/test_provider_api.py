@@ -44,6 +44,51 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             provider = provider_registry.get(name)
             self.assertEqual(provider.capabilities.maximum_instances, 4)
 
+    def test_host_heartbeat_is_persisted_and_reported_fresh(self):
+        class HostProvider(SimulatedAndroidProvider):
+            name = "heartbeat-host"
+            capabilities = ProviderCapabilities(True, True, False, 8)
+        register_provider(HostProvider())
+        response = self.client.post(
+            "/api/provider-hosts/heartbeat",
+            json={
+                "provider_name": "heartbeat-host",
+                "status": "online",
+                "cpu_count": 16,
+                "memory_total_mb": 65536,
+                "memory_available_mb": 32768,
+                "disk_total_mb": 1000000,
+                "disk_available_mb": 700000,
+                "kvm_available": True,
+                "docker_available": True,
+                "active_containers": 3,
+                "details": {"architecture": "x86_64"},
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        reports = self.client.get("/api/provider-hosts").json()["hosts"]
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]["provider_name"], "heartbeat-host")
+        self.assertEqual(reports[0]["effective_status"], "online")
+        self.assertTrue(reports[0]["fresh"])
+        self.assertEqual(reports[0]["memory_available_mb"], 32768)
+        self.assertTrue(reports[0]["kvm_available"])
+
+    def test_host_heartbeat_rejects_impossible_resource_metrics(self):
+        class HostProvider(SimulatedAndroidProvider):
+            name = "bad-heartbeat-host"
+            capabilities = ProviderCapabilities(True, True, False, 8)
+        register_provider(HostProvider())
+        response = self.client.post(
+            "/api/provider-hosts/heartbeat",
+            json={
+                "provider_name": "bad-heartbeat-host",
+                "memory_total_mb": 1000,
+                "memory_available_mb": 2000,
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+
     def test_provider_capacity_reports_independent_host_slots(self):
         class CapacityProvider(SimulatedAndroidProvider):
             name = "capacity-host"
