@@ -340,6 +340,21 @@ def list_provider_capacity():
                 and bool(report["kvm_available"])
                 and bool(report["docker_available"])
             )
+        memory_per_instance_mb = int(os.getenv("MONKEY_BOT_ANDROID_MEMORY_MB_PER_INSTANCE", "3072"))
+        disk_per_instance_mb = int(os.getenv("MONKEY_BOT_ANDROID_DISK_MB_PER_INSTANCE", "8192"))
+        resource_estimate = None
+        if (
+            name.startswith("docker-android-")
+            and heartbeat_healthy and report is not None
+            and report["memory_available_mb"] is not None
+            and report["disk_available_mb"] is not None
+            and memory_per_instance_mb > 0 and disk_per_instance_mb > 0
+            and live_count is not None
+        ):
+            memory_slots = max(0, int(report["memory_available_mb"]) // memory_per_instance_mb)
+            disk_slots = max(0, int(report["disk_available_mb"]) // disk_per_instance_mb)
+            provider_slots = max(0, limit - live_count) if limit is not None else 0
+            resource_estimate = min(memory_slots, disk_slots, provider_slots, 160)
         hosts.append({
             "provider_name": name,
             "persistent_instances": provider.capabilities.persistent_instances,
@@ -379,6 +394,14 @@ def list_provider_capacity():
         "active_emulators_reported_running": active_emulators,
         "rotation_tasks_reserved": reserved_tasks,
         "safe_active_capacity_verified": False,
+        "estimated_resource_limited_slots": min(
+            160,
+            sum(host["resource_limited_slot_estimate"] or 0 for host in hosts),
+        ),
+        "capacity_estimate_assumptions": {
+            "memory_mb_per_instance": int(os.getenv("MONKEY_BOT_ANDROID_MEMORY_MB_PER_INSTANCE", "3072")),
+            "disk_mb_per_instance": int(os.getenv("MONKEY_BOT_ANDROID_DISK_MB_PER_INSTANCE", "8192")),
+        },
         "capacity_note": (
             "500 is the saved/provisioned fleet target; 160 is the initial rotation ceiling. "
             "Neither is a measured host capacity. Safe concurrency remains unverified until "
