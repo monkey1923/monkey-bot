@@ -1,0 +1,18 @@
+{
+  "name": "Monkey Bot Control Center",
+  "short_name": "Monkey Bot",
+  "description": "Remote Android instance and Ant Legion account management dashboard.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#10150f",
+  "theme_color": "#151d13",
+  "icons": [
+    {
+      "src": "/static/monkey-bot-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
