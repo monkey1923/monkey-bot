@@ -44,7 +44,16 @@ class ProviderLifecycleService:
                 (provider.name, region, _now(), instance_id),
             )
 
-        resource = provider.provision(name=instance["name"], region=region)
+        try:
+            resource = provider.provision(name=instance["name"], region=region)
+        except Exception as exc:
+            with connect(self.db_path) as db:
+                db.execute(
+                    "UPDATE android_instances SET status='error',updated_at=? WHERE id=?",
+                    (_now(), instance_id),
+                )
+            raise ProviderError(f"Provider '{provider.name}' failed to provision the instance") from exc
+
         timestamp = _now()
         try:
             with connect(self.db_path) as db:
@@ -66,14 +75,19 @@ class ProviderLifecycleService:
                     (resource.provider, resource.region, resource.endpoint,
                      timestamp, instance_id),
                 )
-        except Exception:
+        except Exception as exc:
             # Do not silently hide provider resources if local persistence fails.
-            # The provider resource ID is included in the raised error so it can
-            # be reconciled manually rather than provisioned a second time.
+            # The provider resource ID is included so it can be reconciled
+            # manually rather than provisioned a second time.
+            with connect(self.db_path) as db:
+                db.execute(
+                    "UPDATE android_instances SET status='error',updated_at=? WHERE id=?",
+                    (_now(), instance_id),
+                )
             raise ProviderError(
                 f"Provider created '{resource.external_id}' but its local record "
                 "could not be saved; reconcile this resource before retrying"
-            )
+            ) from exc
         return self.get_status(instance_id)
 
     def start(self, instance_id: str) -> dict:
@@ -107,11 +121,21 @@ class ProviderLifecycleService:
         if resource is None:
             raise ProviderError("Instance has no provisioned provider resource")
         provider = self.registry.get(resource["provider_name"])
-        updated = (
-            provider.start(resource["external_id"])
-            if action == "start"
-            else provider.stop(resource["external_id"])
-        )
+        try:
+            updated = (
+                provider.start(resource["external_id"])
+                if action == "start"
+                else provider.stop(resource["external_id"])
+            )
+        except Exception as exc:
+            with connect(self.db_path) as db:
+                db.execute(
+                    "UPDATE android_instances SET status='error',updated_at=? WHERE id=?",
+                    (_now(), instance_id),
+                )
+            raise ProviderError(
+                f"Provider '{provider.name}' failed to {action} the instance"
+            ) from exc
         timestamp = _now()
         with connect(self.db_path) as db:
             db.execute(
