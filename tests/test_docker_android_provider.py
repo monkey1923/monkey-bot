@@ -34,6 +34,13 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertNotIn("-p", container_command)
         self.assertNotIn("--publish", container_command)
 
+    def test_default_image_includes_google_play_store(self):
+        provider = DockerAndroidProvider(runner=Mock())
+        self.assertEqual(
+            provider.image,
+            "budtmo/docker-android:emulator_playstore_14.0",
+        )
+
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_start_and_stop_report_provider_state_without_claiming_runtime(self, _exists):
         runner = Mock(side_effect=[
