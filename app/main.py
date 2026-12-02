@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
 from .maintenance import reconcile_stale_instances
+from .provider_api import provider_registry
+from .rotation_worker import RotationWorker
+from .rotation_runner import RotationWorkerScheduler
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
@@ -45,9 +48,43 @@ async def require_api_token(request: Request, call_next):
             return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
     return await call_next(request)
 
+rotation_scheduler: RotationWorkerScheduler | None = None
+
+
 @app.on_event('startup')
 def startup():
+    global rotation_scheduler
     initialize_database()
+    enabled = os.getenv('MONKEY_BOT_ENABLE_ROTATION_WORKER', '').strip().lower()
+    if enabled not in {'1', 'true', 'yes'}:
+        return
+    try:
+        max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '10'))
+        interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
+        worker = RotationWorker(provider_registry, max_concurrent=max_concurrent)
+        rotation_scheduler = RotationWorkerScheduler(
+            worker, interval_seconds=interval_seconds
+        )
+    except ValueError as exc:
+        raise RuntimeError(f'Invalid rotation worker configuration: {exc}') from exc
+    rotation_scheduler.start()
+
+
+@app.on_event('shutdown')
+def shutdown():
+    global rotation_scheduler
+    if rotation_scheduler is not None:
+        stopped = rotation_scheduler.stop(timeout_seconds=10)
+        if not stopped:
+            raise RuntimeError('Rotation worker did not stop within 10 seconds')
+        rotation_scheduler = None
+
+
+@app.get('/api/rotation/worker')
+def rotation_worker_status():
+    if rotation_scheduler is None:
+        return {'enabled': False, 'running': False, 'handlers_enabled': []}
+    return rotation_scheduler.snapshot()
 
 def now():
     return datetime.now(timezone.utc).isoformat()
