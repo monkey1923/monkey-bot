@@ -627,6 +627,11 @@ class RotationWorkerTests(unittest.TestCase):
             {"daily": lambda *_: {
                 "status": "needs_review",
                 "reason": "The game screen did not match a verified signature",
+                "observation": {
+                    "state": "unknown",
+                    "confidence": 0.0,
+                    "text_labels": ["Unexpected popup", "Try again"],
+                },
             }},
             db_path=self.db_path,
         )
@@ -641,6 +646,14 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(row["attempt_count"], 0)
         self.assertIn("verified signature", row["last_error"])
         self.assertIsNone(row["reserved_at"])
+        with connect(self.db_path) as db:
+            observation = db.execute(
+                """SELECT state,confidence,evidence_json FROM rotation_observations
+                   WHERE queue_item_id='task-1'"""
+            ).fetchone()
+        self.assertEqual(observation["state"], "unknown")
+        self.assertEqual(observation["confidence"], 0.0)
+        self.assertIn("Unexpected popup", observation["evidence_json"])
 
     def test_handler_retry_outcome_uses_bounded_retry_policy(self):
         current = datetime.now(timezone.utc).isoformat()
