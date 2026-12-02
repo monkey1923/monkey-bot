@@ -133,6 +133,7 @@ class RotationWorker:
             ).fetchone()[0]
             slots = max(0, self.max_concurrent - active)
             task_types = sorted(self.handlers)
+            reserved_ids: list[str] = []
             if slots and task_types:
                 placeholders = ",".join("?" for _ in task_types)
                 rows = db.execute(
@@ -150,22 +151,25 @@ class RotationWorker:
                         ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
                     (current, freshness_cutoff, *task_types, slots),
                 ).fetchall()
-                ids = [row["id"] for row in rows]
-                if ids:
-                    marks = ",".join("?" for _ in ids)
+                reserved_ids = [row["id"] for row in rows]
+                if reserved_ids:
+                    marks = ",".join("?" for _ in reserved_ids)
                     db.execute(
                         f"""UPDATE rotation_queue SET status='reserved',
                             reserved_at=?,lease_expires_at=?,updated_at=?
                             WHERE id IN ({marks}) AND status='queued'""",
-                        (current, lease_expires, current, *ids),
+                        (current, lease_expires, current, *reserved_ids),
                     )
-            reserved = db.execute(
-                """SELECT q.*,p.provider_name,p.external_id
-                   FROM rotation_queue q
-                   JOIN provider_resources p ON p.instance_id=q.instance_id
-                   WHERE q.status='reserved' AND q.lease_expires_at=?""",
-                (lease_expires,),
-            ).fetchall()
+            reserved = []
+            if reserved_ids:
+                marks = ",".join("?" for _ in reserved_ids)
+                reserved = db.execute(
+                    f"""SELECT q.*,p.provider_name,p.external_id
+                        FROM rotation_queue q
+                        JOIN provider_resources p ON p.instance_id=q.instance_id
+                        WHERE q.id IN ({marks}) AND q.status='reserved'""",
+                    reserved_ids,
+                ).fetchall()
         completed: list[str] = []
         failed: list[str] = []
         for row in reserved:
