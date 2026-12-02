@@ -27,6 +27,68 @@ class ProviderLifecycleService:
         self, instance_id: str, provider_name: str, *, region: str | None = None
     ) -> dict:
         provider = self.registry.get(provider_name)
+        # Recover a container whose creation response was lost, but only via
+        # a provider-side lookup that verifies stable ownership and storage.
+        with connect(self.db_path) as db:
+            prior = db.execute(
+                "SELECT id,name,status,provider FROM android_instances WHERE id=?",
+                (instance_id,),
+            ).fetchone()
+            prior_resource = db.execute(
+                "SELECT instance_id FROM provider_resources WHERE instance_id=?",
+                (instance_id,),
+            ).fetchone()
+        if prior is None:
+            raise ProviderError(f"Unknown Monkey Bot instance '{instance_id}'")
+        if prior["status"] == "error" and not prior_resource:
+            if prior["provider"] != provider.name:
+                raise ProviderError(
+                    "Unresolved provisioning belongs to a different provider; manual reconciliation required"
+                )
+            finder = getattr(provider, "find_instance", None)
+            if not callable(finder):
+                raise ProviderError(
+                    "Provider cannot safely discover an uncertain resource; manual reconciliation required"
+                )
+            try:
+                recovered = finder(instance_id)
+            except Exception as exc:
+                raise ProviderError(
+                    "Provider recovery lookup failed; capacity remains reserved for manual reconciliation"
+                ) from exc
+            if recovered is None:
+                raise ProviderError(
+                    "No matching provider resource was found; capacity remains reserved for manual reconciliation"
+                )
+            if recovered.provider != provider.name or recovered.simulated:
+                raise ProviderError("Recovered provider resource failed ownership verification")
+            timestamp = _now()
+            try:
+                with connect(self.db_path) as db:
+                    db.execute(
+                        """INSERT INTO provider_resources
+                           (instance_id,provider_name,external_id,provider_state,
+                            region,endpoint,simulated,created_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?)""",
+                        (
+                            instance_id, recovered.provider, recovered.external_id,
+                            recovered.state, recovered.region, recovered.endpoint,
+                            0, timestamp, timestamp,
+                        ),
+                    )
+                    db.execute(
+                        """UPDATE android_instances
+                           SET status='offline',provider=?,region=?,endpoint=?,updated_at=?
+                           WHERE id=? AND status='error'""",
+                        (recovered.provider, recovered.region, recovered.endpoint,
+                         timestamp, instance_id),
+                    )
+            except Exception as exc:
+                raise ProviderError(
+                    "Recovered resource could not be recorded locally; manual reconciliation required"
+                ) from exc
+            return self.get_status(instance_id)
+
         with connect(self.db_path) as db:
             db.execute('BEGIN IMMEDIATE')
             instance = db.execute(
