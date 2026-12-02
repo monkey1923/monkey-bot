@@ -17,6 +17,8 @@ from .maintenance import reconcile_stale_instances
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
 from .rotation_runner import RotationWorkerScheduler
+from .screen_state import ScreenStateRecognizer
+from .task_handlers import build_observation_handlers
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
@@ -62,9 +64,17 @@ def startup():
         max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '160'))
         interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
         stop_after_task = os.getenv('MONKEY_BOT_STOP_AFTER_TASK', '0').strip().lower() in {'1', 'true', 'yes'}
+        handlers = {}
+        observation_enabled = os.getenv(
+            'MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER', ''
+        ).strip().lower() in {'1', 'true', 'yes'}
+        if observation_enabled:
+            # No game signatures are assumed. Until operators configure and
+            # validate signatures, every observation safely pauses for review.
+            handlers = build_observation_handlers(ScreenStateRecognizer())
         worker = RotationWorker(
-            provider_registry, max_concurrent=max_concurrent,
-            stop_after_task=stop_after_task,
+            provider_registry, handlers=handlers,
+            max_concurrent=max_concurrent, stop_after_task=stop_after_task,
         )
         rotation_scheduler = RotationWorkerScheduler(
             worker, interval_seconds=interval_seconds
