@@ -170,7 +170,10 @@ class DockerAndroidProvider:
                 max(0, self.max_instances - managed_count)
                 if managed_count is not None else None
             ),
-            "single_emulator_preflight_passed": docker_available and not blockers,
+            "single_emulator_preflight_passed": (
+                docker_available and not blockers
+                and (not self.docker_context or kvm_accessible is True)
+            ),
             "blockers": blockers,
             "docker_error": docker_error,
             "docker_context": self.docker_context,
