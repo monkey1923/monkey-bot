@@ -34,8 +34,9 @@ class ScreenActionPolicy:
     """Authorize only actions explicitly mapped to a fully recognized state."""
 
     def __init__(self, rules: Iterable[ScreenActionRule] = ()) -> None:
-        self._rules = {rule.state: frozenset(rule.actions) for rule in rules}
-        if len(self._rules) != len(tuple(rules)) if not isinstance(rules, tuple) else False:
+        configured = tuple(rules)
+        self._rules = {rule.state: frozenset(rule.actions) for rule in configured}
+        if len(self._rules) != len(configured):
             raise ValueError("screen action states must be unique")
 
     def authorize(
