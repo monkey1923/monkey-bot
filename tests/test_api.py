@@ -69,6 +69,39 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(assigned.status_code, 201)
         self.assertEqual(len(self.client.get('/api/assignments').json()), 1)
 
+    def test_account_plan_defaults_daily_on_and_nest_building_off(self):
+        account = self.client.post('/api/accounts', json={'label': 'Daily only'}).json()
+        listed = self.client.get('/api/accounts').json()[0]
+        self.assertEqual(listed['id'], account['id'])
+        self.assertEqual(listed['daily_enabled'], 1)
+        self.assertEqual(listed['nest_goal_enabled'], 0)
+        self.assertEqual(listed['nest_target'], 48)
+        self.assertEqual(listed['queen_target'], 15)
+
+    def test_account_plan_configures_selected_nest_building_and_queen_stage(self):
+        account = self.client.post('/api/accounts', json={'label': 'Priority nest'}).json()
+        response = self.client.patch('/api/accounts/' + account['id'] + '/plan', json={
+            'daily_enabled': True, 'nest_goal_enabled': True, 'nest_target': 48,
+            'queen_level': 15, 'queen_target': 24,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['daily_enabled'], 1)
+        self.assertEqual(response.json()['nest_goal_enabled'], 1)
+        self.assertEqual(response.json()['queen_level'], 15)
+        self.assertEqual(response.json()['queen_target'], 24)
+
+    def test_account_plan_rejects_invalid_nest_and_queen_targets(self):
+        account = self.client.post('/api/accounts', json={'label': 'Invalid plan'}).json()
+        for payload in ({'nest_target': 49}, {'queen_target': 30}, {'queen_level': 41},
+                        {'nest_goal_enabled': None}):
+            response = self.client.patch('/api/accounts/' + account['id'] + '/plan', json=payload)
+            self.assertEqual(response.status_code, 422)
+
+    def test_account_plan_requires_at_least_one_field_and_existing_account(self):
+        self.assertEqual(self.client.patch('/api/accounts/missing/plan', json={}).status_code, 422)
+        self.assertEqual(self.client.patch('/api/accounts/missing/plan',
+                                           json={'daily_enabled': False}).status_code, 404)
+
     def test_prevents_account_double_assignment(self):
         account = self.client.post('/api/accounts', json={'label':'Main nest'}).json()
         first = self.client.post('/api/instances', json={'name':'android-01'}).json()
