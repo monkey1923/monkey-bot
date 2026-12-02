@@ -417,9 +417,11 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(task["status"], "reserved")
         self.assertEqual(task["reserved_at"], current)
 
-    def test_rejects_concurrency_above_twenty(self):
+    def test_accepts_160_concurrent_sessions_and_rejects_above_limit(self):
+        worker = RotationWorker(self.registry, db_path=self.db_path, max_concurrent=160)
+        self.assertEqual(worker.max_concurrent, 160)
         with self.assertRaises(ValueError):
-            RotationWorker(self.registry, db_path=self.db_path, max_concurrent=21)
+            RotationWorker(self.registry, db_path=self.db_path, max_concurrent=161)
 
 
 if __name__ == "__main__":
