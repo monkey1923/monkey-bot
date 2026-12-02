@@ -229,6 +229,10 @@ class ProviderLifecycleApiTests(unittest.TestCase):
                 )
             def launch_app(self, external_id, package_name):
                 self.launched = (external_id, package_name)
+            def install_apk(self, external_id, apk_path):
+                with open(apk_path, "rb") as uploaded:
+                    self.installed_apk = (external_id, uploaded.read())
+                return {"installed": True, "output": "Success"}
             def android_status(self, external_id):
                 return {
                     "container_id": external_id,
@@ -256,6 +260,23 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertTrue(launch.json()["launched"])
         self.assertEqual(provider_registry.get("android-runtime-host").launched,
                          ("real-android-test", "com.android.vending"))
+        install = self.client.post(
+            f"/api/instances/{instance['id']}/install-apk",
+            files={"apk": ("ant-legion.apk", b"fake-apk-content", "application/vnd.android.package-archive")},
+        )
+        self.assertEqual(install.status_code, 200)
+        self.assertTrue(install.json()["installed"])
+        self.assertEqual(
+            provider_registry.get("android-runtime-host").installed_apk,
+            ("real-android-test", b"fake-apk-content"),
+        )
+
+    def test_apk_install_rejects_non_apk_upload(self):
+        response = self.client.post(
+            "/api/instances/not-used/install-apk",
+            files={"apk": ("payload.txt", b"not an apk", "text/plain")},
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_launch_app_rejects_malformed_package_name(self):
         response = self.client.post(
