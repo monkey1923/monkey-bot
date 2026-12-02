@@ -40,7 +40,9 @@ class DockerAndroidProvider:
             "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_playstore_14.0"
         )
         self.docker_binary = docker_binary
-        self.device_profile = device_profile or os.getenv(\n            "MONKEY_BOT_ANDROID_DEVICE_PROFILE", "Samsung Galaxy S10"\n        )
+        self.device_profile = device_profile or os.getenv(
+            "MONKEY_BOT_ANDROID_DEVICE_PROFILE", "Samsung Galaxy S10"
+        )
         self.kvm_device = kvm_device
         self.runner = runner
 
