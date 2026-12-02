@@ -143,7 +143,7 @@ class ScreenCaptureApiTests(unittest.TestCase):
         request = provider_api.TextInputRequest(text="line one\nline two")
         with self.assertRaises(HTTPException) as failure:
             provider_api.type_instance_text("instance-1", request)
-        self.assertEqual(failure.exception.status_code, 409)
+        self.assertEqual(failure.exception.status_code, 422)
 
     def test_rejects_screenshot_when_display_metrics_do_not_match(self):
         class MismatchedProvider(ScreenshotProvider):
