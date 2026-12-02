@@ -1,0 +1,83 @@
+"""Authenticated API routes for provider-backed Android instance lifecycle."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from .provider_service import ProviderLifecycleService
+from .providers import (
+    AndroidProvider,
+    ProviderError,
+    ProviderNotConfigured,
+    ProviderRegistry,
+)
+
+router = APIRouter()
+provider_registry = ProviderRegistry()
+provider_lifecycle = ProviderLifecycleService(provider_registry)
+
+
+def register_provider(provider: AndroidProvider) -> None:
+    """Register a real adapter during application startup."""
+    provider_registry.register(provider)
+
+
+class ProvisionRequest(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=80)
+    region: str | None = Field(default=None, max_length=80)
+
+
+@router.get("/api/providers")
+def list_providers():
+    providers = []
+    for name in provider_registry.names():
+        provider = provider_registry.get(name)
+        capabilities = provider.capabilities
+        providers.append({
+            "name": name,
+            "persistent_instances": capabilities.persistent_instances,
+            "start_stop": capabilities.start_stop,
+            "snapshots": capabilities.snapshots,
+            "maximum_instances": capabilities.maximum_instances,
+        })
+    return {"providers": providers}
+
+
+def _raise_provider_http_error(exc: ProviderError) -> None:
+    if isinstance(exc, ProviderNotConfigured):
+        raise HTTPException(503, str(exc)) from exc
+    raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/api/instances/{instance_id}/provision")
+def provision_instance(instance_id: str, payload: ProvisionRequest):
+    try:
+        return provider_lifecycle.provision(
+            instance_id, payload.provider_name, region=payload.region
+        )
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/{instance_id}/start")
+def start_instance(instance_id: str):
+    try:
+        return provider_lifecycle.start(instance_id)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/{instance_id}/stop")
+def stop_instance(instance_id: str):
+    try:
+        return provider_lifecycle.stop(instance_id)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
+@router.get("/api/instances/{instance_id}/provider-status")
+def get_provider_instance_status(instance_id: str):
+    try:
+        return provider_lifecycle.get_status(instance_id)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
