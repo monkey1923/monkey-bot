@@ -5,14 +5,13 @@ never clicks, accepts quests, or marks offers available on its own.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 
 from PIL import Image, UnidentifiedImageError
 import pytesseract
 
-from .screen_observation import MAX_SCREENSHOT_BYTES, observe_screenshot
+from .screen_observation import observe_screenshot
 
 
 POINTS_RE = re.compile(r"(?<![\\d,])([1-9]\\d{0,5})(?![\\d,])")
