@@ -86,6 +86,22 @@ class DockerAndroidProviderTests(unittest.TestCase):
         )
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    def test_restart_restarts_container_and_waits_for_android_boot(self):
+        runner = Mock(side_effect=[
+            result(""), result("running"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        provider.wait_for_android_boot = Mock(return_value={"android_boot_completed": True})
+        instance = provider.restart("monkey-android-test-12345678")
+        self.assertEqual(instance.state, "running")
+        self.assertEqual(
+            runner.call_args_list[0].args[0],
+            ["restart", "--time", "30", "monkey-android-test-12345678"],
+        )
+        provider.wait_for_android_boot.assert_called_once_with(
+            "monkey-android-test-12345678"
+        )
+
     def test_start_and_stop_report_provider_state_without_claiming_runtime(self, _exists):
         runner = Mock(side_effect=[
             result("container-id\n"), result("running\n"),
