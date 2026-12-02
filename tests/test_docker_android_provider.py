@@ -90,6 +90,15 @@ class DockerAndroidProviderTests(unittest.TestCase):
         runner.assert_not_called()
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    @patch("app.docker_android_provider.os.access", return_value=False)
+    def test_requires_kvm_device_permissions_before_creating_any_resource(self, _access, _exists):
+        runner = Mock()
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaisesRegex(ProviderError, "not readable and writable"):
+            provider.provision(name="kvm-permission-denied")
+        runner.assert_not_called()
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_rejects_low_memory_and_disk_before_creating_any_resource(self, _exists):
         runner = Mock()
         provider = DockerAndroidProvider(runner=runner)
