@@ -176,3 +176,31 @@ Bearer-token authentication protects API data routes and API documentation. This
 ## License
 
 GNU General Public License v3.0 (GPL-3.0).
+
+
+## Provider-neutral Android instance pool foundation
+
+The pool policy is explicit: up to **500 registered instance records**, a target of
+**160 real Android environments** in the rotation pool, and a default of **10**
+simultaneous workers (operator-configurable up to **20**). These are separate
+numbers: registered records are not proof that Android environments exist.
+
+`app/providers.py` defines the provider adapter contract for provisioning,
+starting, stopping, and checking persistent Android environments. A real
+provider adapter must be implemented against that provider's documented API.
+No provider credentials or account passwords belong in the registry.
+
+The included `SimulatedAndroidProvider` is only an in-memory test double. It
+explicitly reports `simulated=true`, has zero real capacity, and must never be
+counted as a usable Android environment. `app/instance_pool.py` counts an
+instance as rotation-ready only when it has a real provider resource, a
+verified Android runtime check-in, and online status. This prevents planned
+records, simulated instances, or unverified hosts from being presented as
+working capacity.
+
+**Current limitation:** this change establishes the adapter contract and
+capacity accounting only. It does not provision cloud phones, create 500
+Android environments, or execute game actions. A real provider and its
+documented API must be selected and integrated before real capacity can be
+claimed. Development remains provider-neutral and does not require phones to
+remain connected to the Chromebook.
