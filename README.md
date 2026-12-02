@@ -55,6 +55,8 @@ GitHub Actions runs the same test command on pushes and pull requests.
 
 The control center is a responsive web app/PWA and can be opened from a Chromebook, Android phone, or iPhone. Installation steps, security requirements, and the distinction between the mobile control screen and the Linux emulator host are documented in [Mobile access](docs/MOBILE_ACCESS.md).
 
+For a read-only check of whether the Chromebook's Linux environment can host accelerated emulators, run `python3 scripts/check_emulator_host.py`. See [Emulator host readiness](docs/EMULATOR_HOST_CHECK.md) for the device-role breakdown and what the results mean.
+
 ## Android emulator platform (the BlueStacks / LDPlayer-style layer)
 
 Monkey Bot is intended to create and manage its own Android emulators; it does
