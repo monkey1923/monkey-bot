@@ -105,8 +105,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(metrics, {
             "width": 1080, "height": 1920, "density_dpi": 420
         })
-        self.assertEqual(runner.call_args_list[0].args[0][-3:], ["wm", "size"])
-        self.assertEqual(runner.call_args_list[1].args[0][-3:], ["wm", "density"])
+        self.assertEqual(runner.call_args_list[0].args[0][-3:], ["shell", "wm", "size"])
+        self.assertEqual(runner.call_args_list[1].args[0][-3:], ["shell", "wm", "density"])
 
     def test_rejects_unrecognized_android_display_metrics(self):
         runner = Mock(side_effect=[result("unknown"), result("unknown")])
