@@ -149,7 +149,6 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 2)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
-    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_foreign_volume_blocks_full_provision_before_container_create(self, _exists):
         runner = Mock(side_effect=[
             result(""),
