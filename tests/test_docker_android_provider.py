@@ -36,17 +36,21 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_recovers_existing_container_by_stable_instance_id(self, _exists):
+        import uuid
+        expected_id = "monkey-android-" + uuid.uuid5(
+            uuid.NAMESPACE_URL, "monkey-bot:docker-android:account-123"
+        ).hex[:24]
         runner = Mock(side_effect=[
-            result("monkey-android-existing\n"),
-            result("monkey-android-existing|account-123|true|monkey-android-existing-data\n"),
-            result("monkey-android-existing-data:/home/androidusr\n"),
+            result(expected_id + "\n"),
+            result(expected_id + "|account-123|true|" + expected_id + "-data\n"),
+            result(expected_id + "-data:/home/androidusr\n"),
             result("running\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         recovered = provider.provision(
             name="renamed display name", region="local", instance_id="account-123"
         )
-        self.assertEqual(recovered.external_id, "monkey-android-existing")
+        self.assertEqual(recovered.external_id, expected_id)
         self.assertEqual(recovered.state, "running")
         self.assertEqual(runner.call_count, 4)
         self.assertIn("label=com.monkey-bot.instance-id=account-123",
