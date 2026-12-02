@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
+from app.database import connect
 from app.main import app
 
 class RegistryTests(unittest.TestCase):
