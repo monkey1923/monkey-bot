@@ -405,7 +405,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
     def test_rejects_control_characters_and_unsafe_coordinates(self):
         provider = DockerAndroidProvider(runner=Mock())
         with self.assertRaises(ValueError):
-            provider.type_text("monkey-android-test-12345678", "line one\\nline two")
+            provider.type_text("monkey-android-test-12345678", "line one\nline two")
         with self.assertRaises(ValueError):
             provider.tap("monkey-android-test-12345678", -1, 20)
 
