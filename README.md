@@ -1,5 +1,7 @@
 # Monkey Bot
 
+> **Current capacity target (Dec 2026):** the registry supports 500 saved instance records, with a target of 160 simultaneously running Android environments. The worker and API accept a concurrency ceiling up to 160 and dispatch independent starts/tasks concurrently. This is a software ceiling, not proof of available compute: real usable capacity remains limited by verified provider-backed Android environments and host resources. No cloud capacity is provisioned automatically, and no Ant Legion gameplay handler is complete yet. The dashboard is browser-based and responsive for iPhone Safari and Android Chrome.
+
 **An open-source project for remote Android environment management and account organization.**
 
 Monkey Bot is being developed as a browser-accessible control center for managing persistent remote Android environments, tracking game accounts, and organizing permitted in-game activity.
@@ -49,8 +51,7 @@ GitHub Actions runs the same test command on pushes and pull requests.
 
 ## Bounded instance rotation (queue and planning)
 
-The rotation planner supports up to 500 saved instance IDs, defaults to 10
-simultaneous reservations, and permits an operator-selected ceiling up to 20.
+The rotation planner supports up to 500 saved instance IDs. The current worker target is 160 simultaneous environments; API reservations accept a configurable ceiling from 1 to 160.
 The persistent queue stores account/instance task assignments, task type
 (`daily`, `upgrade`, or `rally`), priority (1–10), due time, and lifecycle status.
 The browser interface is available at `/rotation.html` and is linked from the
@@ -60,7 +61,7 @@ API endpoints:
 
 - `POST /api/rotation/queue` — add a task.
 - `GET /api/rotation/queue` — inspect tasks (optional `status_filter`).
-- `POST /api/rotation/reserve` — atomically reserve due tasks within a 10–20
+- `POST /api/rotation/reserve` — atomically reserve due tasks within a 1–160
   concurrency ceiling.
 - `POST /api/rotation/queue/{item_id}/heartbeat` — renew a live reservation's
   15-minute lease.
@@ -162,11 +163,11 @@ on its own. Configure it with:
 
 ```bash
 export MONKEY_BOT_ENABLE_ROTATION_WORKER=1
-export MONKEY_BOT_ROTATION_MAX_CONCURRENT=10
+export MONKEY_BOT_ROTATION_MAX_CONCURRENT=160
 export MONKEY_BOT_ROTATION_INTERVAL_SECONDS=15
 ```
 
-The concurrency setting must be 10–20 and the polling interval 5–300 seconds.
+The concurrency setting must be 1–160 and the polling interval 5–300 seconds. Starts and independent task handlers are dispatched concurrently using bounded thread pools. Actual concurrency cannot exceed the number of real provider-backed environments that have booted and passed Android runtime verification.
 The worker performs its first tick immediately after startup, then waits for the
 configured interval between subsequent ticks. The worker is stopped during
 application shutdown. Its status is available at
@@ -207,8 +208,8 @@ GNU General Public License v3.0 (GPL-3.0).
 ## Provider-neutral Android instance pool foundation
 
 The pool policy is explicit: up to **500 registered instance records**, a target of
-**160 real Android environments** in the rotation pool, and a default of **10**
-simultaneous workers (operator-configurable up to **20**). These are separate
+**160 real Android environments** in the rotation pool, and a default of **160**
+simultaneous workers (operator-configurable from **1** up to **160**). These are separate
 numbers: registered records are not proof that Android environments exist.
 
 `app/providers.py` defines the provider adapter contract for provisioning,
