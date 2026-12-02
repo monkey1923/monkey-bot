@@ -149,8 +149,8 @@ class RotationWorker:
             db.execute(
                 """UPDATE rotation_queue SET status='queued',reserved_at=NULL,
                    lease_expires_at=NULL,updated_at=?
-                   WHERE status='reserved' AND lease_expires_at IS NOT NULL
-                     AND lease_expires_at<=?""",
+                   WHERE status='reserved'
+                     AND (lease_expires_at IS NULL OR lease_expires_at<=?)""",
                 (current, current),
             )
             active = db.execute(
