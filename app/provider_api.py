@@ -62,7 +62,7 @@ configure_providers_from_environment()
 
 
 class LaunchAppRequest(BaseModel):
-    package_name: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
+    package_name: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
 
 
 class HostHeartbeatRequest(BaseModel):
