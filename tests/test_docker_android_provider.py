@@ -89,7 +89,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
             result("container-id\n"), result("exited\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
-        started = provider.start("monkey-android-test-12345678")
+        with patch.object(provider, "wait_for_android_boot", return_value={"android_boot_completed": True}):
+            started = provider.start("monkey-android-test-12345678")
         stopped = provider.stop("monkey-android-test-12345678")
         self.assertEqual(started.state, "running")
         self.assertEqual(stopped.state, "exited")
@@ -254,6 +255,39 @@ class DockerAndroidProviderTests(unittest.TestCase):
                             for command in commands))
         self.assertTrue(all("connect" not in command for command in commands))
         self.assertEqual(commands[0][-3:], ["tap", "100", "200"])
+
+    def test_remote_context_screenshot_routes_through_selected_docker_context(self):
+        png_header = b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x00\\x00\\x00\\x0dIHDR" + struct.pack(">II", 1080, 1920)
+        runner = Mock(return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=png_header, stderr=b""
+        ))
+        provider = DockerAndroidProvider(
+            docker_context="farm-east", provider_name="docker-android-farm-east",
+            runner=runner,
+        )
+        image = provider.screenshot("monkey-android-test-12345678")
+        self.assertTrue(image.startswith(b"\\x89PNG"))
+        command = runner.call_args.args[0]
+        self.assertEqual(command[:4], ["docker", "--context", "farm-east", "exec"])
+        self.assertIn("monkey-android-test-12345678", command)
+
+    def test_android_status_distinguishes_boot_from_play_store_presence(self):
+        runner = Mock(side_effect=[
+            result("1\\n"), result("package:/system/priv-app/Phonesky/Phonesky.apk\\n")
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        status = provider.android_status("monkey-android-test-12345678")
+        self.assertTrue(status["android_boot_completed"])
+        self.assertTrue(status["play_store_installed"])
+        self.assertTrue(status["ready"])
+        self.assertTrue(status["game_ready"])
+
+    def test_android_status_does_not_claim_game_ready_without_play_store(self):
+        runner = Mock(side_effect=[result("1\\n"), result("")])
+        provider = DockerAndroidProvider(runner=runner)
+        status = provider.android_status("monkey-android-test-12345678")
+        self.assertTrue(status["ready"])
+        self.assertFalse(status["game_ready"])
 
     def test_rejects_malformed_screenshot_data(self):
         runner = Mock(return_value=subprocess.CompletedProcess(
