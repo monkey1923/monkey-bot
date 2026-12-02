@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 import subprocess
 from typing import Callable
 from uuid import uuid4
@@ -184,9 +185,17 @@ class DockerAndroidProvider:
             raise ProviderError(f"Android screenshot failed: {detail[:500]}") from exc
         except subprocess.TimeoutExpired as exc:
             raise ProviderError("Android screenshot timed out") from exc
-        if not result.stdout:
+        image = result.stdout
+        if not image:
             raise ProviderError("Android screenshot returned no image data")
-        return result.stdout
+        if len(image) > 32 * 1024 * 1024:
+            raise ProviderError("Android screenshot exceeds the 32 MiB safety limit")
+        if len(image) < 24 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
+            raise ProviderError("Android screenshot is not a valid PNG image")
+        width, height = struct.unpack(">II", image[16:24])
+        if not 1 <= width <= 10000 or not 1 <= height <= 10000:
+            raise ProviderError("Android screenshot dimensions are outside safe bounds")
+        return image
 
     def _adb(self, external_id: str, arguments: list[str]) -> None:
         self._validate_id(external_id)
