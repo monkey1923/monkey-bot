@@ -18,7 +18,7 @@ class FakeProvider:
     )
 
     def __init__(self):
-        self.states = {"external-1": "stopped"}
+        self.states = {"external-1": "running"}
         self.started = []
         self.stopped = []
         self.fail_stop = False
