@@ -14,6 +14,7 @@ The current core includes:
 - SQLite account and Android-instance registry, including additive schema migrations.
 - Account-to-instance assignments with database-enforced one-active-assignment limits, release controls, retained assignment history, active-account-only checks, and online-instance-only assignment checks.
 - Browser dashboard for registering accounts and instances, viewing records, managing lifecycle statuses, and viewing connection diagnostics. The dashboard refreshes diagnostics manually or every 60 seconds while visible.
+- Installable progressive web app shell for iPhone Safari and Android Chrome, with a manifest, app icon, and service worker. The service worker caches only the static app shell; authenticated `/api/` responses and other data routes are never cached. Install it from the browser's Add to Home Screen / Install App option.
 - Account activity log for stamina, rallies, event points, upgrades, and notes, with timezone-aware ISO 8601 timestamps.
 - Activity summary endpoint with grouped counts, summed amounts, and latest activity timestamps.
 - Host heartbeat API and Linux-side heartbeat client.
@@ -22,7 +23,7 @@ The current core includes:
 
 The host heartbeat and Android runtime heartbeat are intentionally separate: a host check-in does not verify that Android itself is running. Neither heartbeat client controls the game.
 
-**Not implemented yet:** Android VM provisioning, automatic instance lifecycle control, persistent rotation queues/workers, per-instance VPN integration, and scheduling/notification workers. Hosting is not assumed to be provisioned. No live VPS or Android instance has been verified.
+**Still not implemented or verified:** a compatible production Android host, 500 persistent provisioned Android profiles, 160 real simultaneous emulator sessions, Ant Legion sign-in, verified game-screen recognition/OCR, and working daily collection, training, Queen-upgrade, or rally handlers. The provider lifecycle adapter and bounded rotation worker are implemented as development foundations, but no live host or game session has been verified. Per-instance VPN integration and scheduling/notification workers are also outstanding. No cloud capacity is provisioned automatically.
 
 ## Run locally
 
@@ -165,6 +166,8 @@ on its own. Configure it with:
 export MONKEY_BOT_ENABLE_ROTATION_WORKER=1
 export MONKEY_BOT_ROTATION_MAX_CONCURRENT=160
 export MONKEY_BOT_ROTATION_INTERVAL_SECONDS=15
+# Optional: stop each Android environment after its task instead of leaving it running.
+export MONKEY_BOT_STOP_AFTER_TASK=1
 ```
 
 The concurrency setting must be 1–160 and the polling interval 5–300 seconds. Starts and independent task handlers are dispatched concurrently using bounded thread pools. Actual concurrency cannot exceed the number of real provider-backed environments that have booted and passed Android runtime verification.
