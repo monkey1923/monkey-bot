@@ -92,7 +92,7 @@ class ScreenStateRecognizer:
         best = [candidate for candidate in candidates if candidate[1] == best_confidence]
         if len(best) != 1:
             return ScreenRecognition(
-                self.UNKNOWN, best_confidence, (), "multiple screen signatures matched"
+                self.UNKNOWN, best_confidence, (), "ambiguous: multiple screen signatures matched"
             )
 
         signature, confidence, matched = best[0]
