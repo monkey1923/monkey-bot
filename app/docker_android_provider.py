@@ -253,27 +253,24 @@ class DockerAndroidProvider:
         volume_name = f"{external_id}-data"
 
         self._run(["volume", "create", volume_name])
-        try:
-            self._run([
-                "create",
-                "--name", external_id,
-                "--restart", "unless-stopped",
-                "--label", "com.monkey-bot.managed=true",
-                *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
-                "--label", f"com.monkey-bot.volume={volume_name}",
-                "--device", self.kvm_device,
-                "--shm-size", "2g",
-                "--env", f"EMULATOR_DEVICE={self.device_profile}",
-                "--env", "WEB_VNC=true",
-                "--volume", f"{volume_name}:/home/androidusr",
-                self.image,
-            ])
-        except Exception:
-            try:
-                self._run(["volume", "rm", volume_name])
-            except Exception:
-                pass
-            raise
+        # Do not delete the volume when container creation reports an error:
+        # a timeout can mean Docker created the container but the response was
+        # lost. Keeping deterministic storage makes a retry recoverable and
+        # avoids destroying data mounted by a possibly-created container.
+        self._run([
+            "create",
+            "--name", external_id,
+            "--restart", "unless-stopped",
+            "--label", "com.monkey-bot.managed=true",
+            *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
+            "--label", f"com.monkey-bot.volume={volume_name}",
+            "--device", self.kvm_device,
+            "--shm-size", "2g",
+            "--env", f"EMULATOR_DEVICE={self.device_profile}",
+            "--env", "WEB_VNC=true",
+            "--volume", f"{volume_name}:/home/androidusr",
+            self.image,
+        ])
         return ProviderInstance(
             provider=self.name,
             external_id=external_id,
