@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 from typing import Any
 
@@ -17,8 +18,8 @@ from .database import connect
 from .provider_service import ProviderLifecycleService
 from .providers import ProviderError, ProviderRegistry
 
-MAX_CONCURRENCY = 20
-DEFAULT_CONCURRENCY = 10
+MAX_CONCURRENCY = 160
+DEFAULT_CONCURRENCY = 160
 LEASE_MINUTES = 15
 RUNTIME_FRESHNESS_SECONDS = 300
 
@@ -46,8 +47,8 @@ class RotationWorker:
         runtime_freshness_seconds: int = RUNTIME_FRESHNESS_SECONDS,
         lease_renew_interval_seconds: float = 60,
     ) -> None:
-        if not DEFAULT_CONCURRENCY <= max_concurrent <= MAX_CONCURRENCY:
-            raise ValueError("max_concurrent must be between 10 and 20")
+        if not 1 <= max_concurrent <= MAX_CONCURRENCY:
+            raise ValueError("max_concurrent must be between 1 and 160")
         if runtime_freshness_seconds < 30:
             raise ValueError("runtime freshness must be at least 30 seconds")
         if lease_renew_interval_seconds <= 0 or lease_renew_interval_seconds >= LEASE_MINUTES * 60:
