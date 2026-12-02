@@ -74,6 +74,7 @@ class PoolSnapshot:
         online_now = sum(
             row.get("status") == "online"
             and bool(row.get("runtime_seen_at"))
+            and bool(row.get("runtime_verified_at"))
             and bool(row.get("provider_instance_id"))
             and not bool(row.get("simulated"))
             for row in rows
