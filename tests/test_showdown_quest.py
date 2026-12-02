@@ -30,7 +30,7 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
     def test_recommends_smallest_offer_that_meets_remaining_target(self):
         event_id = self.event['id']
         observed = self.client.put(f'/api/showdown/events/{event_id}/quest-offers', json={
-            'offers': [
+            'confirmed_by_operator': True, 'offers': [
                 {'offer_id': 'small', 'quest_name': 'Small quest', 'points': 200},
                 {'offer_id': 'fit', 'quest_name': 'Best fit', 'points': 400},
                 {'offer_id': 'large', 'quest_name': 'Large quest', 'points': 900},
@@ -70,7 +70,7 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
     def test_latest_board_snapshot_retires_omitted_offers(self):
         event_id = self.event['id']
         url = f'/api/showdown/events/{event_id}/quest-offers'
-        self.client.put(url, json={'offers': [
+        self.client.put(url, json={'confirmed_by_operator': True, 'offers': [
             {'offer_id': 'old', 'quest_name': 'Old offer', 'points': 500},
             {'offer_id': 'keep', 'quest_name': 'Keep offer', 'points': 700},
         ]})
@@ -83,6 +83,25 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
                 (event_id, 'old')
             ).fetchone()
         self.assertEqual(old['available'], 0)
+
+
+    def test_unconfirmed_offer_snapshot_is_rejected(self):
+        response = self.client.put(
+            f"/api/showdown/events/{self.event['id']}/quest-offers",
+            json={'confirmed_by_operator': False, 'offers': [
+                {'offer_id': 'guess', 'quest_name': 'OCR guess', 'points': 500}
+            ]},
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_missing_confirmation_is_rejected(self):
+        response = self.client.put(
+            f"/api/showdown/events/{self.event['id']}/quest-offers",
+            json={'offers': [
+                {'offer_id': 'guess', 'quest_name': 'OCR guess', 'points': 500}
+            ]},
+        )
+        self.assertEqual(response.status_code, 422)
 
     def test_duplicate_offer_ids_rejected(self):
         response = self.client.put(f"/api/showdown/events/{self.event['id']}/quest-offers", json={
