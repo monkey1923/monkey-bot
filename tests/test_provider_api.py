@@ -218,6 +218,41 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(accepted.status_code, 200)
         self.assertEqual(accepted.json()["provider_name"], "docker-android-east")
 
+    def test_android_status_endpoint_reports_real_provider_runtime_state(self):
+        class AndroidHost(SimulatedAndroidProvider):
+            name = "android-runtime-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def android_status(self, external_id):
+                return {
+                    "container_id": external_id,
+                    "android_boot_completed": True,
+                    "play_store_installed": True,
+                    "ready": True,
+                    "game_ready": True,
+                }
+        register_provider(AndroidHost())
+        instance = self.client.post("/api/instances", json={"name": "android-check"}).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "android-runtime-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        response = self.client.get(f"/api/instances/{instance['id']}/android-status")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["android_boot_completed"])
+        self.assertTrue(response.json()["play_store_installed"])
+
+    def test_android_status_endpoint_rejects_simulated_provider_resources(self):
+        register_provider(SimulatedAndroidProvider())
+        instance = self.client.post("/api/instances", json={"name": "fake-android"}).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "simulated"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        response = self.client.get(f"/api/instances/{instance['id']}/android-status")
+        self.assertEqual(response.status_code, 409)
+
     def test_host_status_reports_no_configured_host_without_inventing_capacity(self):
         response = self.client.get("/api/provider-host-status")
         self.assertEqual(response.status_code, 200)
