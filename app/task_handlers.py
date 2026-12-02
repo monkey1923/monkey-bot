@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .screen_state import ScreenStateRecognizer
+from .screen_observation import ScreenObservationError, observe_screenshot
 
 
 class DailyObservationHandler:
@@ -18,6 +19,30 @@ class DailyObservationHandler:
 
     def __init__(self, recognizer: ScreenStateRecognizer) -> None:
         self.recognizer = recognizer
+
+    @staticmethod
+    def _screenshot_evidence(provider: Any, external_id: str) -> dict[str, Any]:
+        """Fingerprint a real screenshot when supported; never persist image bytes."""
+        capture = getattr(provider, "screenshot", None)
+        metrics_reader = getattr(provider, "display_metrics", None)
+        if not callable(capture) or not callable(metrics_reader):
+            return {"status": "unavailable"}
+        try:
+            observation = observe_screenshot(
+                capture(external_id),
+                expected_metrics=metrics_reader(external_id),
+            )
+        except (ScreenObservationError, Exception):
+            # The accessibility observation remains useful, but a failed visual
+            # capture must be visible to the operator rather than silently trusted.
+            return {"status": "capture_failed"}
+        return {
+            "status": "captured",
+            "width": observation.width,
+            "height": observation.height,
+            "sha256": observation.sha256,
+            "captured_at": observation.captured_at,
+        }
 
     def __call__(
         self,
@@ -32,6 +57,7 @@ class DailyObservationHandler:
                 "reason": "Provider does not expose Android accessibility text",
             }
 
+        screenshot_evidence = self._screenshot_evidence(provider, external_id)
         entries = reader(external_id)
         if not isinstance(entries, (list, tuple)):
             return {
@@ -50,7 +76,7 @@ class DailyObservationHandler:
             elif isinstance(entry, str) and entry.strip():
                 labels.append(entry.strip()[:500])
 
-        recognition = self.recognizer.recognize("\\n".join(labels))
+        recognition = self.recognizer.recognize("\n".join(labels))
         if recognition.state == ScreenStateRecognizer.UNKNOWN:
             return {
                 "status": "needs_review",
@@ -59,6 +85,7 @@ class DailyObservationHandler:
                     "state": recognition.state,
                     "confidence": recognition.confidence,
                     "text_labels": labels[:80],
+                    "screenshot": screenshot_evidence,
                 },
             }
 
@@ -75,6 +102,7 @@ class DailyObservationHandler:
                 "confidence": recognition.confidence,
                 "matched_phrases": list(recognition.matched_phrases),
                 "text_labels": labels[:80],
+                "screenshot": screenshot_evidence,
             },
         }
 
