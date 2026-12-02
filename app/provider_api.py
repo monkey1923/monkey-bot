@@ -469,12 +469,26 @@ def recover_android_instance(instance_id: str):
     if not callable(recover):
         raise HTTPException(501, "Configured provider does not support safe Android recovery")
     try:
+        status_reader = getattr(provider, "android_status", None)
+        if callable(status_reader):
+            current = status_reader(row["external_id"])
+            if current.get("android_boot_completed") is True:
+                return {
+                    "instance_id": instance_id,
+                    "provider_state": "running",
+                    "android_boot_verified": True,
+                    "persistent_data_preserved": True,
+                    "recovery_performed": False,
+                    "message": "Android is already healthy; restart skipped.",
+                }
         instance = recover(row["external_id"])
         return {
             "instance_id": instance_id,
             "provider_state": instance.state,
             "android_boot_verified": True,
             "persistent_data_preserved": True,
+            "recovery_performed": True,
+            "message": "Emulator restarted and Android boot was verified.",
         }
     except ProviderError as exc:
         _raise_provider_http_error(exc)
