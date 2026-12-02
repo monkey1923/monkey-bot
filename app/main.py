@@ -61,7 +61,11 @@ def startup():
     try:
         max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '160'))
         interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
-        worker = RotationWorker(provider_registry, max_concurrent=max_concurrent)
+        stop_after_task = os.getenv('MONKEY_BOT_STOP_AFTER_TASK', '0').strip().lower() in {'1', 'true', 'yes'}
+        worker = RotationWorker(
+            provider_registry, max_concurrent=max_concurrent,
+            stop_after_task=stop_after_task,
+        )
         rotation_scheduler = RotationWorkerScheduler(
             worker, interval_seconds=interval_seconds
         )
