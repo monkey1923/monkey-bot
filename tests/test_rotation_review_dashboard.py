@@ -12,6 +12,16 @@ class RotationReviewDashboardTests(unittest.TestCase):
         self.assertIn("/observations", html)
         self.assertIn("Observed labels:", html)
 
+    def test_dashboard_has_authenticated_live_screenshot_inspector(self):
+        html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
+        self.assertIn('id="screen-instance"', html)
+        self.assertIn('id="capture-screen"', html)
+        self.assertIn('id="live-screen"', html)
+        self.assertIn("'/screenshot'", html)
+        self.assertIn("'Authorization':'Bearer '+token", html)
+        self.assertIn("URL.createObjectURL(blob)", html)
+        self.assertIn("No game actions were sent.", html)
+
     def test_review_panel_displays_screenshot_fingerprint_metadata(self):
         html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
         self.assertIn("Visual evidence:", html)
