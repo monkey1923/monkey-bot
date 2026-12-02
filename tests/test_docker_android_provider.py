@@ -149,10 +149,12 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 2)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_foreign_volume_blocks_full_provision_before_container_create(self, _exists):
         runner = Mock(side_effect=[
-            result("volume-id\\n"),
-            result("true|different-account\\n"),
+            result(""),
+            result("volume-id\n"),
+            result("true|different-account\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaisesRegex(ProviderError, "before attachment"):
@@ -162,10 +164,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 3)
         self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "create"])
         self.assertEqual(runner.call_args_list[2].args[0][1:3], ["volume", "inspect"])
-        self.assertFalse(any(
-            call.args[0][1] == "create"
-            for call in runner.call_args_list
-        ))
+        self.assertFalse(any(call.args[0][1] == "create" for call in runner.call_args_list))
 
     def test_default_image_includes_google_play_store(self):
         provider = DockerAndroidProvider(runner=Mock())
