@@ -404,7 +404,7 @@ class DockerAndroidProvider:
         game launch success, or account readiness.
         """
         self._validate_id(external_id)
-        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+", package_name):
+        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", package_name):
             raise ValueError("Invalid Android package name")
         result = self._run([
             "exec", external_id, "adb", "shell", "pm", "path", package_name
