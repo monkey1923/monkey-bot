@@ -16,7 +16,10 @@ button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:poi
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 7px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--muted)}
 .table-wrap{overflow-x:auto}.wide{grid-column:1/-1}.muted{color:var(--muted)}#message{margin:14px 0;color:var(--yellow);min-height:20px}dialog{max-width:min(560px,calc(100% - 32px));width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:13px;padding:22px}dialog::backdrop{background:#000b}dialog input{width:100%;margin:12px 0}dialog .actions{display:flex;gap:10px;flex-wrap:wrap}button.secondary{background:#34432f;color:var(--text)}
 @media(max-width:700px){.stats,.grid{grid-template-columns:1fr}.wide{grid-column:auto}}
-</style></head>
+</style><meta name="theme-color" content="#151d13">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/monkey-bot-icon.svg" type="image/svg+xml">
+</head>
 <body>
 <header><h1>🐒 Monkey Bot</h1><p>Control Center · Accounts, instances, and activity</p><p><a href="/rotation.html">Instance Rotation Queue</a></p></header>
 <main class="wrap">
@@ -108,4 +111,9 @@ $('instance-form').addEventListener('submit',async e=>{e.preventDefault();try{aw
 $('assignment-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/assignments',{method:'POST',body:JSON.stringify(formData(e.target))});message('Assignment created.');await refresh()}catch(err){message(err.message)}});
 $('activity-form').addEventListener('submit',async e=>{e.preventDefault();try{const data=formData(e.target);data.amount=data.amount===''?null:Number(data.amount);await api('/api/activity',{method:'POST',body:JSON.stringify(data)});e.target.reset();message('Activity saved.');await refresh()}catch(err){message(err.message)}});
 if(apiToken){refresh().then(()=>{startHealthRefresh();return refreshConnectionStatus()}).catch(err=>message('Dashboard could not load: '+err.message))}else{message('Enter your API access token to unlock the dashboard.')}
+</script>
+<script>
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/static/service-worker.js").catch(() => {}));
+}
 </script></body></html>
