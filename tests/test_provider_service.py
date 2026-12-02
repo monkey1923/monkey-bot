@@ -144,6 +144,33 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             self.service.provision("instance-1", "failing")
         with self.assertRaisesRegex(ProviderError, "reconcile it before provisioning again"):
             self.service.provision("instance-1", "failing")
+    def test_uncertain_timeout_recovers_verified_existing_provider_resource(self):
+        class RecoverableProvider(SimulatedAndroidProvider):
+            name = "recoverable"
+
+            def provision(self, *, name, region=None, instance_id=None):
+                raise TimeoutError("container created but response was lost")
+
+            def find_instance(self, instance_id):
+                return ProviderInstance(
+                    provider=self.name,
+                    external_id=f"docker-{instance_id}",
+                    state="running",
+                    region="local",
+                    endpoint=f"docker://docker-{instance_id}",
+                    simulated=False,
+                )
+
+        provider = RecoverableProvider()
+        self.service.registry.register(provider)
+        with self.assertRaises(ProviderError):
+            self.service.provision("instance-1", "recoverable")
+
+        recovered = self.service.provision("instance-1", "recoverable", region="local")
+        self.assertEqual(recovered["external_id"], "docker-instance-1")
+        self.assertEqual(recovered["provider_state"], "running")
+        self.assertEqual(recovered["status"], "offline")
+
     def test_duplicate_provision_is_rejected(self):
         self.service.provision("instance-1", "simulated")
         with self.assertRaises(ProviderError):
