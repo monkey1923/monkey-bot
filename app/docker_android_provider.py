@@ -105,9 +105,14 @@ class DockerAndroidProvider:
 
     def host_status(self) -> dict:
         """Return live host preflight facts; this is not a multi-emulator capacity estimate."""
-        kvm_exists = os.path.exists(self.kvm_device)
-        kvm_accessible = kvm_exists and os.access(self.kvm_device, os.R_OK | os.W_OK)
-        blockers = _host_capacity_blockers()
+        # Docker contexts can target a remote daemon: local /dev/kvm, RAM, and
+        # disk values must never be misreported as facts about that remote host.
+        kvm_exists = os.path.exists(self.kvm_device) if not self.docker_context else None
+        kvm_accessible = (
+            kvm_exists and os.access(self.kvm_device, os.R_OK | os.W_OK)
+            if not self.docker_context else None
+        )
+        blockers = _host_capacity_blockers() if not self.docker_context else []
         managed_count = None
         try:
             managed_count = self._managed_container_count()
@@ -128,10 +133,11 @@ class DockerAndroidProvider:
             free_disk_gib = round(shutil.disk_usage(Path.home()).free / 1024**3, 2)
         except OSError:
             pass
-        if not kvm_exists:
-            blockers.append(f"KVM device '{self.kvm_device}' is unavailable")
-        elif not kvm_accessible:
-            blockers.append(f"KVM device '{self.kvm_device}' is not readable and writable")
+        if not self.docker_context:
+            if not kvm_exists:
+                blockers.append(f"KVM device '{self.kvm_device}' is unavailable")
+            elif not kvm_accessible:
+                blockers.append(f"KVM device '{self.kvm_device}' is not readable and writable")
 
         docker_available = False
         docker_server_version = None
@@ -163,24 +169,31 @@ class DockerAndroidProvider:
             "single_emulator_preflight_passed": docker_available and not blockers,
             "blockers": blockers,
             "docker_error": docker_error,
+            "docker_context": self.docker_context,
             "capacity_note": (
                 "Passing this preflight only clears minimum checks for one emulator. "
-                "It does not establish safe concurrency or 160-instance capacity."
+                "It does not establish safe concurrency or 160-instance capacity. "
+                + (
+                    "This is a remote Docker context; KVM and host resources are not "
+                    "verified locally and are validated only when provisioning."
+                    if self.docker_context else ""
+                )
             ),
         }
 
     def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
         if not name.strip():
             raise ValueError("Instance name must not be blank")
-        if not os.path.exists(self.kvm_device):
-            raise ProviderError(
-                f"KVM device '{self.kvm_device}' is unavailable on this host"
-            )
-        if not os.access(self.kvm_device, os.R_OK | os.W_OK):
-            raise ProviderError(
-                f"KVM device '{self.kvm_device}' is not readable and writable by the Docker host process"
-            )
-        blockers = _host_capacity_blockers()
+        if not self.docker_context:
+            if not os.path.exists(self.kvm_device):
+                raise ProviderError(
+                    f"KVM device '{self.kvm_device}' is unavailable on this host"
+                )
+            if not os.access(self.kvm_device, os.R_OK | os.W_OK):
+                raise ProviderError(
+                    f"KVM device '{self.kvm_device}' is not readable and writable by the Docker host process"
+                )
+        blockers = _host_capacity_blockers() if not self.docker_context else []
         if blockers:
             raise ProviderError(
                 "Host is not ready to provision an Android emulator: "
