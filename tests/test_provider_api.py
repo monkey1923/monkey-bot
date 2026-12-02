@@ -8,7 +8,10 @@ from fastapi.testclient import TestClient
 
 from app.database import connect
 from app.main import app
-from app.provider_api import configure_providers_from_environment, provider_registry, register_provider
+from app.provider_api import (
+    _is_docker_android_provider, configure_providers_from_environment,
+    provider_registry, register_provider,
+)
 from app.providers import ProviderCapabilities, ProviderInstance, SimulatedAndroidProvider
 
 
@@ -30,6 +33,12 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         os.environ.pop("MONKEY_BOT_API_TOKEN", None)
         self.temp.cleanup()
 
+
+    def test_docker_android_provider_name_match_includes_default_and_context_hosts(self):
+        self.assertTrue(_is_docker_android_provider("docker-android"))
+        self.assertTrue(_is_docker_android_provider("docker-android-farm-east"))
+        self.assertFalse(_is_docker_android_provider("simulated"))
+        self.assertFalse(_is_docker_android_provider("docker-other"))
 
     def test_environment_registers_each_configured_docker_context_as_a_host(self):
         with patch.dict(os.environ, {
