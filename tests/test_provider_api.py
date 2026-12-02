@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.database import connect
 from app.main import app
-from app.provider_api import provider_registry, register_provider
+from app.provider_api import configure_providers_from_environment, provider_registry, register_provider
 from app.providers import ProviderCapabilities, SimulatedAndroidProvider
 
 
@@ -29,6 +29,19 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         os.environ.pop("MONKEY_BOT_API_TOKEN", None)
         self.temp.cleanup()
 
+
+    def test_environment_registers_each_configured_docker_context_as_a_host(self):
+        with unittest.mock.patch.dict(os.environ, {
+            "MONKEY_BOT_ENABLE_DOCKER_ANDROID": "1",
+            "MONKEY_BOT_DOCKER_ANDROID_CONTEXTS": "farm-east,farm-west",
+        }, clear=False):
+            configure_providers_from_environment()
+        self.assertEqual(provider_registry.names(), (
+            "docker-android-farm-east", "docker-android-farm-west"
+        ))
+        for name in provider_registry.names():
+            provider = provider_registry.get(name)
+            self.assertEqual(provider.capabilities.maximum_instances, 4)
 
     def test_host_status_reports_no_configured_host_without_inventing_capacity(self):
         response = self.client.get("/api/provider-host-status")
