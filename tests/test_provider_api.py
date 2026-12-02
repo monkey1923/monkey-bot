@@ -272,6 +272,50 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ("real-android-test", b"fake-apk-content"),
         )
 
+    def test_verify_android_app_endpoint_reports_package_manager_result(self):
+        class VerifyingHost(SimulatedAndroidProvider):
+            name = "verifying-android-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="verify-android-test",
+                    state="created", region=region, simulated=False,
+                )
+            def verify_app_installed(self, external_id, package_name):
+                self.verified_package = (external_id, package_name)
+                return {"package_name": package_name, "installed": True, "verified": True}
+
+        register_provider(VerifyingHost())
+        instance = self.client.post("/api/instances", json={"name": "verify-app"}).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "verifying-android-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        response = self.client.post(
+            f"/api/instances/{instance['id']}/verify-app",
+            json={"package_name": "com.example.antlegion"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["verified"])
+        self.assertEqual(
+            provider_registry.get("verifying-android-host").verified_package,
+            ("verify-android-test", "com.example.antlegion"),
+        )
+
+    def test_verify_android_app_rejects_simulated_resources(self):
+        register_provider(SimulatedAndroidProvider())
+        instance = self.client.post("/api/instances", json={"name": "simulated-verify"}).json()
+        self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "simulated"},
+        )
+        response = self.client.post(
+            f"/api/instances/{instance['id']}/verify-app",
+            json={"package_name": "com.example.antlegion"},
+        )
+        self.assertEqual(response.status_code, 409)
+
     def test_apk_install_rejects_non_apk_upload(self):
         response = self.client.post(
             "/api/instances/not-used/install-apk",
