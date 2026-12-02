@@ -65,6 +65,61 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             self.service.provision("instance-1", "simulated")
 
 
+    def test_reconcile_refreshes_provider_state_without_falsely_verifying_android(self):
+        self.service.provision("instance-1", "simulated")
+        resource = self.service.get_status("instance-1")
+        self.provider.start(resource["external_id"])
+        result = self.service.reconcile()
+        self.assertEqual(result["refreshed"], ["instance-1"])
+        status = self.service.get_status("instance-1")
+        self.assertEqual(status["provider_state"], "running")
+        self.assertEqual(status["status"], "offline")
+        self.assertIsNone(status["runtime_seen_at"])
+
+        from datetime import datetime, timezone
+        checked_in = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET runtime_seen_at=?,
+                   runtime_verified_at=? WHERE id='instance-1'""",
+                (checked_in, checked_in),
+            )
+        result = self.service.reconcile()
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(self.service.get_status("instance-1")["status"], "online")
+
+        self.provider.stop(resource["external_id"])
+        self.service.reconcile()
+        stopped = self.service.get_status("instance-1")
+        self.assertEqual(stopped["provider_state"], "stopped")
+        self.assertEqual(stopped["status"], "offline")
+        self.assertIsNone(stopped["runtime_seen_at"])
+
+    def test_reconcile_reports_provider_inspection_failures_without_mutating_state(self):
+        class UnavailableProvider(SimulatedAndroidProvider):
+            name = "unavailable"
+
+            def get_instance(self, external_id):
+                raise RuntimeError("provider API unavailable")
+
+        provider = UnavailableProvider()
+        registry = ProviderRegistry()
+        registry.register(provider)
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,
+                    simulated,created_at,updated_at)
+                   VALUES('instance-1','unavailable','external-1','starting',
+                          0,'now','now')"""
+            )
+        service = ProviderLifecycleService(registry, self.db_path)
+        result = service.reconcile()
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["failure_count"], 1)
+        self.assertEqual(result["failed"][0]["instance_id"], "instance-1")
+        self.assertEqual(service.get_status("instance-1")["provider_state"], "starting")
+
     def test_failed_provision_requires_reconciliation_before_retry(self):
         class FailingProvider(SimulatedAndroidProvider):
             name = "failing"
