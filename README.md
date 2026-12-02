@@ -73,12 +73,15 @@ queue when the worker next checks the queue. The opt-in rotation worker starts
 already-provisioned provider-backed environments with due work, accounts for
 booting sessions against its concurrency ceiling, and dispatches at most one
 task per instance at a time. It rechecks the provider's live state and a fresh
-Android runtime heartbeat immediately before calling a task handler. Failed
-handlers are requeued; successful handlers are marked complete. Lease renewal
-continues while a handler is running. Failures are recorded in `last_error` and
-increment `attempt_count`; retries use exponential delays beginning at 15
-minutes. After five failed attempts, a task is paused for operator review
-instead of retrying indefinitely.
+Android runtime heartbeat immediately before calling a task handler. Lease renewal
+continues while a handler is running. A handler may return a mapping with
+`status="completed"`, `status="retry"`, or `status="needs_review"`.
+Retry outcomes use the bounded exponential backoff; exceptions are recorded
+in `last_error` and increment `attempt_count`, with a pause after five
+failures. A `needs_review` outcome pauses immediately without consuming a
+retry, records the reason, and stops the Android instance so uncertain screens
+are never treated as completed gameplay. A normal return (including `None`)
+remains a completed outcome for backward compatibility.
 
 The scheduler is opt-in with `MONKEY_BOT_ENABLE_ROTATION_WORKER=1`.
 Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
