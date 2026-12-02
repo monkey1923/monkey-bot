@@ -104,6 +104,11 @@ def add_rotation_queue_item(payload: RotationQueueCreate):
         if not db.execute('SELECT id FROM android_instances WHERE id=?',
                           (payload.instance_id,)).fetchone():
             raise HTTPException(404, 'Android instance not found')
+        assignment = db.execute('''SELECT id FROM assignments
+            WHERE account_id=? AND instance_id=? AND released_at IS NULL''',
+            (payload.account_id, payload.instance_id)).fetchone()
+        if not assignment:
+            raise HTTPException(409, 'Account and instance must have an active assignment before queueing')
         try:
             db.execute('''INSERT INTO rotation_queue
                 (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
@@ -159,7 +164,11 @@ def reserve_rotation_batch(payload: RotationReserveRequest):
         if slots:
             candidates = db.execute('''SELECT q.id FROM rotation_queue q
                 JOIN accounts a ON a.id=q.account_id
+                JOIN android_instances i ON i.id=q.instance_id
+                JOIN assignments x ON x.account_id=q.account_id
+                    AND x.instance_id=q.instance_id AND x.released_at IS NULL
                 WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                    AND i.status='online'
                 ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?''',
                 (current, slots)).fetchall()
             ids = [row['id'] for row in candidates]
