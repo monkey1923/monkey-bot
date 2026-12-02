@@ -74,10 +74,19 @@ class RotationWorker:
         """Wake offline persistent instances with due work, within the cap."""
         if not self.handlers:
             return []
-        current = _iso(_now())
+        current_dt = _now()
+        current = _iso(current_dt)
+        freshness_cutoff = _iso(
+            current_dt - timedelta(seconds=self.runtime_freshness_seconds)
+        )
+        task_types = sorted(self.handlers)
+        placeholders = ",".join("?" for _ in task_types)
         with connect(self.db_path) as db:
             online = db.execute(
-                "SELECT COUNT(*) FROM android_instances WHERE status='online'"
+                """SELECT COUNT(*) FROM android_instances
+                   WHERE status='online' AND runtime_verified_at IS NOT NULL
+                     AND runtime_seen_at>=?""",
+                (freshness_cutoff,),
             ).fetchone()[0]
             starting = db.execute(
                 """SELECT COUNT(*) FROM provider_resources
@@ -87,20 +96,20 @@ class RotationWorker:
             if not slots:
                 return []
             rows = db.execute(
-                """SELECT DISTINCT i.id,q.task_type,p.provider_name,p.provider_state,p.simulated
-                   FROM rotation_queue q
-                   JOIN accounts a ON a.id=q.account_id
-                   JOIN android_instances i ON i.id=q.instance_id
-                   JOIN provider_resources p ON p.instance_id=i.id
-                   JOIN assignments x ON x.account_id=q.account_id
-                     AND x.instance_id=q.instance_id AND x.released_at IS NULL
-                   WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
-                     AND i.status='offline' AND p.simulated=0
-                     AND p.provider_state NOT IN ('running','starting','booting','error','dead','removing')
-                   ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
-                (current, slots),
+                f"""SELECT DISTINCT i.id
+                    FROM rotation_queue q
+                    JOIN accounts a ON a.id=q.account_id
+                    JOIN android_instances i ON i.id=q.instance_id
+                    JOIN provider_resources p ON p.instance_id=i.id
+                    JOIN assignments x ON x.account_id=q.account_id
+                      AND x.instance_id=q.instance_id AND x.released_at IS NULL
+                    WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                      AND q.task_type IN ({placeholders})
+                      AND i.status='offline' AND p.simulated=0
+                      AND p.provider_state NOT IN ('running','starting','booting','error','dead','removing')
+                    ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
+                (current, *task_types, slots),
             ).fetchall()
-            rows = [row for row in rows if row['task_type'] in self.handlers]
         started: list[str] = []
         for row in rows:
             try:
@@ -132,26 +141,48 @@ class RotationWorker:
                 (current, current),
             )
             active = db.execute(
-                "SELECT COUNT(*) FROM rotation_queue WHERE status='reserved'"
+                "SELECT COUNT(DISTINCT instance_id) FROM rotation_queue WHERE status='reserved'"
             ).fetchone()[0]
-            slots = max(0, self.max_concurrent - active)
+            online = db.execute(
+                """SELECT COUNT(*) FROM android_instances
+                   WHERE status='online' AND runtime_verified_at IS NOT NULL
+                     AND runtime_seen_at>=?""",
+                (freshness_cutoff,),
+            ).fetchone()[0]
+            slots = min(
+                max(0, self.max_concurrent - active),
+                max(0, online - active),
+            )
             task_types = sorted(self.handlers)
             reserved_ids: list[str] = []
             if slots and task_types:
                 placeholders = ",".join("?" for _ in task_types)
                 rows = db.execute(
-                    f"""SELECT q.id FROM rotation_queue q
-                        JOIN accounts a ON a.id=q.account_id
-                        JOIN android_instances i ON i.id=q.instance_id
-                        JOIN provider_resources p ON p.instance_id=i.id
-                        JOIN assignments x ON x.account_id=q.account_id
-                          AND x.instance_id=q.instance_id AND x.released_at IS NULL
-                        WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
-                          AND i.status='online' AND i.runtime_verified_at IS NOT NULL
-                          AND i.runtime_seen_at>=? AND p.simulated=0
-                          AND p.provider_state='running'
-                          AND q.task_type IN ({placeholders})
-                        ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
+                    f"""SELECT id FROM (
+                            SELECT q.id,q.priority,q.due_at,q.created_at,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY q.instance_id
+                                       ORDER BY q.priority DESC,q.due_at,q.created_at
+                                   ) AS instance_rank
+                            FROM rotation_queue q
+                            JOIN accounts a ON a.id=q.account_id
+                            JOIN android_instances i ON i.id=q.instance_id
+                            JOIN provider_resources p ON p.instance_id=i.id
+                            JOIN assignments x ON x.account_id=q.account_id
+                              AND x.instance_id=q.instance_id AND x.released_at IS NULL
+                            WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                              AND i.status='online' AND i.runtime_verified_at IS NOT NULL
+                              AND i.runtime_seen_at>=? AND p.simulated=0
+                              AND p.provider_state='running'
+                              AND q.task_type IN ({placeholders})
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM rotation_queue held
+                                  WHERE held.instance_id=q.instance_id
+                                    AND held.status='reserved'
+                              )
+                        ) candidates
+                        WHERE instance_rank=1
+                        ORDER BY priority DESC,due_at,created_at LIMIT ?""",
                     (current, freshness_cutoff, *task_types, slots),
                 ).fetchall()
                 reserved_ids = [row["id"] for row in rows]
