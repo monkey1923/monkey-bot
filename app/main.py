@@ -370,6 +370,9 @@ def update_account_plan(account_id: str, payload: AccountPlanUpdate):
     if not changes:
         raise HTTPException(422, 'At least one account plan field is required')
     allowed = {'daily_enabled', 'nest_goal_enabled', 'nest_target', 'queen_level', 'queen_target'}
+    for field in {'daily_enabled', 'nest_goal_enabled', 'nest_target', 'queen_target'} & set(changes):
+        if changes[field] is None:
+            raise HTTPException(422, f'{field} cannot be null')
     if not set(changes).issubset(allowed):
         raise HTTPException(422, 'Unsupported account plan field')
     with connect() as db:
