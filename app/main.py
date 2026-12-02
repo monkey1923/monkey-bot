@@ -18,7 +18,7 @@ from .maintenance import reconcile_stale_instances
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
 from .rotation_runner import RotationWorkerScheduler
-from .screen_state import ScreenStateRecognizer
+from .screen_state import ScreenStateRecognizer, load_screen_signatures
 from .task_handlers import build_observation_handlers
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
@@ -70,9 +70,14 @@ def startup():
             'MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER', ''
         ).strip().lower() in {'1', 'true', 'yes'}
         if observation_enabled:
-            # No game signatures are assumed. Until operators configure and
-            # validate signatures, every observation safely pauses for review.
-            handlers = build_observation_handlers(ScreenStateRecognizer())
+            # Signatures are supplied by the operator from real screen evidence;
+            # no guessed Ant Legion labels or coordinates are bundled.
+            signatures = load_screen_signatures(
+                os.getenv('MONKEY_BOT_SCREEN_SIGNATURES', '')
+            )
+            handlers = build_observation_handlers(
+                ScreenStateRecognizer(signatures)
+            )
         worker = RotationWorker(
             provider_registry, handlers=handlers,
             max_concurrent=max_concurrent, stop_after_task=stop_after_task,
