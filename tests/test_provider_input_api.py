@@ -38,7 +38,7 @@ class InputProvider:
 
     def screenshot(self, external_id):
         import struct
-        return b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x00\\x00\\x00\\x0dIHDR" + struct.pack(">II", 1080, 1920)
+        return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", 1080, 1920)
 
     def read_ui_text(self, external_id):
         return [{"text": "Daily Rewards", "bounds": "[0,0][100,50]"}]
