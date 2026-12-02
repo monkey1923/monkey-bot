@@ -374,6 +374,9 @@ def list_provider_capacity():
             "reported_disk_total_mb": report["disk_total_mb"] if report else None,
             "reported_disk_available_mb": report["disk_available_mb"] if report else None,
             "reported_active_containers": report["active_containers"] if report else None,
+            "resource_limited_slot_estimate": resource_estimate,
+            "memory_mb_per_instance_assumption": memory_per_instance_mb,
+            "disk_mb_per_instance_assumption": disk_per_instance_mb,
             "safe_concurrency_estimate": None,
             "capacity_benchmarked": False,
             "eligible_for_auto_placement": (
