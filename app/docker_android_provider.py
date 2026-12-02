@@ -386,7 +386,7 @@ class DockerAndroidProvider:
             )
         volume_labels = self._run([
             "volume", "inspect", "--format",
-            "{{index .Labels "com.monkey-bot.managed"}}|{{index .Labels "com.monkey-bot.instance-id"}}",
+            '{{index .Labels "com.monkey-bot.managed"}}|{{index .Labels "com.monkey-bot.instance-id"}}',
             expected_volume,
         ]).stdout.strip()
         if volume_labels != f"true|{instance_id}":
