@@ -188,10 +188,10 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
     def test_android_status_requires_boot_and_play_store_package_presence(self):
         runner = Mock(side_effect=[
-            result("0\\n"),
+            result("0\n"),
             result(""),
-            result("1\\n"),
-            result("package:/system/priv-app/Phonesky/Phonesky.apk\\n"),
+            result("1\n"),
+            result("package:/system/priv-app/Phonesky/Phonesky.apk\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         starting = provider.android_status("monkey-android-test-12345678")
