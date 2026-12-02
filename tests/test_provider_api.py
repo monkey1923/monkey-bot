@@ -92,6 +92,38 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(pool.json()["rotation_ready"], 0)
         self.assertEqual(pool.json()["simulated"], 1)
 
+    def test_live_screen_endpoints_reject_simulated_android_instances(self):
+        register_provider(SimulatedAndroidProvider())
+        instance = self.client.post(
+            "/api/instances", json={"name": "screen-safety-test"}
+        ).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "simulated"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        self.client.post(f"/api/instances/{instance['id']}/start")
+
+        screenshot = self.client.get(
+            f"/api/instances/{instance['id']}/screenshot"
+        )
+        ui_text = self.client.get(
+            f"/api/instances/{instance['id']}/ui-text"
+        )
+        self.assertEqual(screenshot.status_code, 409)
+        self.assertIn("Simulated instances", screenshot.json()["detail"])
+        self.assertEqual(ui_text.status_code, 409)
+        self.assertIn("Simulated instances", ui_text.json()["detail"])
+
+    def test_live_screen_endpoints_require_admin_authentication(self):
+        unauthenticated = TestClient(app)
+        for endpoint in (
+            "/api/instances/nonexistent/screenshot",
+            "/api/instances/nonexistent/ui-text",
+        ):
+            response = unauthenticated.get(endpoint)
+            self.assertEqual(response.status_code, 401)
+
     def test_instance_registry_rejects_more_than_500_records(self):
         with connect() as db:
             db.executemany(
