@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from .docker_android_provider import DockerAndroidProvider
 from .instance_pool import InstancePoolPolicy, PoolSnapshot
 from .database import connect
 from .provider_service import ProviderLifecycleService
+from .screen_observation import ScreenObservationError, observe_screenshot
 from .providers import (
     AndroidProvider,
     ProviderError,
@@ -105,6 +107,64 @@ def reconcile_provider_instances():
         return provider_lifecycle.reconcile()
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+def _screen_capture(instance_id: str):
+    """Capture a real provider-backed Android screen and validate its dimensions."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT p.provider_name,p.external_id,p.simulated
+               FROM provider_resources p
+               JOIN android_instances i ON i.id=p.instance_id
+               WHERE i.id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances cannot provide real screenshots")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        screenshot = getattr(provider, "screenshot", None)
+        metrics_reader = getattr(provider, "display_metrics", None)
+        if not callable(screenshot) or not callable(metrics_reader):
+            raise HTTPException(501, "This provider does not support Android screenshots")
+        image = screenshot(row["external_id"])
+        metrics = metrics_reader(row["external_id"])
+        observation = observe_screenshot(image, expected_metrics=metrics)
+        return image, observation
+    except HTTPException:
+        raise
+    except (ProviderError, ScreenObservationError, ValueError) as exc:
+        raise HTTPException(409, f"Screen capture failed: {exc}") from exc
+
+
+@router.get("/api/instances/{instance_id}/screenshot")
+def get_instance_screenshot(instance_id: str):
+    """Return a validated live Android screenshot; requires API authentication."""
+    image, observation = _screen_capture(instance_id)
+    return Response(
+        content=image,
+        media_type="image/png",
+        headers={
+            "X-Screen-Width": str(observation.width),
+            "X-Screen-Height": str(observation.height),
+            "X-Screen-SHA256": observation.sha256,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/api/instances/{instance_id}/screen-observation")
+def get_instance_screen_observation(instance_id: str):
+    """Return validated dimensions and fingerprint for a live Android capture."""
+    _, observation = _screen_capture(instance_id)
+    return {
+        "width": observation.width,
+        "height": observation.height,
+        "sha256": observation.sha256,
+        "captured_at": observation.captured_at,
+    }
 
 
 @router.get("/api/instance-pool")
