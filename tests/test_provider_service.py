@@ -92,6 +92,46 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(second_status, "planned")
 
+    def test_failed_provision_keeps_capacity_reserved_until_reconciled(self):
+        from app.providers import ProviderCapabilities
+
+        class UncertainProvider(SimulatedAndroidProvider):
+            name = "uncertain"
+            capabilities = ProviderCapabilities(
+                persistent_instances=True,
+                start_stop=True,
+                snapshots=False,
+                maximum_instances=1,
+            )
+
+            def provision(self, *, name, region=None):
+                raise TimeoutError("provider response timed out")
+
+        provider = UncertainProvider()
+        self.service.registry.register(provider)
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES('instance-2','pool-002','planned','now','now')"""
+            )
+
+        with self.assertRaisesRegex(ProviderError, "failed to provision"):
+            self.service.provision("instance-1", "uncertain")
+        with self.assertRaisesRegex(ProviderError, "reached its configured capacity"):
+            self.service.provision("instance-2", "uncertain")
+
+        with connect(self.db_path) as db:
+            first = db.execute(
+                "SELECT status,provider FROM android_instances WHERE id='instance-1'"
+            ).fetchone()
+            second = db.execute(
+                "SELECT status FROM android_instances WHERE id='instance-2'"
+            ).fetchone()
+        self.assertEqual(first["status"], "error")
+        self.assertEqual(first["provider"], "uncertain")
+        self.assertEqual(second["status"], "planned")
+
     def test_duplicate_provision_is_rejected(self):
         self.service.provision("instance-1", "simulated")
         with self.assertRaises(ProviderError):
