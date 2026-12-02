@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import subprocess
+import xml.etree.ElementTree as ET
 from typing import Callable
 from uuid import uuid4
 
@@ -166,6 +167,46 @@ class DockerAndroidProvider:
         if not 1 <= width <= 10000 or not 1 <= height <= 10000 or not 1 <= density <= 2000:
             raise ProviderError("Android returned display metrics outside safe bounds")
         return {"width": width, "height": height, "density_dpi": density}
+
+    def read_ui_text(self, external_id: str) -> list[dict[str, str]]:
+        """Read visible accessibility text, omitting editable/password fields.
+
+        Some games render their interface outside Android's accessibility tree.
+        An empty result is valid and must not be treated as proof of a screen.
+        """
+        self._validate_id(external_id)
+        self._adb(external_id, [
+            "shell", "uiautomator", "dump", "/sdcard/monkey-window.xml"
+        ])
+        result = self._run([
+            "exec", external_id, "adb", "exec-out", "cat",
+            "/sdcard/monkey-window.xml",
+        ])
+        xml_text = result.stdout
+        if not xml_text or len(xml_text) > 4 * 1024 * 1024:
+            raise ProviderError("Android UI hierarchy is empty or exceeds 4 MiB")
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError as exc:
+            raise ProviderError("Android returned malformed UI hierarchy XML") from exc
+
+        entries: list[dict[str, str]] = []
+        for node in root.iter("node"):
+            if node.attrib.get("password", "false").lower() == "true":
+                continue
+            class_name = node.attrib.get("class", "")
+            if "edittext" in class_name.casefold():
+                continue
+            value = (node.attrib.get("text") or node.attrib.get("content-desc") or "").strip()
+            if not value:
+                continue
+            bounds = node.attrib.get("bounds", "")
+            if len(value) > 500 or len(bounds) > 80:
+                continue
+            entries.append({"text": value, "bounds": bounds})
+            if len(entries) >= 500:
+                break
+        return entries
 
     def screenshot(self, external_id: str) -> bytes:
         self._validate_id(external_id)
