@@ -1,6 +1,7 @@
 import struct
 import subprocess
 import unittest
+from unittest.mock import patch
 from unittest.mock import Mock, patch
 
 from app.docker_android_provider import DockerAndroidProvider
@@ -12,6 +13,13 @@ def result(stdout=""):
 
 
 class DockerAndroidProviderTests(unittest.TestCase):
+    def setUp(self):
+        capacity_patch = patch(
+            "app.docker_android_provider._host_capacity_blockers", return_value=[]
+        )
+        capacity_patch.start()
+        self.addCleanup(capacity_patch.stop)
+
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     def test_provision_uses_kvm_and_persistent_volume_without_publishing_ports(self, _exists):
         runner = Mock(side_effect=[result("volume-id\n"), result("container-id\n")])
@@ -80,6 +88,18 @@ class DockerAndroidProviderTests(unittest.TestCase):
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaises(ProviderError):
             provider.provision(name="test")
+        runner.assert_not_called()
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    def test_rejects_low_memory_and_disk_before_creating_any_resource(self, _exists):
+        runner = Mock()
+        provider = DockerAndroidProvider(runner=runner)
+        with patch(
+            "app.docker_android_provider._host_capacity_blockers",
+            return_value=["Only 0.76 GiB RAM is available", "Only 6.6 GiB disk space is free"],
+        ):
+            with self.assertRaisesRegex(ProviderError, "Host is not ready"):
+                provider.provision(name="underpowered-host")
         runner.assert_not_called()
 
     def test_rejects_invalid_container_identifier(self):
