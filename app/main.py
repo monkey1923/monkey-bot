@@ -1085,7 +1085,7 @@ class ShowdownQuestOfferItem(BaseModel):
 class ShowdownQuestOfferBatch(BaseModel):
     # OCR output is never trusted directly; the operator must explicitly confirm the board.
     confirmed_by_operator: bool
-    offers: list[ShowdownQuestOfferItem] = Field(min_length=1, max_length=500)
+    offers: list[ShowdownQuestOfferItem] = Field(max_length=500)
 
 
 class ShowdownRecommendationBatch(BaseModel):
