@@ -149,11 +149,14 @@ Android boot and Play Store presence separately; Play Store presence is not a
 claim of certification or Ant Legion compatibility. Android startup waits up
 to `MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS` (default 180 seconds). The
 dashboard can check Android readiness and launch the Play Store using the
-authenticated `POST /api/instances/{id}/launch-app` endpoint. Google sign-in
-and game installation remain manual in the emulator; credentials are not
-stored or automated by this workflow. The next Android milestones are an
-end-to-end real-host test and verified Ant Legion installation/launch before
-any fleet scaling.
+authenticated `POST /api/instances/{id}/launch-app` endpoint. Operators can
+upload a trusted APK (maximum 200 MiB) through the dashboard; the backend
+copies it into the selected emulator, runs `adb install -r`, and removes the
+temporary container copy. The upload is bounded and temporary, but operators
+must only install APKs from trusted sources. Google sign-in and first-run game
+setup remain manual in the emulator; credentials are not stored or automated
+by this workflow. The next Android milestone is an end-to-end real-host test
+and verified Ant Legion installation/launch before any fleet scaling.
 
 We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
