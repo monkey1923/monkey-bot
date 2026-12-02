@@ -207,7 +207,9 @@ class DockerAndroidProvider:
             ),
         }
 
-    def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
+    def provision(
+        self, *, name: str, region: str | None = None, instance_id: str | None = None
+    ) -> ProviderInstance:
         if not name.strip():
             raise ValueError("Instance name must not be blank")
         if not self.docker_context:
@@ -231,9 +233,19 @@ class DockerAndroidProvider:
                 f"Host emulator limit reached ({managed_count}/{self.max_instances}); "
                 "register another host or raise the limit after capacity testing"
             )
-        slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
-        suffix = uuid4().hex[:8]
-        external_id = f"monkey-android-{slug}-{suffix}"
+        if instance_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", instance_id):
+                raise ValueError("instance_id must be a valid stable identifier")
+            identity = uuid.uuid5(
+                uuid.NAMESPACE_URL, f"monkey-bot:{self.name}:{instance_id}"
+            ).hex[:24]
+            external_id = f"monkey-android-{identity}"
+            existing = self._find_managed_instance(instance_id)
+            if existing is not None:
+                return existing
+        else:
+            slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
+            external_id = f"monkey-android-{slug}-{uuid4().hex[:8]}"
         volume_name = f"{external_id}-data"
 
         self._run(["volume", "create", volume_name])
@@ -243,6 +255,7 @@ class DockerAndroidProvider:
                 "--name", external_id,
                 "--restart", "unless-stopped",
                 "--label", "com.monkey-bot.managed=true",
+                *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
                 "--label", f"com.monkey-bot.volume={volume_name}",
                 "--device", self.kvm_device,
                 "--shm-size", "2g",
@@ -327,6 +340,31 @@ class DockerAndroidProvider:
     def stop(self, external_id: str) -> ProviderInstance:
         self._validate_id(external_id)
         self._run(["stop", external_id])
+        return self.get_instance(external_id)
+
+    def _find_managed_instance(self, instance_id: str) -> ProviderInstance | None:
+        """Find an existing container by stable Monkey Bot instance identity."""
+        result = self._run([
+            "ps", "--all", "--filter", "label=com.monkey-bot.managed=true",
+            "--filter", f"label=com.monkey-bot.instance-id={instance_id}",
+            "--format", "{{.Names}}",
+        ])
+        matches = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if len(matches) > 1:
+            raise ProviderError(
+                f"Multiple Docker containers claim Monkey Bot instance '{instance_id}'; manual reconciliation required"
+            )
+        if not matches:
+            return None
+        external_id = matches[0]
+        self._validate_id(external_id)
+        verified = self._run([
+            "inspect", "--format",
+            "{{index .Config.Labels \"com.monkey-bot.instance-id\"}}|{{index .Config.Labels \"com.monkey-bot.managed\"}}",
+            external_id,
+        ]).stdout.strip()
+        if verified != f"{instance_id}|true":
+            raise ProviderError("Docker container identity labels failed verification")
         return self.get_instance(external_id)
 
     def get_instance(self, external_id: str) -> ProviderInstance:
