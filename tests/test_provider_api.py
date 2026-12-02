@@ -107,6 +107,62 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(data["active_emulators_reported_running"], 0)
         self.assertEqual(data["rotation_tasks_reserved"], 0)
 
+    def test_capacity_estimate_uses_fresh_host_memory_disk_and_provider_limit(self):
+        class DockerHost(SimulatedAndroidProvider):
+            name = "docker-android-capacity"
+            capabilities = ProviderCapabilities(True, True, False, 8)
+            def _managed_container_count(self):
+                return 1
+        register_provider(DockerHost())
+        heartbeat = self.client.post(
+            "/api/provider-hosts/heartbeat",
+            json={
+                "provider_name": "docker-android-capacity",
+                "status": "online",
+                "cpu_count": 8,
+                "memory_total_mb": 16384,
+                "memory_available_mb": 7000,
+                "disk_total_mb": 100000,
+                "disk_available_mb": 17000,
+                "kvm_available": True,
+                "docker_available": True,
+                "active_containers": 1,
+            },
+        )
+        self.assertEqual(heartbeat.status_code, 200)
+        response = self.client.get("/api/providers/capacity")
+        self.assertEqual(response.status_code, 200)
+        host = response.json()["hosts"][0]
+        self.assertEqual(host["resource_limited_slot_estimate"], 2)
+        self.assertEqual(host["memory_mb_per_instance_assumption"], 3072)
+        self.assertEqual(host["disk_mb_per_instance_assumption"], 8192)
+        self.assertIsNone(host["safe_concurrency_estimate"])
+        self.assertFalse(host["capacity_benchmarked"])
+        self.assertEqual(response.json()["estimated_resource_limited_slots"], 2)
+
+    def test_capacity_estimate_is_unavailable_for_stale_or_degraded_hosts(self):
+        class DockerHost(SimulatedAndroidProvider):
+            name = "docker-android-unready"
+            capabilities = ProviderCapabilities(True, True, False, 8)
+            def _managed_container_count(self):
+                return 0
+        register_provider(DockerHost())
+        self.client.post(
+            "/api/provider-hosts/heartbeat",
+            json={
+                "provider_name": "docker-android-unready",
+                "status": "degraded",
+                "memory_available_mb": 12000,
+                "disk_available_mb": 40000,
+                "kvm_available": True,
+                "docker_available": True,
+            },
+        )
+        response = self.client.get("/api/providers/capacity")
+        host = response.json()["hosts"][0]
+        self.assertIsNone(host["resource_limited_slot_estimate"])
+        self.assertFalse(host["heartbeat_healthy"])
+
     def test_auto_provision_chooses_least_loaded_real_host(self):
         class HostProvider:
             capabilities = ProviderCapabilities(True, True, False, 4)
