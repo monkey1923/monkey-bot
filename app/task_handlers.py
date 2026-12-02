@@ -32,7 +32,7 @@ class DailyObservationHandler:
                 capture(external_id),
                 expected_metrics=metrics_reader(external_id),
             )
-        except (ScreenObservationError, Exception):
+        except Exception:
             # The accessibility observation remains useful, but a failed visual
             # capture must be visible to the operator rather than silently trusted.
             return {"status": "capture_failed"}
