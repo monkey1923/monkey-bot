@@ -32,7 +32,7 @@ class DockerAndroidProvider:
         *,
         image: str | None = None,
         docker_binary: str = "docker",
-        device_profile: str = "Samsung Galaxy S10",
+        device_profile: str | None = None,
         kvm_device: str = "/dev/kvm",
         runner: Callable = subprocess.run,
     ) -> None:
@@ -40,7 +40,7 @@ class DockerAndroidProvider:
             "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_playstore_14.0"
         )
         self.docker_binary = docker_binary
-        self.device_profile = device_profile
+        self.device_profile = device_profile or os.getenv(\n            "MONKEY_BOT_ANDROID_DEVICE_PROFILE", "Samsung Galaxy S10"\n        )
         self.kvm_device = kvm_device
         self.runner = runner
 
