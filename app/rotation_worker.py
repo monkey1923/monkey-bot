@@ -291,7 +291,7 @@ class RotationWorker:
                     self.lifecycle.stop(task["instance_id"])
                 except Exception:
                     self.cleanup_failures.append(task["instance_id"])
-                self._release(task["id"], "queued")
+                self._release(task["id"], "queued", task["reserved_at"])
                 heartbeat_stop.set()
                 heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
                 failed.append(task["id"])
