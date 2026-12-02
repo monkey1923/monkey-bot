@@ -159,5 +159,24 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(recovered.json()["reserved"][0]["id"], item_id)
 
 
+    def test_rally_work_can_be_added_as_its_own_task_type(self):
+        self.create_queue_items(1)
+        daily = self.client.get(
+            "/api/rotation/queue", headers=self.headers
+        ).json()[0]
+        rally = self.client.post(
+            "/api/rotation/queue",
+            json={
+                "account_id": daily["account_id"],
+                "instance_id": daily["instance_id"],
+                "task_type": "rally",
+                "priority": 10,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(rally.status_code, 201)
+        self.assertEqual(rally.json()["task_type"], "rally")
+
+
 if __name__ == "__main__":
     unittest.main()
