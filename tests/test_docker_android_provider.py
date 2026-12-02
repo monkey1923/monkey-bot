@@ -46,6 +46,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
         volume_command = runner.call_args_list[0].args[0]
         container_command = runner.call_args_list[1].args[0]
         self.assertEqual(volume_command[1:3], ["volume", "create"])
+        self.assertIn("--restart", container_command)
+        self.assertIn("unless-stopped", container_command)
         self.assertIn("--device", container_command)
         self.assertIn("/dev/kvm", container_command)
         self.assertIn("--volume", container_command)
