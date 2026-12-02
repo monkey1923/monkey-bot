@@ -18,6 +18,17 @@ class AccountPlanDashboardTests(unittest.TestCase):
         self.assertIn("Queen 37", html)
         self.assertIn("Queen 40", html)
 
+    def test_control_center_has_mobile_install_metadata_and_pwa_worker(self):
+        html = (Path(__file__).parents[1] / "app" / "static" / "index.html").read_text()
+        manifest = (Path(__file__).parents[1] / "app" / "static" / "manifest.webmanifest").read_text()
+        worker = (Path(__file__).parents[1] / "app" / "static" / "service-worker.js").read_text()
+        self.assertIn("viewport-fit=cover", html)
+        self.assertIn('name="apple-mobile-web-app-capable" content="yes"', html)
+        self.assertIn('rel="manifest"', html)
+        self.assertIn('"display": "standalone"', manifest)
+        self.assertIn('navigator.serviceWorker.register("/static/service-worker.js")', html)
+        self.assertIn("Never cache API calls", worker)
+
     def test_account_plan_is_saved_through_authenticated_api_helper(self):
         html = (Path(__file__).parents[1] / "app" / "static" / "index.html").read_text()
         self.assertIn("'/api/accounts/'+encodeURIComponent(accountId)+'/plan'", html)
