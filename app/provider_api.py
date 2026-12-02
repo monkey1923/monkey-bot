@@ -103,9 +103,9 @@ def get_instance_pool():
     """Report registered records separately from real, verified Android capacity."""
     with connect() as db:
         rows = db.execute(
-            """SELECT i.id,i.status,i.runtime_seen_at,
+            """SELECT i.id,i.status,i.runtime_seen_at,i.runtime_verified_at,
                       p.external_id AS provider_instance_id,
-                      p.simulated AS simulated
+                      p.provider_state,p.simulated AS simulated
                FROM android_instances i
                LEFT JOIN provider_resources p ON p.instance_id=i.id
                ORDER BY i.created_at,i.name"""
@@ -118,6 +118,8 @@ def get_instance_pool():
         "provider_backed": snapshot.provider_backed,
         "runtime_verified": snapshot.runtime_verified,
         "rotation_ready": snapshot.rotation_ready,
+        "online_now": snapshot.online_now,
+        "concurrency_available": max(0, snapshot.maximum_concurrency - snapshot.online_now),
         "rotation_target": snapshot.rotation_target,
         "rotation_slots_remaining": snapshot.rotation_slots_remaining,
         "default_concurrency": snapshot.default_concurrency,
