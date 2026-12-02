@@ -86,6 +86,39 @@ def list_providers():
     return {"providers": providers}
 
 
+def _select_provider_with_capacity():
+    """Choose the least-loaded configured real provider with known free slots."""
+    with connect() as db:
+        counts = {
+            row["provider_name"]: row["resource_count"]
+            for row in db.execute(
+                "SELECT provider_name,COUNT(*) AS resource_count "
+                "FROM provider_resources GROUP BY provider_name"
+            ).fetchall()
+        }
+    candidates = []
+    for name in provider_registry.names():
+        provider = provider_registry.get(name)
+        capabilities = provider.capabilities
+        limit = capabilities.maximum_instances
+        if (
+            not capabilities.persistent_instances
+            or limit is None
+            or limit < 1
+        ):
+            continue
+        used = counts.get(name, 0)
+        if used < limit:
+            candidates.append((used / limit, used, name, provider))
+    if not candidates:
+        raise HTTPException(
+            409,
+            "No configured real emulator host has verified free provider capacity",
+        )
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    return candidates[0][3]
+
+
 def _raise_provider_http_error(exc: ProviderError) -> None:
     if isinstance(exc, ProviderNotConfigured):
         raise HTTPException(503, str(exc)) from exc
@@ -128,8 +161,13 @@ def list_provider_resources():
 @router.post("/api/instances/{instance_id}/provision")
 def provision_instance(instance_id: str, payload: ProvisionRequest):
     try:
+        provider = (
+            _select_provider_with_capacity()
+            if payload.provider_name.strip().lower() == "auto"
+            else provider_registry.get(payload.provider_name)
+        )
         return provider_lifecycle.provision(
-            instance_id, payload.provider_name, region=payload.region
+            instance_id, provider.name, region=payload.region
         )
     except ProviderError as exc:
         _raise_provider_http_error(exc)
@@ -141,30 +179,35 @@ def provision_instances_batch(payload: ProvisionBatchRequest):
     if len(set(payload.instance_ids)) != len(payload.instance_ids):
         raise HTTPException(422, "instance_ids must not contain duplicates")
 
-    try:
-        provider = provider_registry.get(payload.provider_name)
-    except ProviderError as exc:
-        _raise_provider_http_error(exc)
+    automatic = payload.provider_name.strip().lower() == "auto"
+    provider = None
+    if not automatic:
+        try:
+            provider = provider_registry.get(payload.provider_name)
+        except ProviderError as exc:
+            _raise_provider_http_error(exc)
 
-    # Enforce provider-advertised hard limits before making any external calls.
-    limit = provider.capabilities.maximum_instances
-    if limit is not None:
-        with connect() as db:
-            existing_count = db.execute(
-                "SELECT COUNT(*) FROM provider_resources WHERE provider_name=?",
-                (provider.name,),
-            ).fetchone()[0]
-        if existing_count + len(payload.instance_ids) > limit:
-            raise HTTPException(409, "Batch would exceed this provider's maximum instance capacity")
+        # Check the entire explicit batch before making any external calls.
+        limit = provider.capabilities.maximum_instances
+        if limit is not None:
+            with connect() as db:
+                existing_count = db.execute(
+                    "SELECT COUNT(*) FROM provider_resources WHERE provider_name=?",
+                    (provider.name,),
+                ).fetchone()[0]
+            if existing_count + len(payload.instance_ids) > limit:
+                raise HTTPException(409, "Batch would exceed this provider's maximum instance capacity")
 
     results = []
     for instance_id in payload.instance_ids:
         try:
+            selected = _select_provider_with_capacity() if automatic else provider
             results.append({
                 "instance_id": instance_id,
                 "ok": True,
+                "provider_name": selected.name,
                 "instance": provider_lifecycle.provision(
-                    instance_id, payload.provider_name, region=payload.region
+                    instance_id, selected.name, region=payload.region
                 ),
             })
         except ProviderError as exc:
