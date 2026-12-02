@@ -91,11 +91,16 @@ registered by the application yet.** The worker framework is tested with
 injected test handlers, but the production scheduler currently starts with an
 empty handler set and therefore will not start instances or perform gameplay.
 No Ant Legion sign-in, OCR, collection, training, Queen upgrade, or rally
-automation is implemented. The new screen-action policy is a fail-closed
-building block for future handlers: it rejects unknown or partial recognition,
-wrong-screen actions, and actions not explicitly allowlisted for a recognized
-state. No production game signatures or action rules are configured. Do not
-treat a queued task or provider state as proof that gameplay ran.
+automation is implemented. An observation-only daily handler is now available
+in `app/task_handlers.py`: it reads Android accessibility labels, applies
+explicitly configured screen signatures, and always sends the observation to
+operator review rather than claiming a daily task succeeded. It does not tap,
+swipe, or infer coordinates. The handler is tested but is not registered by
+the production scheduler. The screen-action policy is a separate fail-closed
+building block: it rejects unknown or partial recognition, wrong-screen
+actions, and actions not explicitly allowlisted for a recognized state. No
+production game signatures or action rules are configured. Do not treat a
+queued task or provider state as proof that gameplay ran.
 
 ## Scheduled maintenance
 
