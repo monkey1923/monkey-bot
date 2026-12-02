@@ -31,6 +31,7 @@ class PoolSnapshot:
     provider_backed: int
     runtime_verified: int
     rotation_ready: int
+    online_now: int
     registered_capacity: int
     rotation_target: int
     default_concurrency: int
@@ -60,12 +61,20 @@ class PoolSnapshot:
         )
         simulated = sum(bool(row.get("simulated")) for row in rows)
         runtime_verified = sum(
-            bool(row.get("runtime_seen_at")) and not bool(row.get("simulated"))
+            bool(row.get("provider_instance_id"))
+            and bool(row.get("runtime_verified_at"))
+            and not bool(row.get("simulated"))
+            and row.get("status") in {"online", "offline"}
+            and row.get("provider_state") not in {"error", "dead", "removing"}
             for row in rows
         )
-        rotation_ready = sum(
+        # Rotation capacity means persistent environments that have passed a
+        # real Android check-in at least once. They may be stopped between jobs.
+        rotation_ready = runtime_verified
+        online_now = sum(
             row.get("status") == "online"
             and bool(row.get("runtime_seen_at"))
+            and bool(row.get("provider_instance_id"))
             and not bool(row.get("simulated"))
             for row in rows
         )
@@ -74,6 +83,7 @@ class PoolSnapshot:
             provider_backed=provider_backed,
             runtime_verified=runtime_verified,
             rotation_ready=rotation_ready,
+            online_now=online_now,
             registered_capacity=policy.registered_capacity,
             rotation_target=policy.rotation_target,
             default_concurrency=policy.default_concurrency,
