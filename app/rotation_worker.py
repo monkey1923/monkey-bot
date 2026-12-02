@@ -288,9 +288,12 @@ class RotationWorker:
             if reserved_ids:
                 marks = ",".join("?" for _ in reserved_ids)
                 reserved = db.execute(
-                    f"""SELECT q.*,p.provider_name,p.external_id
+                    f"""SELECT q.*,p.provider_name,p.external_id,
+                               a.daily_enabled,a.nest_goal_enabled,a.nest_target,
+                               a.queen_level,a.queen_target
                         FROM rotation_queue q
                         JOIN provider_resources p ON p.instance_id=q.instance_id
+                        JOIN accounts a ON a.id=q.account_id
                         WHERE q.id IN ({marks}) AND q.status='reserved'""",
                     reserved_ids,
                 ).fetchall()
