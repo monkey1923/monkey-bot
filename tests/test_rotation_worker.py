@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -85,6 +86,65 @@ class RotationWorkerTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_executes_independent_instances_concurrently(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            for index in (2, 3):
+                account_id = f"account-{index}"
+                instance_id = f"instance-{index}"
+                external_id = f"external-{index}"
+                db.execute(
+                    """INSERT INTO accounts(id,label,status,created_at,updated_at)
+                       VALUES(?,?,'active',?,?)""",
+                    (account_id, account_id, current, current),
+                )
+                db.execute(
+                    """INSERT INTO android_instances
+                       (id,name,status,created_at,updated_at,runtime_seen_at,runtime_verified_at)
+                       VALUES(?,?,'online',?,?,?,?)""",
+                    (instance_id, instance_id, current, current, current, current),
+                )
+                db.execute(
+                    """INSERT INTO provider_resources
+                       (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                       VALUES(?,'fake',?,'running',0,?,?)""",
+                    (instance_id, external_id, current, current),
+                )
+                db.execute(
+                    """INSERT INTO assignments(id,account_id,instance_id,assigned_at)
+                       VALUES(?,?,?,?)""",
+                    (f"assignment-{index}", account_id, instance_id, current),
+                )
+                db.execute(
+                    """INSERT INTO rotation_queue
+                       (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
+                       VALUES(?,?,?,'daily',8,'queued',?,?,?)""",
+                    (f"task-{index}", account_id, instance_id, current, current, current),
+                )
+                self.provider.states[external_id] = "running"
+
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+
+        def handler(*_):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.08)
+            with lock:
+                active -= 1
+
+        worker = RotationWorker(
+            self.registry, {"daily": handler}, db_path=self.db_path,
+            max_concurrent=3,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(len(completed), 3)
+        self.assertEqual(failed, [])
+        self.assertGreaterEqual(peak, 2)
 
     def test_stale_online_record_is_reconciled_before_restarting_stopped_provider(self):
         old = "2000-01-01T00:00:00+00:00"
