@@ -59,7 +59,7 @@ def startup():
     if enabled not in {'1', 'true', 'yes'}:
         return
     try:
-        max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '10'))
+        max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '160'))
         interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
         worker = RotationWorker(provider_registry, max_concurrent=max_concurrent)
         rotation_scheduler = RotationWorkerScheduler(
@@ -118,7 +118,7 @@ class RotationQueueStatusUpdate(BaseModel):
 
 
 class RotationReserveRequest(BaseModel):
-    max_concurrent: int = Field(default=10, ge=10, le=20)
+    max_concurrent: int = Field(default=160, ge=1, le=160)
 
 
 @app.post('/api/rotation/queue', status_code=status.HTTP_201_CREATED)
