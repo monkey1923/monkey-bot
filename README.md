@@ -57,6 +57,16 @@ The control center is a responsive web app/PWA and can be opened from a Chromebo
 
 For a read-only check of whether the Chromebook's Linux environment can host accelerated emulators, run `python3 scripts/check_emulator_host.py`. See [Emulator host readiness](docs/EMULATOR_HOST_CHECK.md) for the device-role breakdown and what the results mean.
 
+### Emulator host preflight
+
+The authenticated `GET /api/provider-host-status` endpoint reports Docker
+daemon availability, KVM device access, and minimum memory/disk blockers from
+a configured Docker Android provider. The dashboard displays these results.
+A passing result means only that minimum single-emulator checks passed; it is
+not a benchmark, concurrency guarantee, or evidence that 160 emulators can run
+on that host. The API reports no host as configured when no adapter exposes
+live host diagnostics.
+
 ### Bounded emulator provisioning API
 
 The authenticated `POST /api/instances/provision-batch` endpoint accepts
