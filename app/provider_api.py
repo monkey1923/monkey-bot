@@ -716,7 +716,7 @@ class TapRequest(BaseModel):
 
 
 class TextInputRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9@._+:/ -]+$")
+    text: str = Field(min_length=1, max_length=256)
 
 
 class SwipeRequest(BaseModel):
