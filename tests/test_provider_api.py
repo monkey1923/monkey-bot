@@ -240,7 +240,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             def __init__(self, name):
                 self.name = name
                 self.created = 0
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 self.created += 1
                 return ProviderInstance(
                     provider=self.name, external_id=f"{self.name}-{self.created}",
@@ -291,7 +291,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             capabilities = ProviderCapabilities(True, True, False, 4)
             def _managed_container_count(self):
                 return 0
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(self.name, "external-1", "stopped", region=region)
             def start(self, external_id):
                 raise AssertionError("not used")
@@ -314,7 +314,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             capabilities = ProviderCapabilities(True, True, False, 4)
             def _managed_container_count(self):
                 return 0
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(self.name, "external-1", "stopped", region=region)
             def start(self, external_id):
                 raise AssertionError("not used")
@@ -355,7 +355,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         class AndroidHost(SimulatedAndroidProvider):
             name = "android-runtime-host"
             capabilities = ProviderCapabilities(True, True, False, 4)
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(
                     provider=self.name, external_id="real-android-test",
                     state="created", region=region, simulated=False,
@@ -409,7 +409,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         class HealthyHost(SimulatedAndroidProvider):
             name = "healthy-recovery-host"
             capabilities = ProviderCapabilities(True, True, False, 4)
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(
                     provider=self.name, external_id="healthy-emulator",
                     state="running", region=region, simulated=False,
@@ -435,7 +435,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         class VerifyingHost(SimulatedAndroidProvider):
             name = "verifying-android-host"
             capabilities = ProviderCapabilities(True, True, False, 4)
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(
                     provider=self.name, external_id="verify-android-test",
                     state="created", region=region, simulated=False,
@@ -722,7 +722,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         class LargeCapacityProvider:
             name = "large-host"
             capabilities = ProviderCapabilities(True, True, False, 600)
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(
                     provider=self.name, external_id="unexpected-new-resource",
                     state="stopped", region=region,
