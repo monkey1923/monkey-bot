@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -452,6 +453,52 @@ def stop_instance(instance_id: str):
         return provider_lifecycle.stop(instance_id)
     except ProviderError as exc:
         _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/{instance_id}/install-apk")
+async def install_android_apk(instance_id: str, apk: UploadFile = File(...)):
+    """Install an operator-provided APK; no credentials or game actions are automated."""
+    filename = (apk.filename or "").lower()
+    if not filename.endswith(".apk"):
+        raise HTTPException(400, "Upload must be an .apk file")
+    with connect() as db:
+        row = db.execute(
+            """SELECT provider_name,external_id,simulated
+               FROM provider_resources WHERE instance_id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances do not contain an Android runtime")
+    temp_path = None
+    total = 0
+    try:
+        with tempfile.NamedTemporaryFile(prefix="monkey-bot-", suffix=".apk", delete=False) as temp:
+            temp_path = temp.name
+            while chunk := await apk.read(1024 * 1024):
+                total += len(chunk)
+                if total > 200 * 1024 * 1024:
+                    raise HTTPException(413, "APK exceeds the 200 MiB upload limit")
+                temp.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "APK upload is empty")
+        provider = provider_registry.get(row["provider_name"])
+        installer = getattr(provider, "install_apk", None)
+        if not callable(installer):
+            raise HTTPException(501, "Configured provider does not support APK installation")
+        return installer(row["external_id"], temp_path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+        await apk.close()
 
 
 @router.post("/api/instances/{instance_id}/launch-app")
