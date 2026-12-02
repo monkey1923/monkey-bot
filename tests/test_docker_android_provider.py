@@ -125,7 +125,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             device_profile="Samsung Galaxy S10", runner=runner
         )
         provider.provision(name="explicit-profile")
-        create_command = runner.call_args_list[1].args[0]
+        create_command = runner.call_args_list[2].args[0]
         self.assertIn("EMULATOR_DEVICE=Samsung Galaxy S10", create_command)
 
     def test_managed_volume_is_verified_before_attachment(self):
@@ -147,6 +147,25 @@ class DockerAndroidProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, "before attachment"):
             provider._ensure_managed_volume("account-volume", "account-123")
         self.assertEqual(runner.call_count, 2)
+
+    @patch("app.docker_android_provider.os.path.exists", return_value=True)
+    def test_foreign_volume_blocks_full_provision_before_container_create(self, _exists):
+        runner = Mock(side_effect=[
+            result("volume-id\\n"),
+            result("true|different-account\\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaisesRegex(ProviderError, "before attachment"):
+            provider.provision(
+                name="account-123", region="local", instance_id="account-123"
+            )
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_args_list[0].args[0][1:3], ["volume", "create"])
+        self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "inspect"])
+        self.assertFalse(any(
+            call.args[0][1] == "create"
+            for call in runner.call_args_list
+        ))
 
     def test_default_image_includes_google_play_store(self):
         provider = DockerAndroidProvider(runner=Mock())
