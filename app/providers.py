@@ -88,6 +88,10 @@ class AndroidControlProvider(Protocol):
     def screenshot(self, external_id: str) -> bytes:
         ...
 
+    def display_metrics(self, external_id: str) -> dict[str, int]:
+        """Return validated Android width, height, and density DPI."""
+        ...
+
 
 class ProviderRegistry:
     """Explicit registry; no provider is silently selected by default."""
