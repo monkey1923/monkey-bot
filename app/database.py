@@ -101,6 +101,29 @@ CREATE TABLE IF NOT EXISTS rotation_observations (
 );
 CREATE INDEX IF NOT EXISTS rotation_observations_task
  ON rotation_observations(queue_item_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS showdown_events (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ starts_at TEXT NOT NULL,
+ ends_at TEXT NOT NULL,
+ target_points INTEGER NOT NULL DEFAULT 2400 CHECK(target_points=2400),
+ status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','active','completed')),
+ board_managed_by_r4 INTEGER NOT NULL DEFAULT 1 CHECK(board_managed_by_r4 IN (0,1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ CHECK(ends_at > starts_at)
+);
+CREATE TABLE IF NOT EXISTS showdown_nest_progress (
+ event_id TEXT NOT NULL REFERENCES showdown_events(id) ON DELETE CASCADE,
+ nest_id TEXT NOT NULL,
+ instance_id TEXT REFERENCES android_instances(id) ON DELETE SET NULL,
+ points INTEGER NOT NULL DEFAULT 0 CHECK(points >= 0),
+ last_quest TEXT,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(event_id,nest_id)
+);
+CREATE INDEX IF NOT EXISTS showdown_progress_event_points
+ ON showdown_nest_progress(event_id,points DESC);
 CREATE TABLE IF NOT EXISTS recovery_requests (
  id TEXT PRIMARY KEY,
  instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
