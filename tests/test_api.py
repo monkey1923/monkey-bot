@@ -82,6 +82,65 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(states['real-provider-node'], 'running')
         self.assertEqual(states['simulated-provider-node'], 'simulated')
 
+    def _recovery_instance(self, simulated=0, provider_state='stopped'):
+        from datetime import datetime, timezone
+        instance = self.client.post('/api/instances', json={'name': 'recovery-node'}).json()
+        current = datetime.now(timezone.utc).isoformat()
+        with connect() as db:
+            db.execute(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (instance['id'], 'docker-android-test', 'container-' + instance['id'],
+                 provider_state, simulated, current, current)
+            )
+        return instance
+
+    def test_recovery_request_rejects_simulated_and_unmanaged_instances(self):
+        simulated = self._recovery_instance(simulated=1)
+        unmanaged = self.client.post('/api/instances', json={'name': 'unmanaged'}).json()
+        for instance in (simulated, unmanaged):
+            response = self.client.post('/api/recovery/requests', json={
+                'instance_id': instance['id'], 'reason': 'Provider reports unhealthy'
+            })
+            self.assertEqual(response.status_code, 409)
+
+    def test_recovery_request_is_deduplicated_and_requires_operator_review(self):
+        instance = self._recovery_instance()
+        payload = {'instance_id': instance['id'], 'reason': 'Provider reports stopped'}
+        first = self.client.post('/api/recovery/requests', json=payload)
+        second = self.client.post('/api/recovery/requests', json=payload)
+        self.assertEqual(first.status_code, 201)
+        self.assertFalse(first.json()['execution_started'])
+        self.assertEqual(second.status_code, 201)
+        self.assertTrue(second.json()['duplicate'])
+        self.assertEqual(first.json()['id'], second.json()['id'])
+        reviewed = self.client.patch(
+            '/api/recovery/requests/' + first.json()['id'],
+            json={'status': 'approved', 'reviewed_by': 'operator'}
+        )
+        self.assertEqual(reviewed.status_code, 200)
+        self.assertFalse(reviewed.json()['execution_started'])
+        self.assertIn('not implemented', reviewed.json()['note'])
+        self.assertEqual(self.client.get('/api/recovery/requests').status_code, 200)
+
+    def test_recovery_request_limit_is_three_per_instance_in_thirty_minutes(self):
+        instance = self._recovery_instance()
+        for number in range(3):
+            created = self.client.post('/api/recovery/requests', json={
+                'instance_id': instance['id'], 'reason': f'Attempt {number + 1}'
+            })
+            self.assertEqual(created.status_code, 201)
+            dismissed = self.client.patch(
+                '/api/recovery/requests/' + created.json()['id'],
+                json={'status': 'dismissed', 'reviewed_by': 'operator'}
+            )
+            self.assertEqual(dismissed.status_code, 200)
+        limited = self.client.post('/api/recovery/requests', json={
+            'instance_id': instance['id'], 'reason': 'Fourth request'
+        })
+        self.assertEqual(limited.status_code, 429)
+
     def test_instance_health_rejects_invalid_threshold(self):
         self.assertEqual(self.client.get('/api/instances/health?stale_after_seconds=1').status_code, 422)
 
