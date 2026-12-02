@@ -30,10 +30,30 @@ def register_provider(provider: AndroidProvider) -> None:
 
 
 def configure_providers_from_environment() -> None:
-    """Opt in to the self-hosted Docker adapter explicitly."""
+    """Register one or more explicitly configured Docker/KVM emulator hosts.
+
+    Docker contexts are configured by the operator with the Docker CLI and may
+    point at separate Linux hosts. Each context gets an independent provider
+    identity and per-host capacity ceiling.
+    """
     enabled = os.getenv("MONKEY_BOT_ENABLE_DOCKER_ANDROID", "").strip().lower()
-    if enabled in {"1", "true", "yes"} and "docker-android" not in provider_registry.names():
-        register_provider(DockerAndroidProvider())
+    if enabled not in {"1", "true", "yes"}:
+        return
+    contexts = [
+        item.strip() for item in os.getenv(
+            "MONKEY_BOT_DOCKER_ANDROID_CONTEXTS", ""
+        ).split(",") if item.strip()
+    ]
+    if not contexts:
+        if "docker-android" not in provider_registry.names():
+            register_provider(DockerAndroidProvider())
+        return
+    for context in contexts:
+        provider_name = f"docker-android-{context}"
+        if provider_name not in provider_registry.names():
+            register_provider(DockerAndroidProvider(
+                docker_context=context, provider_name=provider_name
+            ))
 
 
 configure_providers_from_environment()
