@@ -59,6 +59,36 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             self.service.start("instance-1")
 
+    def test_provider_capacity_reservation_blocks_an_extra_instance(self):
+        from app.providers import ProviderCapabilities
+
+        class SingleSlotProvider(SimulatedAndroidProvider):
+            name = "single-slot"
+            capabilities = ProviderCapabilities(True, True, False, 1)
+
+        provider = SingleSlotProvider()
+        self.service.registry.register(provider)
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES('instance-2','pool-002','planned','now','now')"""
+            )
+
+        self.service.provision("instance-1", "single-slot")
+        with self.assertRaisesRegex(ProviderError, "reached its configured capacity"):
+            self.service.provision("instance-2", "single-slot")
+
+        with connect(self.db_path) as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM provider_resources WHERE provider_name='single-slot'"
+            ).fetchone()[0]
+            second_status = db.execute(
+                "SELECT status FROM android_instances WHERE id='instance-2'"
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+        self.assertEqual(second_status, "planned")
+
     def test_duplicate_provision_is_rejected(self):
         self.service.provision("instance-1", "simulated")
         with self.assertRaises(ProviderError):
