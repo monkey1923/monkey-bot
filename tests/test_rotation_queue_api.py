@@ -58,6 +58,68 @@ class RotationQueueApiTests(unittest.TestCase):
             )
             self.assertEqual(queued.status_code, 201)
 
+    def test_plan_generation_queues_daily_for_all_and_upgrade_only_for_selected_accounts(self):
+        accounts = []
+        for number in range(2):
+            account = self.client.post(
+                "/api/accounts", json={"label": f"Planned account {number}"},
+                headers=self.headers,
+            ).json()
+            instance = self.client.post(
+                "/api/instances", json={"name": f"Planned instance {number}"},
+                headers=self.headers,
+            ).json()
+            self.client.patch(
+                f"/api/instances/{instance['id']}/status",
+                json={"status": "online"}, headers=self.headers,
+            )
+            assigned = self.client.post(
+                "/api/assignments",
+                json={"account_id": account["id"], "instance_id": instance["id"]},
+                headers=self.headers,
+            )
+            self.assertEqual(assigned.status_code, 201)
+            accounts.append(account)
+        plan = self.client.patch(
+            f"/api/accounts/{accounts[1]['id']}/plan",
+            json={"nest_goal_enabled": True, "queen_level": 15, "queen_target": 24},
+            headers=self.headers,
+        )
+        self.assertEqual(plan.status_code, 200)
+        generated = self.client.post("/api/rotation/plan", headers=self.headers)
+        self.assertEqual(generated.status_code, 200)
+        self.assertEqual(generated.json()["created"], {"daily": 2, "upgrade": 1})
+        queue = self.client.get("/api/rotation/queue", headers=self.headers).json()
+        self.assertEqual(sum(item["task_type"] == "daily" for item in queue), 2)
+        self.assertEqual(sum(item["task_type"] == "upgrade" for item in queue), 1)
+        repeated = self.client.post("/api/rotation/plan", headers=self.headers)
+        self.assertEqual(repeated.json()["total_created"], 0)
+
+    def test_plan_generation_skips_accounts_with_daily_disabled(self):
+        account = self.client.post(
+            "/api/accounts", json={"label": "Daily disabled"},
+            headers=self.headers,
+        ).json()
+        instance = self.client.post(
+            "/api/instances", json={"name": "Daily disabled instance"},
+            headers=self.headers,
+        ).json()
+        self.client.patch(
+            f"/api/instances/{instance['id']}/status",
+            json={"status": "online"}, headers=self.headers,
+        )
+        self.client.post(
+            "/api/assignments",
+            json={"account_id": account["id"], "instance_id": instance["id"]},
+            headers=self.headers,
+        )
+        self.client.patch(
+            f"/api/accounts/{account['id']}/plan",
+            json={"daily_enabled": False}, headers=self.headers,
+        )
+        generated = self.client.post("/api/rotation/plan", headers=self.headers)
+        self.assertEqual(generated.json()["total_created"], 0)
+
     def test_default_reservation_uses_160_session_ceiling(self):
         self.create_queue_items(22)
         response = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
