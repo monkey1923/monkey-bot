@@ -65,5 +65,20 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             self.service.provision("instance-1", "simulated")
 
 
+    def test_failed_provision_requires_reconciliation_before_retry(self):
+        class FailingProvider(SimulatedAndroidProvider):
+            name = "failing"
+
+            def provision(self, *, name, region=None):
+                raise RuntimeError("provider timeout")
+
+        self.service.registry.register(FailingProvider())
+        with self.assertRaises(ProviderError):
+            self.service.provision("instance-1", "failing")
+        self.assertEqual(self.service.get_status("instance-1")["status"], "error")
+        with self.assertRaises(ProviderError):
+            self.service.provision("instance-1", "failing")
+
+
 if __name__ == "__main__":
     unittest.main()
