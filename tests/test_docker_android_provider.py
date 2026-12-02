@@ -170,6 +170,24 @@ class DockerAndroidProviderTests(unittest.TestCase):
             self.assertEqual(REAL_MANAGED_CONTAINER_COUNT(provider), 2)
         self.assertIn("--all", docker_run.call_args.args[0])
 
+    def test_docker_context_routes_commands_to_named_remote_host(self):
+        runner = Mock(return_value=result("27.5.1\n"))
+        provider = DockerAndroidProvider(
+            docker_context="farm-west", provider_name="docker-android-farm-west",
+            max_instances=24, runner=runner,
+        )
+        self.assertEqual(provider.name, "docker-android-farm-west")
+        self.assertEqual(provider.capabilities.maximum_instances, 24)
+        provider._run(["info", "--format", "{{.ServerVersion}}"])
+        self.assertEqual(
+            runner.call_args.args[0][:4],
+            ["docker", "--context", "farm-west", "info"],
+        )
+
+    def test_rejects_invalid_docker_context_name(self):
+        with self.assertRaisesRegex(ValueError, "docker_context"):
+            DockerAndroidProvider(docker_context="farm west")
+
     def test_host_status_exposes_configured_capacity_and_remaining_slots(self):
         provider = DockerAndroidProvider(max_instances=6, runner=Mock(return_value=result("27.5.1\n")))
         with patch.object(provider, "_managed_container_count", return_value=2):
