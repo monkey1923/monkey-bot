@@ -108,6 +108,13 @@ def _select_provider_with_capacity():
         ):
             continue
         used = counts.get(name, 0)
+        live_counter = getattr(provider, "_managed_container_count", None)
+        if callable(live_counter):
+            try:
+                used = live_counter()
+            except ProviderError:
+                # Never allocate to a host whose existing resource count is unknown.
+                continue
         if used < limit:
             candidates.append((used / limit, used, name, provider))
     if not candidates:
@@ -142,6 +149,51 @@ def get_provider_host_status():
             if not hosts else None
         ),
     }
+
+
+@router.get("/api/providers/capacity")
+def list_provider_capacity():
+    """Report persisted fleet allocation and live Docker-host slot counts."""
+    with connect() as db:
+        rows = db.execute(
+            "SELECT provider_name,COUNT(*) AS persisted_resources "
+            "FROM provider_resources GROUP BY provider_name"
+        ).fetchall()
+    persisted = {row["provider_name"]: row["persisted_resources"] for row in rows}
+    hosts = []
+    for name in provider_registry.names():
+        provider = provider_registry.get(name)
+        limit = provider.capabilities.maximum_instances
+        used = persisted.get(name, 0)
+        live_count = None
+        count_reader = getattr(provider, "_managed_container_count", None)
+        if callable(count_reader):
+            try:
+                live_count = count_reader()
+            except ProviderError:
+                pass
+        if live_count is not None:
+            used = live_count
+        hosts.append({
+            "provider_name": name,
+            "persistent_instances": provider.capabilities.persistent_instances,
+            "maximum_instances": limit,
+            "persisted_resources": persisted.get(name, 0),
+            "live_managed_containers": live_count,
+            "used_slots": used,
+            "available_slots": (
+                max(0, limit - used) if limit is not None else None
+            ),
+            "eligible_for_auto_placement": (
+                provider.capabilities.persistent_instances
+                and limit is not None and limit > 0
+                and live_count is not None
+                if callable(count_reader) else
+                provider.capabilities.persistent_instances
+                and limit is not None and limit > 0
+            ),
+        })
+    return {"hosts": hosts, "fleet_target": 500, "initial_active_rotation_limit": 160}
 
 
 @router.get("/api/provider-resources")
