@@ -69,10 +69,24 @@ API endpoints:
 - `PATCH /api/rotation/queue/{item_id}` — pause, requeue, or complete a task.
 
 Reservations have a 15-minute lease. Expired reservations are returned to the
-queue the next time the reserve endpoint runs. **Reservations do not start or
-stop Android instances.** Android provisioning, lifecycle control, continuous
-Android lifecycle control and runtime concurrency enforcement remain future
-work. The lease heartbeat is an API primitive; no worker is currently installed. Do not treat a reservation as proof that an instance is running.
+queue when the worker next checks the queue. The opt-in rotation worker starts
+already-provisioned provider-backed environments with due work, accounts for
+booting sessions against its concurrency ceiling, and dispatches at most one
+task per instance at a time. It rechecks the provider's live state and a fresh
+Android runtime heartbeat immediately before calling a task handler. Failed
+handlers are requeued; successful handlers are marked complete. Lease renewal
+continues while a handler is running.
+
+The scheduler is opt-in with `MONKEY_BOT_ENABLE_ROTATION_WORKER=1`.
+Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
+`MONKEY_BOT_ROTATION_INTERVAL_SECONDS` (5–300), and
+`MONKEY_BOT_STOP_AFTER_TASK` (defaults to false). **No task handlers are
+registered by the application yet.** The worker framework is tested with
+injected test handlers, but the production scheduler currently starts with an
+empty handler set and therefore will not start instances or perform gameplay.
+No Ant Legion sign-in, screen recognition, collection, training, Queen upgrade,
+or rally automation is implemented. Do not treat a queued task or provider
+state as proof that gameplay ran.
 
 ## Scheduled maintenance
 
