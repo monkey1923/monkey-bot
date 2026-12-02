@@ -134,6 +134,64 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(instance["status"], "offline")
         self.assertIsNone(instance["runtime_seen_at"])
 
+    def test_multiple_due_tasks_wake_one_instance_only_once(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO rotation_queue
+                   (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
+                   VALUES('task-2','account-1','instance-1','rally',7,'queued',?,?,?)""",
+                (current, current, current),
+            )
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: None, "rally": lambda *_: None},
+            db_path=self.db_path,
+        )
+        self.assertEqual(worker.start_due_environments(), ["instance-1"])
+        self.assertEqual(self.provider.started, ["external-1"])
+
+    def test_only_one_task_per_instance_is_reserved_in_a_worker_tick(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+            db.execute(
+                """INSERT INTO rotation_queue
+                   (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
+                   VALUES('task-2','account-1','instance-1','rally',7,'queued',?,?,?)""",
+                (current, current, current),
+            )
+        calls = []
+
+        def handler(task, provider, external_id):
+            calls.append(task["id"])
+            return {"ok": True}
+
+        worker = RotationWorker(
+            self.registry, {"daily": handler, "rally": handler},
+            db_path=self.db_path,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(failed, [])
+        self.assertEqual(len(calls), 1)
+        with connect(self.db_path) as db:
+            states = {
+                row["id"]: row["status"]
+                for row in db.execute(
+                    "SELECT id,status FROM rotation_queue WHERE id IN ('task-1','task-2')"
+                ).fetchall()
+            }
+        self.assertEqual(sorted(states.values()), ["completed", "queued"])
+        self.assertEqual(self.provider.stopped, ["external-1"])
+
     def test_unverified_or_stale_instance_is_never_dispatched(self):
         old = "2000-01-01T00:00:00+00:00"
         with connect(self.db_path) as db:
