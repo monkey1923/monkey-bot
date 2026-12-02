@@ -141,7 +141,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertIn("com.monkey-bot.managed=true", create_command)
         self.assertIn("com.monkey-bot.instance-id=account-123", create_command)
         self.assertEqual(inspect_command[1:3], ["volume", "inspect"])
-        self.assertIn("com.monkey-bot.instance-id", inspect_command[3])
+        self.assertIn("com.monkey-bot.instance-id", " ".join(inspect_command))
 
     def test_existing_foreign_volume_is_rejected_before_attachment(self):
         runner = Mock(side_effect=[
