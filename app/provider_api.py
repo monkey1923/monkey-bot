@@ -328,7 +328,7 @@ def list_provider_capacity():
         report = reports.get(name)
         heartbeat_age = None
         heartbeat_status = "missing"
-        heartbeat_healthy = not name.startswith("docker-android-")
+        heartbeat_healthy = not _is_docker_android_provider(name)
         if report is not None:
             try:
                 heartbeat_age = max(
@@ -349,7 +349,7 @@ def list_provider_capacity():
         disk_per_instance_mb = int(os.getenv("MONKEY_BOT_ANDROID_DISK_MB_PER_INSTANCE", "8192"))
         resource_estimate = None
         if (
-            name.startswith("docker-android-")
+            _is_docker_android_provider(name)
             and heartbeat_healthy and report is not None
             and report["memory_available_mb"] is not None
             and report["disk_available_mb"] is not None
