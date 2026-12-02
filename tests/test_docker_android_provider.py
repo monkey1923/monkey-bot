@@ -38,7 +38,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
     def test_provision_recovers_existing_container_by_stable_instance_id(self, _exists):
         runner = Mock(side_effect=[
             result("monkey-android-existing\n"),
-            result("account-123|true\n"),
+            result("monkey-android-existing|account-123|true|monkey-android-existing-data\n"),
+            result("monkey-android-existing-data:/home/androidusr\n"),
             result("running\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
@@ -47,7 +48,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         )
         self.assertEqual(recovered.external_id, "monkey-android-existing")
         self.assertEqual(recovered.state, "running")
-        self.assertEqual(runner.call_count, 3)
+        self.assertEqual(runner.call_count, 4)
         self.assertIn("label=com.monkey-bot.instance-id=account-123",
                       runner.call_args_list[0].args[0])
 
