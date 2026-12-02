@@ -69,12 +69,20 @@ class DockerAndroidProvider:
         device_profile: str | None = None,
         kvm_device: str = "/dev/kvm",
         max_instances: int | None = None,
+        docker_context: str | None = None,
+        provider_name: str | None = None,
         runner: Callable = subprocess.run,
     ) -> None:
         self.image = image or os.getenv(
             "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_playstore_14.0"
         )
         self.docker_binary = docker_binary
+        self.docker_context = docker_context.strip() if docker_context else None
+        self.name = provider_name or type(self).name
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", self.name):
+            raise ValueError("provider_name must contain only letters, numbers, dots, underscores, or hyphens")
+        if self.docker_context and not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", self.docker_context):
+            raise ValueError("docker_context must be a valid Docker context name")
         self.device_profile = device_profile or os.getenv(
             "MONKEY_BOT_ANDROID_DEVICE_PROFILE", "Samsung Galaxy S10"
         )
@@ -88,6 +96,12 @@ class DockerAndroidProvider:
         if not isinstance(self.max_instances, int) or self.max_instances < 1:
             raise ValueError("max_instances must be a positive integer")
         self.runner = runner
+        self.capabilities = ProviderCapabilities(
+            persistent_instances=True,
+            start_stop=True,
+            snapshots=False,
+            maximum_instances=self.max_instances,
+        )
 
     def host_status(self) -> dict:
         """Return live host preflight facts; this is not a multi-emulator capacity estimate."""
@@ -384,8 +398,12 @@ class DockerAndroidProvider:
 
     def _run(self, arguments: list[str]):
         try:
+            command = [self.docker_binary]
+            if self.docker_context:
+                command.extend(["--context", self.docker_context])
+            command.extend(arguments)
             result = self.runner(
-                [self.docker_binary, *arguments],
+                command,
                 check=True,
                 capture_output=True,
                 text=True,
