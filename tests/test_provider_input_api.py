@@ -75,6 +75,10 @@ class ProviderInputApiTests(unittest.TestCase):
                    WHERE id=?""",
                 (current, current, self.instance["id"]),
             )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id=?",
+                (self.instance["id"],),
+            )
 
     def tearDown(self):
         self.context.__exit__(None, None, None)
