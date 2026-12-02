@@ -139,6 +139,48 @@ def _screen_capture(instance_id: str):
         raise HTTPException(409, f"Screen capture failed: {exc}") from exc
 
 
+def _read_instance_ui_text(instance_id: str):
+    """Read non-editable accessibility labels from a real provider-backed instance."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT p.provider_name,p.external_id,p.simulated
+               FROM provider_resources p
+               JOIN android_instances i ON i.id=p.instance_id
+               WHERE i.id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances cannot provide Android UI text")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        reader = getattr(provider, "read_ui_text", None)
+        if not callable(reader):
+            raise HTTPException(501, "This provider does not support Android UI hierarchy text")
+        entries = reader(row["external_id"])
+        return {
+            "instance_id": instance_id,
+            "source": "android_accessibility_hierarchy",
+            "text_available": bool(entries),
+            "entries": entries,
+            "warning": (
+                None if entries else
+                "No accessibility text was exposed; graphics-rendered game UI may not appear here."
+            ),
+        }
+    except HTTPException:
+        raise
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Android UI text capture failed: {exc}") from exc
+
+
+@router.get("/api/instances/{instance_id}/ui-text")
+def get_instance_ui_text(instance_id: str):
+    """Return non-editable Android accessibility text for screen recognition."""
+    return _read_instance_ui_text(instance_id)
+
+
 @router.get("/api/instances/{instance_id}/screenshot")
 def get_instance_screenshot(instance_id: str):
     """Return a validated live Android screenshot; requires API authentication."""
