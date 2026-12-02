@@ -87,6 +87,36 @@ class RotationWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_task_handler_receives_account_progression_settings(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+            db.execute(
+                """UPDATE accounts SET daily_enabled=1,nest_goal_enabled=1,
+                   nest_target=48,queen_level=15,queen_target=24 WHERE id='account-1'"""
+            )
+        observed = {}
+        def handler(task, _provider, _external_id):
+            observed.update(task)
+            return {"status": "completed"}
+        worker = RotationWorker(
+            self.registry, {"daily": handler}, db_path=self.db_path,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, ["task-1"])
+        self.assertEqual(failed, [])
+        self.assertEqual(observed["nest_goal_enabled"], 1)
+        self.assertEqual(observed["nest_target"], 48)
+        self.assertEqual(observed["queen_level"], 15)
+        self.assertEqual(observed["queen_target"], 24)
+
     def test_executes_independent_instances_concurrently(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
