@@ -147,10 +147,15 @@ package-presence checks, screenshots and ADB control through Docker contexts.
 The authenticated `GET /api/instances/{id}/android-status` endpoint reports
 Android boot and Play Store presence separately; Play Store presence is not a
 claim of certification or Ant Legion compatibility. Android startup waits up
-to `MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS` (default 180 seconds). The next
-Android milestones are APK/app installation workflow, interactive first-run
-setup, and an end-to-end real-host test before any fleet scaling. the host
-actually sustains. We must benchmark one emulator, then a small batch, before
+to `MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS` (default 180 seconds). The
+dashboard can check Android readiness and launch the Play Store using the
+authenticated `POST /api/instances/{id}/launch-app` endpoint. Google sign-in
+and game installation remain manual in the emulator; credentials are not
+stored or automated by this workflow. The next Android milestones are an
+end-to-end real-host test and verified Ant Legion installation/launch before
+any fleet scaling.
+
+We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
 or provisioned by this repository.
 
