@@ -67,6 +67,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             capabilities = ProviderCapabilities(True, True, False, 1)
 
         provider = SingleSlotProvider()
+        provider.capabilities = ProviderCapabilities(True, True, False, 1)
         self.service.registry.register(provider)
         with connect(self.db_path) as db:
             db.execute(
