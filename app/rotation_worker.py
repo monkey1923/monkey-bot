@@ -22,6 +22,9 @@ MAX_CONCURRENCY = 160
 DEFAULT_CONCURRENCY = 160
 LEASE_MINUTES = 15
 RUNTIME_FRESHNESS_SECONDS = 300
+MAX_TASK_ATTEMPTS = 5
+RETRY_BASE_SECONDS = 15 * 60
+RETRY_MAX_SECONDS = 6 * 60 * 60
 
 TaskHandler = Callable[[Mapping[str, Any], Any, str], Mapping[str, Any] | None]
 
@@ -326,12 +329,12 @@ class RotationWorker:
             ):
                 raise ProviderError("Android runtime heartbeat expired before task dispatch")
             handler(task, provider, task["external_id"])
-        except Exception:
+        except Exception as exc:
             try:
                 self.lifecycle.stop(task["instance_id"])
             except Exception:
                 self.cleanup_failures.append(task["instance_id"])
-            self._release(task["id"], "queued", task["reserved_at"])
+            self._record_failure(task["id"], task["reserved_at"], exc)
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
             return task["id"], "failed"
@@ -369,6 +372,34 @@ class RotationWorker:
         thread = Thread(target=renew, name=f"monkey-bot-lease-{item_id}", daemon=True)
         thread.start()
         return stopped, thread
+    def _record_failure(self, item_id: str, reserved_at: str, error: Exception) -> None:
+        """Back off failed work and pause it after a bounded number of attempts."""
+        current_dt = _now()
+        current = _iso(current_dt)
+        message = f"{type(error).__name__}: {error}"[:500]
+        with connect(self.db_path) as db:
+            row = db.execute(
+                """SELECT attempt_count FROM rotation_queue
+                   WHERE id=? AND status='reserved' AND reserved_at=?""",
+                (item_id, reserved_at),
+            ).fetchone()
+            if row is None:
+                return
+            attempts = int(row["attempt_count"]) + 1
+            if attempts >= MAX_TASK_ATTEMPTS:
+                state = "paused"
+                due_at = current
+            else:
+                state = "queued"
+                delay = min(RETRY_BASE_SECONDS * (2 ** (attempts - 1)), RETRY_MAX_SECONDS)
+                due_at = _iso(current_dt + timedelta(seconds=delay))
+            db.execute(
+                """UPDATE rotation_queue SET status=?,attempt_count=?,last_error=?,
+                   due_at=?,reserved_at=NULL,lease_expires_at=NULL,updated_at=?
+                   WHERE id=? AND status='reserved' AND reserved_at=?""",
+                (state, attempts, message, due_at, current, item_id, reserved_at),
+            )
+
     def _release(self, item_id: str, state: str, reserved_at: str) -> None:
         current = _iso(_now())
         with connect(self.db_path) as db:
