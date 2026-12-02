@@ -139,6 +139,30 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(instance["status"], "offline")
         self.assertIsNone(instance["runtime_seen_at"])
 
+    def test_booting_provider_runtimes_consume_capacity_before_android_checkin(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            for index in range(10):
+                instance_id = f"booting-{index}"
+                db.execute(
+                    """INSERT INTO android_instances
+                       (id,name,status,created_at,updated_at)
+                       VALUES(?,?,'offline',?,?)""",
+                    (instance_id, instance_id, current, current),
+                )
+                db.execute(
+                    """INSERT INTO provider_resources
+                       (instance_id,provider_name,external_id,provider_state,
+                        simulated,created_at,updated_at)
+                       VALUES(?,?,?,'running',0,?,?)""",
+                    (instance_id, "fake", f"external-{index + 2}", current, current),
+                )
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path
+        )
+        self.assertEqual(worker.start_due_environments(), [])
+        self.assertEqual(self.provider.started, [])
+
     def test_multiple_due_tasks_wake_one_instance_only_once(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
