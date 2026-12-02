@@ -386,6 +386,10 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["android_boot_completed"])
         self.assertTrue(response.json()["play_store_installed"])
+        self.assertTrue(response.json()["play_store_ready"])
+        # Play Store presence is not evidence that Ant Legion is installed
+        # or launchable; game readiness must remain independently false.
+        self.assertFalse(response.json()["game_ready"])
         launch = self.client.post(
             f"/api/instances/{instance['id']}/launch-app",
             json={"package_name": "com.android.vending"},
