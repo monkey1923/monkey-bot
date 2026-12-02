@@ -19,6 +19,7 @@ class FakeProvider:
         self.states = {"external-1": "stopped"}
         self.started = []
         self.stopped = []
+        self.fail_stop = False
 
     def provision(self, *, name, region=None):
         self.states["external-1"] = "stopped"
@@ -30,6 +31,8 @@ class FakeProvider:
         return ProviderInstance(self.name, external_id, "running")
 
     def stop(self, external_id):
+        if self.fail_stop:
+            raise RuntimeError("provider stop failed")
         self.states[external_id] = "stopped"
         self.stopped.append(external_id)
         return ProviderInstance(self.name, external_id, "stopped")
@@ -241,6 +244,36 @@ class RotationWorkerTests(unittest.TestCase):
                 db.execute("SELECT status FROM rotation_queue WHERE id='task-1'").fetchone()[0],
                 "queued",
             )
+
+    def test_cleanup_failure_does_not_requeue_completed_game_action(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        self.provider.fail_stop = True
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: {"ok": True}},
+            db_path=self.db_path,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, ["task-1"])
+        self.assertEqual(failed, [])
+        self.assertEqual(worker.cleanup_failures, ["instance-1"])
+        with connect(self.db_path) as db:
+            task = db.execute(
+                "SELECT status FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+            instance = db.execute(
+                "SELECT status FROM android_instances WHERE id='instance-1'"
+            ).fetchone()
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(instance["status"], "error")
 
     def test_rejects_concurrency_above_twenty(self):
         with self.assertRaises(ValueError):
