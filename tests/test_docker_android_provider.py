@@ -60,7 +60,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             provider.find_instance("account-123")
         self.assertEqual(runner.call_count, 1)
 
-    def test_provision_recovers_existing_container_by_stable_instance_id(self, _exists):
+    def test_provision_recovers_existing_container_by_stable_instance_id(self):
         import uuid
         expected_id = "monkey-android-" + uuid.uuid5(
             uuid.NAMESPACE_URL, "monkey-bot:docker-android:account-123"
