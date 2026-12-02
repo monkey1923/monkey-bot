@@ -86,7 +86,9 @@ class RotationWorkerTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_starts_due_persistent_instance_but_does_not_claim_android_is_online(self):
-        worker = RotationWorker(self.registry, db_path=self.db_path)
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path
+        )
         started = worker.start_due_environments()
         self.assertEqual(started, ["instance-1"])
         self.assertEqual(self.provider.started, ["external-1"])
