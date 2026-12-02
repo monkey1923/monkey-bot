@@ -231,6 +231,52 @@ def list_rotation_queue(status_filter: str | None = None):
     return [dict(row) for row in rows]
 
 
+@app.post('/api/rotation/plan')
+def generate_account_rotation_plan():
+    """Queue due daily work and selected progression work from saved account plans.
+
+    This only creates queue records; it does not perform game actions.
+    """
+    current = now()
+    created = {'daily': 0, 'upgrade': 0}
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows = db.execute(
+            """SELECT a.id AS account_id,a.daily_enabled,a.nest_goal_enabled,
+                      a.queen_level,a.queen_target,x.instance_id
+               FROM accounts a
+               JOIN assignments x ON x.account_id=a.id AND x.released_at IS NULL
+               JOIN android_instances i ON i.id=x.instance_id
+               WHERE a.status='active' AND i.status IN ('online','planned','provisioning')"""
+        ).fetchall()
+        for row in rows:
+            tasks = []
+            if row['daily_enabled']:
+                tasks.append(('daily', 5))
+            queen_progression_due = (
+                row['queen_level'] is not None
+                and row['queen_level'] < row['queen_target']
+            )
+            if row['nest_goal_enabled'] or queen_progression_due:
+                tasks.append(('upgrade', 8))
+            for task_type, priority in tasks:
+                cursor = db.execute(
+                    """INSERT OR IGNORE INTO rotation_queue
+                       (id,account_id,instance_id,task_type,priority,status,due_at,
+                        reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at)
+                       VALUES(?,?,?,?,?,'queued',?,NULL,NULL,0,NULL,?,?)""",
+                    (str(uuid4()), row['account_id'], row['instance_id'],
+                     task_type, priority, current, current, current),
+                )
+                if cursor.rowcount:
+                    created[task_type] += 1
+    return {
+        'created': created,
+        'total_created': sum(created.values()),
+        'message': 'Queue records created; no gameplay actions were performed.',
+    }
+
+
 @app.post('/api/rotation/reserve')
 def reserve_rotation_batch(payload: RotationReserveRequest):
     """Reserve due queue slots atomically; this does not start Android instances."""
