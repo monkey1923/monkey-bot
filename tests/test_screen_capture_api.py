@@ -13,8 +13,8 @@ from app import provider_api
 
 def png(width=1080, height=1920):
     return (
-        b"\\x89PNG\\r\\n\\x1a\\n"
-        + b"\\x00\\x00\\x00\\x0dIHDR"
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\x0dIHDR"
         + struct.pack(">II", width, height)
     )
 
@@ -61,7 +61,7 @@ class ScreenCaptureApiTests(unittest.TestCase):
 
     def test_returns_validated_live_capture_and_metadata(self):
         image, observation = provider_api._screen_capture("instance-1")
-        self.assertTrue(image.startswith(b"\\x89PNG"))
+        self.assertTrue(image.startswith(b"\x89PNG"))
         self.assertEqual((observation.width, observation.height), (1080, 1920))
         self.assertEqual(len(observation.sha256), 64)
 
