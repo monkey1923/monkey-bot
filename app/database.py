@@ -101,6 +101,21 @@ CREATE TABLE IF NOT EXISTS rotation_observations (
 );
 CREATE INDEX IF NOT EXISTS rotation_observations_task
  ON rotation_observations(queue_item_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS recovery_requests (
+ id TEXT PRIMARY KEY,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ reason TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending'
+   CHECK(status IN ('pending','approved','dismissed','completed')),
+ requested_at TEXT NOT NULL,
+ reviewed_at TEXT,
+ reviewed_by TEXT,
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 3),
+ last_attempt_at TEXT
+);
+CREATE INDEX IF NOT EXISTS recovery_requests_instance_recent
+ ON recovery_requests(instance_id, requested_at DESC);
+
 CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
  ON rotation_queue(account_id, instance_id, task_type)
  WHERE status IN ('queued','reserved','paused');
