@@ -1,0 +1,163 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.database import connect
+from app.main import app
+
+
+class RotationQueueApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp_dir.name) / "rotation-test.sqlite3")
+        os.environ["MONKEY_BOT_DB"] = self.db_path
+        os.environ["MONKEY_BOT_API_TOKEN"] = "test-token"
+        self.client_context = TestClient(app)
+        self.client = self.client_context.__enter__()
+        self.headers = {"Authorization": "Bearer test-token"}
+
+    def tearDown(self):
+        self.client_context.__exit__(None, None, None)
+        os.environ.pop("MONKEY_BOT_DB", None)
+        os.environ.pop("MONKEY_BOT_API_TOKEN", None)
+        self.temp_dir.cleanup()
+
+    def create_queue_items(self, count):
+        for number in range(count):
+            account = self.client.post(
+                "/api/accounts", json={"label": f"Account {number}"},
+                headers=self.headers,
+            )
+            instance = self.client.post(
+                "/api/instances", json={"name": f"Instance {number}"},
+                headers=self.headers,
+            )
+            self.assertEqual(account.status_code, 201)
+            self.assertEqual(instance.status_code, 201)
+            online = self.client.patch(
+                f"/api/instances/{instance.json()['id']}/status",
+                json={"status": "online"}, headers=self.headers,
+            )
+            self.assertEqual(online.status_code, 200)
+            assigned = self.client.post(
+                "/api/assignments",
+                json={"account_id": account.json()["id"],
+                      "instance_id": instance.json()["id"]},
+                headers=self.headers,
+            )
+            self.assertEqual(assigned.status_code, 201)
+            queued = self.client.post(
+                "/api/rotation/queue",
+                json={"account_id": account.json()["id"],
+                      "instance_id": instance.json()["id"],
+                      "priority": (number % 10) + 1},
+                headers=self.headers,
+            )
+            self.assertEqual(queued.status_code, 201)
+
+    def test_reservation_respects_default_ten_and_configured_twenty(self):
+        self.create_queue_items(22)
+        first = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["reserved_count"], 10)
+        self.assertFalse(first.json()["execution_started"])
+        second = self.client.post(
+            "/api/rotation/reserve", json={"max_concurrent": 20},
+            headers=self.headers,
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["reserved_count"], 20)
+
+
+    def test_queue_requires_active_account_instance_assignment(self):
+        account = self.client.post(
+            "/api/accounts", json={"label": "Unassigned"}, headers=self.headers,
+        ).json()
+        instance = self.client.post(
+            "/api/instances", json={"name": "Unassigned instance"},
+            headers=self.headers,
+        ).json()
+        response = self.client.post(
+            "/api/rotation/queue",
+            json={"account_id": account["id"], "instance_id": instance["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_offline_instance_is_not_reserved(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        self.client.patch(
+            f"/api/instances/{item['instance_id']}/status",
+            json={"status": "offline"}, headers=self.headers,
+        )
+        response = self.client.post(
+            "/api/rotation/reserve", json={}, headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["reserved_count"], 0)
+
+    def test_rejects_concurrency_outside_ten_to_twenty(self):
+        for value in (9, 21):
+            response = self.client.post(
+                "/api/rotation/reserve", json={"max_concurrent": value},
+                headers=self.headers,
+            )
+            self.assertEqual(response.status_code, 422)
+
+    def test_queue_item_can_be_paused_and_requeued(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        paused = self.client.patch(
+            f"/api/rotation/queue/{item['id']}",
+            json={"status": "paused"}, headers=self.headers,
+        )
+        self.assertEqual(paused.status_code, 200)
+        queued = self.client.patch(
+            f"/api/rotation/queue/{item['id']}",
+            json={"status": "queued"}, headers=self.headers,
+        )
+        self.assertEqual(queued.status_code, 200)
+        self.assertEqual(queued.json()["status"], "queued")
+
+    def test_reserved_task_can_renew_its_lease(self):
+        self.create_queue_items(1)
+        reserved = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
+        item_id = reserved.json()["reserved"][0]["id"]
+        before = reserved.json()["reserved"][0]["lease_expires_at"]
+        renewed = self.client.post(
+            f"/api/rotation/queue/{item_id}/heartbeat", headers=self.headers,
+        )
+        self.assertEqual(renewed.status_code, 200)
+        self.assertGreaterEqual(renewed.json()["lease_expires_at"], before)
+
+    def test_queued_task_cannot_renew_a_lease(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        response = self.client.post(
+            f"/api/rotation/queue/{item['id']}/heartbeat", headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_expired_reservation_is_requeued_and_recovered(self):
+        self.create_queue_items(1)
+        first = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
+        item_id = first.json()["reserved"][0]["id"]
+        with connect(self.db_path) as db:
+            db.execute(
+                "UPDATE rotation_queue SET lease_expires_at=? WHERE id=?",
+                ("2000-01-01T00:00:00+00:00", item_id),
+            )
+        recovered = self.client.post(
+            "/api/rotation/reserve", json={}, headers=self.headers,
+        )
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()["reserved_count"], 1)
+        self.assertEqual(recovered.json()["reserved"][0]["id"], item_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

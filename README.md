@@ -47,6 +47,31 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs the same test command on pushes and pull requests.
 
+## Bounded instance rotation (queue and planning)
+
+The rotation planner supports up to 500 saved instance IDs, defaults to 10
+simultaneous reservations, and permits an operator-selected ceiling up to 20.
+The persistent queue stores account/instance task assignments, task type
+(`daily` or `upgrade`), priority (1–10), due time, and lifecycle status.
+The browser interface is available at `/rotation.html` and is linked from the
+main control center.
+
+API endpoints:
+
+- `POST /api/rotation/queue` — add a task.
+- `GET /api/rotation/queue` — inspect tasks (optional `status_filter`).
+- `POST /api/rotation/reserve` — atomically reserve due tasks within a 10–20
+  concurrency ceiling.
+- `POST /api/rotation/queue/{item_id}/heartbeat` — renew a live reservation's
+  15-minute lease.
+- `PATCH /api/rotation/queue/{item_id}` — pause, requeue, or complete a task.
+
+Reservations have a 15-minute lease. Expired reservations are returned to the
+queue the next time the reserve endpoint runs. **Reservations do not start or
+stop Android instances.** Android provisioning, lifecycle control, continuous
+Android lifecycle control and runtime concurrency enforcement remain future
+work. The lease heartbeat is an API primitive; no worker is currently installed. Do not treat a reservation as proof that an instance is running.
+
 ## Scheduled maintenance
 
 Run the stale-instance check manually:

@@ -1,5 +1,5 @@
 """Monkey Bot API for account registry and activity logging."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 from pathlib import Path
@@ -62,6 +62,174 @@ class InstanceCreate(BaseModel):
 class AssignmentCreate(BaseModel):
     account_id: str
     instance_id: str
+
+
+class RotationQueueCreate(BaseModel):
+    account_id: str
+    instance_id: str
+    task_type: Literal['daily', 'upgrade'] = 'daily'
+    priority: int = Field(default=3, ge=1, le=10)
+    due_at: str | None = Field(default=None, max_length=40)
+
+
+class RotationQueueStatusUpdate(BaseModel):
+    status: Literal['queued', 'paused', 'completed']
+
+
+class RotationReserveRequest(BaseModel):
+    max_concurrent: int = Field(default=10, ge=10, le=20)
+
+
+@app.post('/api/rotation/queue', status_code=status.HTTP_201_CREATED)
+def add_rotation_queue_item(payload: RotationQueueCreate):
+    """Persist an account/instance task for a future rotation worker."""
+    current = now()
+    due_at = current
+    if payload.due_at:
+        try:
+            parsed = datetime.fromisoformat(payload.due_at.replace('Z', '+00:00'))
+        except ValueError as exc:
+            raise HTTPException(422, 'due_at must be a valid ISO 8601 timestamp') from exc
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise HTTPException(422, 'due_at must include a timezone')
+        due_at = parsed.astimezone(timezone.utc).isoformat()
+    item_id = str(uuid4())
+    with connect() as db:
+        account = db.execute('SELECT id,status FROM accounts WHERE id=?',
+                             (payload.account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, 'Account not found')
+        if account['status'] != 'active':
+            raise HTTPException(409, 'Only active accounts can enter the rotation queue')
+        if not db.execute('SELECT id FROM android_instances WHERE id=?',
+                          (payload.instance_id,)).fetchone():
+            raise HTTPException(404, 'Android instance not found')
+        assignment = db.execute('''SELECT id FROM assignments
+            WHERE account_id=? AND instance_id=? AND released_at IS NULL''',
+            (payload.account_id, payload.instance_id)).fetchone()
+        if not assignment:
+            raise HTTPException(409, 'Account and instance must have an active assignment before queueing')
+        try:
+            db.execute('''INSERT INTO rotation_queue
+                (id,account_id,instance_id,task_type,priority,status,due_at,created_at,updated_at)
+                VALUES(?,?,?,?,?,'queued',?,?,?)''',
+                (item_id, payload.account_id, payload.instance_id, payload.task_type,
+                 payload.priority, due_at, current, current))
+        except IntegrityError as exc:
+            raise HTTPException(409, 'This account/instance task is already queued or reserved') from exc
+        row = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
+            FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
+            JOIN android_instances i ON i.id=q.instance_id WHERE q.id=?''',
+            (item_id,)).fetchone()
+    return dict(row)
+
+
+@app.get('/api/rotation/queue')
+def list_rotation_queue(status_filter: str | None = None):
+    allowed = {'queued', 'reserved', 'paused', 'completed'}
+    if status_filter is not None and status_filter not in allowed:
+        raise HTTPException(422, 'Unsupported queue status')
+    with connect() as db:
+        if status_filter:
+            rows = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
+                FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
+                JOIN android_instances i ON i.id=q.instance_id
+                WHERE q.status=? ORDER BY q.priority DESC,q.due_at,q.created_at''',
+                (status_filter,)).fetchall()
+        else:
+            rows = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
+                FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
+                JOIN android_instances i ON i.id=q.instance_id
+                ORDER BY CASE q.status WHEN 'reserved' THEN 0 WHEN 'queued' THEN 1
+                    WHEN 'paused' THEN 2 ELSE 3 END,q.priority DESC,q.due_at''').fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post('/api/rotation/reserve')
+def reserve_rotation_batch(payload: RotationReserveRequest):
+    """Reserve due queue slots atomically; this does not start Android instances."""
+    current = now()
+    lease_expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('''UPDATE rotation_queue SET status='queued',reserved_at=NULL,
+            lease_expires_at=NULL,updated_at=?
+            WHERE status='reserved' AND lease_expires_at IS NOT NULL AND lease_expires_at<=?''',
+            (current, current))
+        reserved_count = db.execute(
+            "SELECT COUNT(*) FROM rotation_queue WHERE status='reserved'").fetchone()[0]
+        if reserved_count > payload.max_concurrent:
+            raise HTTPException(409, 'Existing reservations exceed the requested concurrency ceiling')
+        slots = payload.max_concurrent - reserved_count
+        if slots:
+            candidates = db.execute('''SELECT q.id FROM rotation_queue q
+                JOIN accounts a ON a.id=q.account_id
+                JOIN android_instances i ON i.id=q.instance_id
+                JOIN assignments x ON x.account_id=q.account_id
+                    AND x.instance_id=q.instance_id AND x.released_at IS NULL
+                WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                    AND i.status='online'
+                ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?''',
+                (current, slots)).fetchall()
+            ids = [row['id'] for row in candidates]
+            if ids:
+                placeholders = ','.join('?' for _ in ids)
+                db.execute(f'''UPDATE rotation_queue SET status='reserved',reserved_at=?,
+                    lease_expires_at=?,updated_at=?
+                    WHERE id IN ({placeholders}) AND status='queued' ''',
+                    (current, lease_expires, current, *ids))
+        rows = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
+            FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
+            JOIN android_instances i ON i.id=q.instance_id
+            WHERE q.status='reserved' ORDER BY q.reserved_at,q.priority DESC''').fetchall()
+    return {'max_concurrent': payload.max_concurrent, 'reserved_count': len(rows),
+            'reserved': [dict(row) for row in rows],
+            'execution_started': False,
+            'note': 'Reservations only. No Android instance was started or stopped.'}
+
+
+@app.patch('/api/rotation/queue/{item_id}')
+def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate):
+    """Pause, requeue, or complete a reservation after an external worker handles it."""
+    current = now()
+    with connect() as db:
+        row = db.execute('SELECT id,status FROM rotation_queue WHERE id=?',
+                         (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Rotation queue item not found')
+        if row['status'] == 'completed':
+            raise HTTPException(409, 'Completed queue items cannot be changed')
+        if row['status'] not in {'queued', 'reserved', 'paused'}:
+            raise HTTPException(409, 'Queue item cannot be changed from its current state')
+        db.execute('''UPDATE rotation_queue SET status=?,reserved_at=NULL,
+            lease_expires_at=NULL,updated_at=? WHERE id=?''',
+            (payload.status, current, item_id))
+        updated = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
+            FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
+            JOIN android_instances i ON i.id=q.instance_id WHERE q.id=?''',
+            (item_id,)).fetchone()
+    return dict(updated)
+
+
+
+@app.post('/api/rotation/queue/{item_id}/heartbeat')
+def renew_rotation_reservation(item_id: str):
+    """Renew the 15-minute reservation lease for a live external worker."""
+    current = now()
+    lease_expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    with connect() as db:
+        row = db.execute('SELECT id,status FROM rotation_queue WHERE id=?',
+                         (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Rotation queue item not found')
+        if row['status'] != 'reserved':
+            raise HTTPException(409, 'Only reserved queue items can renew a lease')
+        db.execute('''UPDATE rotation_queue SET lease_expires_at=?,updated_at=?
+            WHERE id=? AND status='reserved' ''',
+            (lease_expires, current, item_id))
+        updated = db.execute('SELECT id,status,reserved_at,lease_expires_at,updated_at '
+                             'FROM rotation_queue WHERE id=?', (item_id,)).fetchone()
+    return dict(updated)
 
 class ActivityCreate(BaseModel):
     account_id: str

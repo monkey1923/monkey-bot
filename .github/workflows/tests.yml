@@ -31,17 +31,20 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           import re
+          import subprocess
 
-          html = Path("app/static/index.html").read_text(encoding="utf-8")
-          scripts = re.findall(
-              r"<script[^>]*>(.*?)</script>",
-              html,
-              flags=re.IGNORECASE | re.DOTALL,
-          )
-          if len(scripts) != 1:
-              raise SystemExit(f"Expected exactly one inline script, found {len(scripts)}")
-          Path("/tmp/monkey-dashboard.js").write_text(scripts[0], encoding="utf-8")
+          for page in ("index.html", "rotation.html"):
+              html = Path("app/static", page).read_text(encoding="utf-8")
+              scripts = re.findall(
+                  r"<script[^>]*>(.*?)</script>",
+                  html,
+                  flags=re.IGNORECASE | re.DOTALL,
+              )
+              if len(scripts) != 1:
+                  raise SystemExit(f"{page}: expected exactly one inline script, found {len(scripts)}")
+              script_path = Path("/tmp") / f"monkey-{page}.js"
+              script_path.write_text(scripts[0], encoding="utf-8")
+              subprocess.run(["node", "--check", str(script_path)], check=True)
           PY
-          node --check /tmp/monkey-dashboard.js
       - name: Run test suite
         run: python -m unittest discover -s tests -v
