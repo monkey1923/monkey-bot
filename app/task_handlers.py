@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .screen_state import ScreenStateRecognizer
-from .screen_observation import ScreenObservationError, observe_screenshot
+from .screen_observation import observe_screenshot
 
 
 class DailyObservationHandler:
