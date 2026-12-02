@@ -75,7 +75,10 @@ booting sessions against its concurrency ceiling, and dispatches at most one
 task per instance at a time. It rechecks the provider's live state and a fresh
 Android runtime heartbeat immediately before calling a task handler. Failed
 handlers are requeued; successful handlers are marked complete. Lease renewal
-continues while a handler is running.
+continues while a handler is running. Failures are recorded in `last_error` and
+increment `attempt_count`; retries use exponential delays beginning at 15
+minutes. After five failed attempts, a task is paused for operator review
+instead of retrying indefinitely.
 
 The scheduler is opt-in with `MONKEY_BOT_ENABLE_ROTATION_WORKER=1`.
 Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
