@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS android_instances (
  status TEXT NOT NULL DEFAULT 'planned'
  CHECK(status IN ('planned','provisioning','online','offline','error')),
  endpoint TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT
+ last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT,
+ runtime_verified_at TEXT
 );
 CREATE TABLE IF NOT EXISTS provider_resources (
  instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
@@ -99,6 +100,8 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN heartbeat_token_hash TEXT')
         if 'runtime_seen_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
+        if 'runtime_verified_at' not in columns:
+            connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_verified_at TEXT')
         queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
         if 'lease_expires_at' not in queue_columns:
             connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
