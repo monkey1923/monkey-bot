@@ -142,6 +142,10 @@ class DockerAndroidProvider:
             raise ProviderError(
                 f"KVM device '{self.kvm_device}' is unavailable on this host"
             )
+        if not os.access(self.kvm_device, os.R_OK | os.W_OK):
+            raise ProviderError(
+                f"KVM device '{self.kvm_device}' is not readable and writable by the Docker host process"
+            )
         blockers = _host_capacity_blockers()
         if blockers:
             raise ProviderError(
