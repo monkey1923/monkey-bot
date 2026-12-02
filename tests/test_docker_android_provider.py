@@ -133,6 +133,37 @@ class DockerAndroidProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             provider.display_metrics("monkey-android-test-12345678")
 
+    def test_reads_accessibility_text_and_redacts_editable_fields(self):
+        hierarchy = """<?xml version="1.0" encoding="UTF-8"?>
+        <hierarchy>
+          <node text="Daily Rewards" content-desc="" class="android.widget.TextView"
+                password="false" bounds="[10,20][200,60]" />
+          <node text="secret@example.com" content-desc="" class="android.widget.EditText"
+                password="false" bounds="[10,80][300,120]" />
+          <node text="password123" content-desc="" class="android.widget.TextView"
+                password="true" bounds="[10,130][300,170]" />
+          <node text="" content-desc="Collect" class="android.widget.Button"
+                password="false" bounds="[400,800][600,900]" />
+        </hierarchy>"""
+        runner = Mock(side_effect=[result("UI hierchary dumped"), result(hierarchy)])
+        provider = DockerAndroidProvider(runner=runner)
+        entries = provider.read_ui_text("monkey-android-test-12345678")
+        self.assertEqual([entry["text"] for entry in entries], [
+            "Daily Rewards", "Collect"
+        ])
+        self.assertEqual(runner.call_args_list[0].args[0][-4:], [
+            "uiautomator", "dump", "/sdcard/monkey-window.xml"
+        ])
+        self.assertEqual(runner.call_args_list[1].args[0][-3:], [
+            "exec-out", "cat", "/sdcard/monkey-window.xml"
+        ])
+
+    def test_rejects_malformed_accessibility_hierarchy(self):
+        runner = Mock(side_effect=[result("dumped"), result("<hierarchy>")])
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaises(ProviderError):
+            provider.read_ui_text("monkey-android-test-12345678")
+
     def test_rejects_unsafe_text_and_coordinates(self):
         provider = DockerAndroidProvider(runner=Mock())
         with self.assertRaises(ValueError):
