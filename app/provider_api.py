@@ -800,6 +800,8 @@ def tap_instance_screen(instance_id: str, payload: TapRequest):
 @router.post("/api/instances/{instance_id}/input/text")
 def type_instance_text(instance_id: str, payload: TextInputRequest):
     """Type operator-entered text into a verified live Android session."""
+    if any(ord(character) < 32 or ord(character) == 127 for character in payload.text):
+        raise HTTPException(422, "Text input cannot contain control characters")
     provider, external_id, _ = _verified_control_target(instance_id)
     type_text = getattr(provider, "type_text", None)
     if not callable(type_text):
