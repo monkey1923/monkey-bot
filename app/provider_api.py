@@ -61,6 +61,10 @@ def configure_providers_from_environment() -> None:
 configure_providers_from_environment()
 
 
+class LaunchAppRequest(BaseModel):
+    package_name: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
+
+
 class HostHeartbeatRequest(BaseModel):
     provider_name: str = Field(min_length=1, max_length=80)
     status: str = Field(default="online", pattern="^(online|degraded|offline)$")
@@ -446,6 +450,30 @@ def start_instance(instance_id: str):
 def stop_instance(instance_id: str):
     try:
         return provider_lifecycle.stop(instance_id)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/{instance_id}/launch-app")
+def launch_android_app(instance_id: str, payload: LaunchAppRequest):
+    """Launch an installed Android app without handling sign-in credentials."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT provider_name,external_id,simulated
+               FROM provider_resources WHERE instance_id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances do not contain an Android runtime")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        launcher = getattr(provider, "launch_app", None)
+        if not callable(launcher):
+            raise HTTPException(501, "Configured provider does not expose Android app launch")
+        launcher(row["external_id"], payload.package_name)
+        return {"instance_id": instance_id, "package_name": payload.package_name, "launched": True}
     except ProviderError as exc:
         _raise_provider_http_error(exc)
 
