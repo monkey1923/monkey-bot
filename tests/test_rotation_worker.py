@@ -262,6 +262,36 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(instance["status"], "offline")
         self.assertIsNone(instance["runtime_seen_at"])
 
+    def test_successful_task_keeps_instance_running_when_configured(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path,
+            stop_after_task=False,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, ["task-1"])
+        self.assertEqual(failed, [])
+        self.assertEqual(self.provider.stopped, [])
+        with connect(self.db_path) as db:
+            instance = db.execute(
+                "SELECT status,runtime_seen_at FROM android_instances WHERE id='instance-1'"
+            ).fetchone()
+            task = db.execute(
+                "SELECT status FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(instance["status"], "online")
+        self.assertEqual(instance["runtime_seen_at"], current)
+        self.assertEqual(task["status"], "completed")
+
     def test_booting_provider_runtimes_consume_capacity_before_android_checkin(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
