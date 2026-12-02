@@ -66,6 +66,24 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
         self.assertTrue(complete['target_met'])
         self.assertIsNone(complete['recommendation'])
 
+
+    def test_latest_board_snapshot_retires_omitted_offers(self):
+        event_id = self.event['id']
+        url = f'/api/showdown/events/{event_id}/quest-offers'
+        self.client.put(url, json={'offers': [
+            {'offer_id': 'old', 'quest_name': 'Old offer', 'points': 500},
+            {'offer_id': 'keep', 'quest_name': 'Keep offer', 'points': 700},
+        ]})
+        self.client.put(url, json={'offers': [
+            {'offer_id': 'keep', 'quest_name': 'Keep offer', 'points': 700},
+        ]})
+        with __import__('app.database', fromlist=['connect']).connect() as db:
+            old = db.execute(
+                'SELECT available FROM showdown_quest_offers WHERE event_id=? AND offer_id=?',
+                (event_id, 'old')
+            ).fetchone()
+        self.assertEqual(old['available'], 0)
+
     def test_duplicate_offer_ids_rejected(self):
         response = self.client.put(f"/api/showdown/events/{self.event['id']}/quest-offers", json={
             'offers': [
