@@ -114,6 +114,25 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertIsNone(row["runtime_seen_at"])
         self.assertEqual(row["provider_state"], "running")
 
+    def test_stale_online_record_is_preserved_when_provider_cannot_be_inspected(self):
+        class UnreachableProvider(FakeProvider):
+            def get_instance(self, external_id):
+                raise RuntimeError("provider API unavailable")
+
+        provider = UnreachableProvider()
+        registry = ProviderRegistry()
+        registry.register(provider)
+        old = "2000-01-01T00:00:00+00:00"
+        with connect(self.db_path) as db:
+            db.execute("UPDATE android_instances SET status=?, runtime_seen_at=?, runtime_verified_at=? WHERE id=?", ("online", old, old, "instance-1"))
+            db.execute("UPDATE provider_resources SET provider_state=? WHERE instance_id=?", ("running", "instance-1"))
+        worker = RotationWorker(registry, {"daily": lambda *_: None}, db_path=self.db_path)
+        self.assertEqual(worker.start_due_environments(), [])
+        with connect(self.db_path) as db:
+            row = db.execute("SELECT i.status,i.runtime_seen_at,p.provider_state FROM android_instances i JOIN provider_resources p ON p.instance_id=i.id WHERE i.id=?", ("instance-1",)).fetchone()
+        self.assertEqual(row["status"], "online")
+        self.assertEqual(row["runtime_seen_at"], old)
+        self.assertEqual(row["provider_state"], "running")
     def test_starts_due_persistent_instance_but_does_not_claim_android_is_online(self):
         worker = RotationWorker(
             self.registry, {"daily": lambda *_: None}, db_path=self.db_path
