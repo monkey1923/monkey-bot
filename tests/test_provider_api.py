@@ -138,6 +138,20 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(response.json()["provider_name"], "host-west")
         self.assertEqual(west.created, 1)
 
+    def test_capacity_api_marks_unreported_docker_host_ineligible(self):
+        class DockerHost(SimulatedAndroidProvider):
+            name = "docker-android-unreported"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def _managed_container_count(self):
+                return 0
+        register_provider(DockerHost())
+        response = self.client.get("/api/providers/capacity")
+        self.assertEqual(response.status_code, 200)
+        host = response.json()["hosts"][0]
+        self.assertEqual(host["heartbeat_status"], "missing")
+        self.assertFalse(host["heartbeat_healthy"])
+        self.assertFalse(host["eligible_for_auto_placement"])
+
     def test_auto_placement_rejects_docker_host_without_fresh_heartbeat(self):
         class DockerHost:
             name = "docker-android-east"
