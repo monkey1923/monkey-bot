@@ -28,11 +28,16 @@ class ProviderLifecycleService:
     ) -> dict:
         provider = self.registry.get(provider_name)
         with connect(self.db_path) as db:
+            db.execute('BEGIN IMMEDIATE')
             instance = db.execute(
-                "SELECT id,name FROM android_instances WHERE id=?", (instance_id,)
+                "SELECT id,name,status FROM android_instances WHERE id=?", (instance_id,)
             ).fetchone()
             if instance is None:
                 raise ProviderError(f"Unknown Monkey Bot instance '{instance_id}'")
+            if instance["status"] in {"provisioning", "error"}:
+                raise ProviderError(
+                    "Instance is in an unresolved lifecycle state; reconcile it before provisioning again"
+                )
             existing = db.execute(
                 "SELECT instance_id FROM provider_resources WHERE instance_id=?",
                 (instance_id,),
