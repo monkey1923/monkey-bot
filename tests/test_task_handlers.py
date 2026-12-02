@@ -41,7 +41,7 @@ class DailyObservationHandlerTests(unittest.TestCase):
         self.assertEqual(result["observation"]["state"], "daily_rewards")
         self.assertEqual(
             result["observation"]["matched_phrases"],
-            ["daily rewards", "Claim"],
+            ["daily rewards", "claim"],
         )
 
     def test_missing_accessibility_support_fails_closed(self):
