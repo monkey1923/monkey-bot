@@ -397,6 +397,33 @@ class DockerAndroidProvider:
             except ProviderError:
                 pass
 
+    def verify_app_installed(self, external_id: str, package_name: str) -> dict:
+        """Verify an installed Android package via Package Manager.
+
+        This checks package presence only; it does not prove sign-in, licensing,
+        game launch success, or account readiness.
+        """
+        self._validate_id(external_id)
+        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+", package_name):
+            raise ValueError("Invalid Android package name")
+        result = self._run([
+            "exec", external_id, "adb", "shell", "pm", "path", package_name
+        ])
+        installed = any(
+            line.strip().startswith("package:")
+            for line in result.stdout.splitlines()
+        )
+        return {
+            "package_name": package_name,
+            "installed": installed,
+            "verified": installed,
+            "note": (
+                "Package Manager confirmed the package is present."
+                if installed else
+                "Package Manager did not report this package as installed."
+            ),
+        }
+
     def launch_app(self, external_id: str, package_name: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.]+", package_name):
             raise ValueError("Invalid Android package name")
