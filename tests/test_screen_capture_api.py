@@ -120,7 +120,7 @@ class ScreenCaptureApiTests(unittest.TestCase):
         )
 
     def test_manual_text_input_rejects_control_characters(self):
-        request = provider_api.TextInputRequest(text="line one\\nline two")
+        request = provider_api.TextInputRequest(text="line one\nline two")
         with self.assertRaises(HTTPException) as failure:
             provider_api.type_instance_text("instance-1", request)
         self.assertEqual(failure.exception.status_code, 409)
