@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.database import connect
 from app.main import app
 from app.provider_api import provider_registry, register_provider
-from app.providers import SimulatedAndroidProvider
+from app.providers import ProviderCapabilities, SimulatedAndroidProvider
 
 
 class ProviderLifecycleApiTests(unittest.TestCase):
@@ -123,6 +123,83 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         ):
             response = unauthenticated.get(endpoint)
             self.assertEqual(response.status_code, 401)
+
+
+    def test_batch_provisioning_is_bounded_and_reports_each_instance(self):
+        class BatchTestProvider(SimulatedAndroidProvider):
+            name = "batch-test"
+            capabilities = ProviderCapabilities(
+                persistent_instances=True, start_stop=True, snapshots=False,
+                maximum_instances=5,
+            )
+
+        register_provider(BatchTestProvider())
+        instances = [
+            self.client.post("/api/instances", json={"name": f"batch-{n}"}).json()
+            for n in range(2)
+        ]
+        response = self.client.post(
+            "/api/instances/provision-batch",
+            json={
+                "instance_ids": [item["id"] for item in instances],
+                "provider_name": "batch-test",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["requested"], 2)
+        self.assertEqual(body["succeeded"], 2)
+        self.assertEqual(body["failed"], 0)
+        self.assertEqual(body["batch_limit"], 5)
+        self.assertTrue(all(item["ok"] for item in body["results"]))
+
+    def test_batch_provisioning_rejects_more_than_five_instances(self):
+        response = self.client.post(
+            "/api/instances/provision-batch",
+            json={
+                "instance_ids": [f"instance-{n}" for n in range(6)],
+                "provider_name": "simulated",
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_batch_provisioning_rejects_duplicate_instance_ids(self):
+        response = self.client.post(
+            "/api/instances/provision-batch",
+            json={
+                "instance_ids": ["same", "same"],
+                "provider_name": "simulated",
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_batch_provisioning_enforces_provider_capacity_before_creating(self):
+        class OneSlotProvider(SimulatedAndroidProvider):
+            name = "one-slot"
+            capabilities = ProviderCapabilities(
+                persistent_instances=True, start_stop=True, snapshots=False,
+                maximum_instances=1,
+            )
+
+        register_provider(OneSlotProvider())
+        instances = [
+            self.client.post("/api/instances", json={"name": f"capacity-{n}"}).json()
+            for n in range(2)
+        ]
+        response = self.client.post(
+            "/api/instances/provision-batch",
+            json={
+                "instance_ids": [item["id"] for item in instances],
+                "provider_name": "one-slot",
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("maximum instance capacity", response.json()["detail"])
+        self.assertIsNone(
+            self.client.get(
+                f"/api/instances/{instances[0]['id']}/provider-status"
+            ).json().get("external_id")
+        )
 
     def test_instance_registry_rejects_more_than_500_records(self):
         with connect() as db:
