@@ -401,6 +401,22 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertIsNone(task["reserved_at"])
         self.assertIsNone(task["lease_expires_at"])
 
+    def test_old_worker_cannot_release_a_newer_reservation(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                "UPDATE rotation_queue SET status='reserved',reserved_at=?,lease_expires_at=? WHERE id='task-1'",
+                (current, current),
+            )
+        worker = RotationWorker(self.registry, {"daily": lambda *_: None}, db_path=self.db_path)
+        worker._release("task-1", "completed", "older-reservation-token")
+        with connect(self.db_path) as db:
+            task = db.execute(
+                "SELECT status,reserved_at FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(task["status"], "reserved")
+        self.assertEqual(task["reserved_at"], current)
+
     def test_rejects_concurrency_above_twenty(self):
         with self.assertRaises(ValueError):
             RotationWorker(self.registry, db_path=self.db_path, max_concurrent=21)
