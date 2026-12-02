@@ -66,7 +66,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             name = "single-slot"
             capabilities = ProviderCapabilities(persistent_instances=True, start_stop=True, snapshots=False, maximum_instances=1)
 
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 return ProviderInstance(provider=self.name, external_id='real-' + name, state='stopped', region=region, simulated=False)
 
         provider = SingleSlotProvider()
@@ -104,7 +104,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
                 maximum_instances=1,
             )
 
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 raise TimeoutError("provider response timed out")
 
         provider = UncertainProvider()
@@ -136,7 +136,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         class FailingProvider(SimulatedAndroidProvider):
             name = "failing"
 
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 raise TimeoutError("unknown remote outcome")
 
         self.service.registry.register(FailingProvider())
@@ -209,7 +209,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         class FailingProvider(SimulatedAndroidProvider):
             name = "failing"
 
-            def provision(self, *, name, region=None):
+            def provision(self, *, name, region=None, instance_id=None):
                 raise RuntimeError("provider timeout")
 
         self.service.registry.register(FailingProvider())
