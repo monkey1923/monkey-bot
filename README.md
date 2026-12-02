@@ -153,7 +153,9 @@ operations for a real Android environment:
   persistent provider resource.
 - `POST /api/instances/provider/reconcile` — refresh provider-side state.
 - `GET /api/instances/{id}/screenshot`, `/screen-observation`, and
-  `/ui-text` — inspect a live Android display.
+  `/ui-text` — inspect a live Android display. The rotation dashboard offers
+  live screenshot capture and a separate accessibility-text reader; labels
+  are displayed as text, not interpreted as proof of a game state.
 - `POST /api/instances/{id}/input/tap` with `{"x":120,"y":240}`.
 - `POST /api/instances/{id}/input/swipe` with start/end coordinates and an
   optional duration in milliseconds.
