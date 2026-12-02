@@ -75,6 +75,18 @@ CREATE TABLE IF NOT EXISTS rotation_queue (
 );
 CREATE INDEX IF NOT EXISTS rotation_queue_due
  ON rotation_queue(status, due_at, priority DESC, created_at);
+CREATE TABLE IF NOT EXISTS rotation_observations (
+ id TEXT PRIMARY KEY,
+ queue_item_id TEXT NOT NULL REFERENCES rotation_queue(id) ON DELETE CASCADE,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ observed_at TEXT NOT NULL,
+ state TEXT NOT NULL,
+ confidence REAL NOT NULL,
+ reason TEXT NOT NULL,
+ evidence_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rotation_observations_task
+ ON rotation_observations(queue_item_id, observed_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
  ON rotation_queue(account_id, instance_id, task_type)
  WHERE status IN ('queued','reserved','paused');
