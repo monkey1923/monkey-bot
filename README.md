@@ -83,7 +83,20 @@ Ant Legion, sign in to accounts, or verify gameplay.
 Monkey Bot is intended to create and manage its own Android emulators; it does
 not require the user to already own or connect 160 Android phones. The current
 first backend is Docker Android: one persistent Android emulator per managed
-container, with its data kept in a Docker volume. The default image is the
+container, with its data kept in a Docker volume.
+
+For a multi-host fleet, configure Docker CLI contexts on the control-plane host
+(one context per Linux Docker/KVM host), then set
+`MONKEY_BOT_ENABLE_DOCKER_ANDROID=1` and
+`MONKEY_BOT_DOCKER_ANDROID_CONTEXTS=emulator-host-01,emulator-host-02`.
+Monkey Bot registers each context as a separate provider (for example,
+`docker-android-emulator-host-01`) and enforces
+`MONKEY_BOT_DOCKER_MAX_INSTANCES` independently on each host (default 4).
+Each context must already be configured and reachable by the service account.
+For remote contexts, local KVM/RAM/disk readings are deliberately not presented
+as remote-host facts; remote KVM is validated when Docker creates an emulator
+container. Remote capacity still requires host-side monitoring and load tests.
+ The default image is the
 Google Play-enabled Android 14 image
 The emulator device profile defaults to `Samsung Galaxy S10` and can be
 changed with `MONKEY_BOT_ANDROID_DEVICE_PROFILE` (for example, `Pixel 7`).
