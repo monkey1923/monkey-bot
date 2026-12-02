@@ -147,6 +147,25 @@ class DockerAndroidProvider:
             raise ValueError("Invalid Android package name")
         self._adb(external_id, ["shell", "monkey", "-p", package_name, "1"])
 
+    def display_metrics(self, external_id: str) -> dict[str, int]:
+        """Read the active Android display size and density for UI calibration."""
+        self._validate_id(external_id)
+        size_result = self._run([
+            "exec", external_id, "adb", "shell", "wm", "size"
+        ])
+        density_result = self._run([
+            "exec", external_id, "adb", "shell", "wm", "density"
+        ])
+        size_match = re.search(r"(?:Override size|Physical size):\\s*(\\d+)x(\\d+)", size_result.stdout)
+        density_match = re.search(r"(?:Override density|Physical density):\\s*(\\d+)", density_result.stdout)
+        if not size_match or not density_match:
+            raise ProviderError("Android returned unrecognized display metrics")
+        width, height = (int(value) for value in size_match.groups())
+        density = int(density_match.group(1))
+        if not 1 <= width <= 10000 or not 1 <= height <= 10000 or not 1 <= density <= 2000:
+            raise ProviderError("Android returned display metrics outside safe bounds")
+        return {"width": width, "height": height, "density_dpi": density}
+
     def screenshot(self, external_id: str) -> bytes:
         self._validate_id(external_id)
         try:
