@@ -91,9 +91,19 @@ class RotationWorker:
                      AND runtime_seen_at>=?""",
                 (freshness_cutoff,),
             ).fetchone()[0]
+            # Provider state "running" is not proof that Android has checked in.
+            # It still occupies a worker slot while the emulator boots; otherwise
+            # repeated ticks could start more than the configured concurrency cap.
             starting = db.execute(
-                """SELECT COUNT(*) FROM provider_resources
-                   WHERE provider_state IN ('starting','booting') AND simulated=0"""
+                """SELECT COUNT(*) FROM provider_resources p
+                   JOIN android_instances i ON i.id=p.instance_id
+                   WHERE p.provider_state IN ('running','starting','booting')
+                     AND p.simulated=0
+                     AND NOT (
+                       i.status='online' AND i.runtime_verified_at IS NOT NULL
+                       AND i.runtime_seen_at>=?
+                     )""",
+                (freshness_cutoff,),
             ).fetchone()[0]
             slots = max(0, self.max_concurrent - online - starting)
             if not slots:
