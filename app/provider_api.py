@@ -112,6 +112,14 @@ def _select_provider_with_capacity():
                 "FROM provider_resources GROUP BY provider_name"
             ).fetchall()
         }
+        host_reports = {
+            row["provider_name"]: dict(row)
+            for row in db.execute(
+                "SELECT provider_name,status,reported_at,kvm_available,docker_available "
+                "FROM provider_host_reports"
+            ).fetchall()
+        }
+    now = datetime.now(timezone.utc)
     candidates = []
     for name in provider_registry.names():
         provider = provider_registry.get(name)
@@ -123,6 +131,22 @@ def _select_provider_with_capacity():
             or limit < 1
         ):
             continue
+        report = host_reports.get(name)
+        # Docker/KVM hosts must prove fresh health before automatic placement.
+        # Other provider adapters retain compatibility unless they opt into
+        # reporting; any existing report that is stale/degraded is disqualifying.
+        if name.startswith("docker-android-") and report is None:
+            continue
+        if report is not None:
+            try:
+                age = (now - datetime.fromisoformat(report["reported_at"])).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if (
+                age < 0 or age > 90 or report["status"] != "online"
+                or not report["kvm_available"] or not report["docker_available"]
+            ):
+                continue
         used = counts.get(name, 0)
         live_counter = getattr(provider, "_managed_container_count", None)
         if callable(live_counter):
