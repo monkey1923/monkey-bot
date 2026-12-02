@@ -18,6 +18,7 @@ from .maintenance import reconcile_stale_instances
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
 from .provider_api import router as provider_router
+from .instance_pool import InstancePoolPolicy
 app.include_router(provider_router)
 
 @app.middleware('http')
@@ -287,6 +288,10 @@ def create_instance(payload: InstanceCreate):
     if not record['name']:
         raise HTTPException(422, 'name must not be blank')
     with connect() as db:
+        capacity = InstancePoolPolicy().registered_capacity
+        current_count = db.execute('SELECT COUNT(*) FROM android_instances').fetchone()[0]
+        if current_count >= capacity:
+            raise HTTPException(409, f'Instance registry is full ({capacity} maximum)')
         db.execute('''INSERT INTO android_instances(id,name,provider,region,status,endpoint,created_at,updated_at)
                       VALUES(:id,:name,:provider,:region,:status,:endpoint,:created_at,:updated_at)''', record)
     return record
