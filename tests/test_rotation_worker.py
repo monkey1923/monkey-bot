@@ -611,6 +611,66 @@ class RotationWorkerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RotationWorker(self.registry, db_path=self.db_path, max_concurrent=161)
 
+    def test_handler_can_pause_for_operator_review_without_retrying_blindly(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: {
+                "status": "needs_review",
+                "reason": "The game screen did not match a verified signature",
+            }},
+            db_path=self.db_path,
+        )
+        completed, not_completed = worker.execute_ready_tasks()
+        self.assertEqual(completed, [])
+        self.assertEqual(not_completed, ["task-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT status,attempt_count,last_error,reserved_at FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(row["status"], "paused")
+        self.assertEqual(row["attempt_count"], 0)
+        self.assertIn("verified signature", row["last_error"])
+        self.assertIsNone(row["reserved_at"])
+
+    def test_handler_retry_outcome_uses_bounded_retry_policy(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: {
+                "status": "retry", "reason": "Temporary game loading timeout"
+            }},
+            db_path=self.db_path,
+        )
+        completed, not_completed = worker.execute_ready_tasks()
+        self.assertEqual(completed, [])
+        self.assertEqual(not_completed, ["task-1"])
+        with connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT status,attempt_count,last_error FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(row["status"], "queued")
+        self.assertEqual(row["attempt_count"], 1)
+        self.assertIn("Temporary game loading timeout", row["last_error"])
+
 
 if __name__ == "__main__":
     unittest.main()
