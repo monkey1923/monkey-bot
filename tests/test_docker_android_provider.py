@@ -152,7 +152,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             "Daily Rewards", "Collect"
         ])
         self.assertEqual(runner.call_args_list[0].args[0][-4:], [
-            "uiautomator", "dump", "/sdcard/monkey-window.xml"
+            "shell", "uiautomator", "dump", "/sdcard/monkey-window.xml"
         ])
         self.assertEqual(runner.call_args_list[1].args[0][-3:], [
             "exec-out", "cat", "/sdcard/monkey-window.xml"
