@@ -1,6 +1,7 @@
 """Monkey Bot API for account registry and activity logging."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import secrets
 from pathlib import Path
 from typing import Literal
@@ -99,6 +100,36 @@ def rotation_worker_status():
     if rotation_scheduler is None:
         return {'enabled': False, 'running': False, 'handlers_enabled': []}
     return rotation_scheduler.snapshot()
+
+@app.get('/api/rotation/queue/{item_id}/observations')
+def rotation_queue_observations(item_id: str):
+    """Return retained screen evidence for an operator-review queue item."""
+    with connect() as db:
+        if not db.execute(
+            'SELECT id FROM rotation_queue WHERE id=?', (item_id,)
+        ).fetchone():
+            raise HTTPException(404, 'Rotation queue item not found')
+        rows = db.execute(
+            """SELECT id,instance_id,observed_at,state,confidence,reason,evidence_json
+               FROM rotation_observations WHERE queue_item_id=?
+               ORDER BY observed_at DESC LIMIT 20""",
+            (item_id,),
+        ).fetchall()
+    return {
+        'queue_item_id': item_id,
+        'observations': [
+            {
+                'id': row['id'],
+                'instance_id': row['instance_id'],
+                'observed_at': row['observed_at'],
+                'state': row['state'],
+                'confidence': row['confidence'],
+                'reason': row['reason'],
+                'evidence': json.loads(row['evidence_json']),
+            }
+            for row in rows
+        ],
+    }
 
 def now():
     return datetime.now(timezone.utc).isoformat()
