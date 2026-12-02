@@ -358,14 +358,33 @@ class DockerAndroidProvider:
             return None
         external_id = matches[0]
         self._validate_id(external_id)
+        expected_volume = f"{external_id}-data"
         verified = self._run([
             "inspect", "--format",
-            "{{index .Config.Labels \"com.monkey-bot.instance-id\"}}|{{index .Config.Labels \"com.monkey-bot.managed\"}}",
+            "{{.Name}}|{{index .Config.Labels \"com.monkey-bot.instance-id\"}}|{{index .Config.Labels \"com.monkey-bot.managed\"}}|{{index .Config.Labels \"com.monkey-bot.volume\"}}",
             external_id,
-        ]).stdout.strip()
-        if verified != f"{instance_id}|true":
-            raise ProviderError("Docker container identity labels failed verification")
+        ]).stdout.strip().lstrip("/")
+        expected = f"{external_id}|{instance_id}|true|{expected_volume}"
+        if verified != expected:
+            raise ProviderError(
+                "Docker container name or ownership labels failed verification; manual reconciliation required"
+            )
+        mounts = self._run([
+            "inspect", "--format",
+            "{{range .Mounts}}{{.Name}}:{{.Destination}} {{end}}",
+            external_id,
+        ]).stdout.strip().split()
+        if f"{expected_volume}:/home/androidusr" not in mounts:
+            raise ProviderError(
+                "Docker persistent data volume failed verification; manual reconciliation required"
+            )
         return self.get_instance(external_id)
+
+    def find_instance(self, instance_id: str) -> ProviderInstance | None:
+        """Public, read-only recovery lookup for an instance's managed container."""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", instance_id):
+            raise ValueError("instance_id must be a valid stable identifier")
+        return self._find_managed_instance(instance_id)
 
     def get_instance(self, external_id: str) -> ProviderInstance:
         self._validate_id(external_id)
