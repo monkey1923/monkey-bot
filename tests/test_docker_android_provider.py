@@ -186,6 +186,27 @@ class DockerAndroidProviderTests(unittest.TestCase):
             "budtmo/docker-android:emulator_playstore_14.0",
         )
 
+    def test_android_status_requires_boot_and_play_store_package_presence(self):
+        runner = Mock(side_effect=[
+            result("0\\n"),
+            result(""),
+            result("1\\n"),
+            result("package:/system/priv-app/Phonesky/Phonesky.apk\\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        starting = provider.android_status("monkey-android-test-12345678")
+        self.assertFalse(starting["android_boot_completed"])
+        self.assertFalse(starting["play_store_installed"])
+        self.assertFalse(starting["play_store_ready"])
+        self.assertFalse(starting["game_ready"])
+        ready = provider.android_status("monkey-android-test-12345678")
+        self.assertTrue(ready["android_boot_completed"])
+        self.assertTrue(ready["play_store_installed"])
+        self.assertTrue(ready["play_store_ready"])
+        # Play Store package presence alone never marks the game ready.
+        self.assertFalse(ready["game_ready"])
+        self.assertEqual(runner.call_count, 4)
+
     def test_restart_restarts_container_and_waits_for_android_boot(self):
         runner = Mock(side_effect=[
             result(""), result("running"),
