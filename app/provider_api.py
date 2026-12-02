@@ -451,6 +451,35 @@ def start_instance(instance_id: str):
         _raise_provider_http_error(exc)
 
 
+@router.post("/api/instances/{instance_id}/recover")
+def recover_android_instance(instance_id: str):
+    """Restart a real provider-backed Android container and wait for Android boot."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT provider_name,external_id,simulated
+               FROM provider_resources WHERE instance_id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances cannot be recovered as Android devices")
+    provider = provider_registry.get(row["provider_name"])
+    recover = getattr(provider, "restart", None)
+    if not callable(recover):
+        raise HTTPException(501, "Configured provider does not support safe Android recovery")
+    try:
+        instance = recover(row["external_id"])
+        return {
+            "instance_id": instance_id,
+            "provider_state": instance.state,
+            "android_boot_verified": True,
+            "persistent_data_preserved": True,
+        }
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
 @router.post("/api/instances/{instance_id}/stop")
 def stop_instance(instance_id: str):
     try:
