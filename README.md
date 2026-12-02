@@ -258,5 +258,12 @@ Mobile Services and test Google sign-in, Play Services, app installation,
 graphics, and persistent login state on one disposable test instance. Do not
 provision the 160-instance rotation pool until that test passes.
 
+Provider state can be refreshed without starting or deleting anything via
+`POST /api/instances/provider/reconcile`. This reads each registered provider
+resource and updates the saved lifecycle state. A provider reporting
+`running` does not mark Android online: a fresh, verified Android runtime
+heartbeat is still required. Provider inspection failures are reported per
+instance and do not overwrite that instance's last saved state.
+
 The Docker provider is an optional self-hosted runtime, not a free cloud host.
 It uses the compute and storage of the Linux machine where Docker runs.
