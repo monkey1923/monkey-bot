@@ -7,6 +7,9 @@ from app.docker_android_provider import DockerAndroidProvider
 from app.providers import ProviderError
 
 
+REAL_MANAGED_CONTAINER_COUNT = DockerAndroidProvider._managed_container_count
+
+
 def result(stdout=""):
     return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
 
@@ -164,7 +167,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         with patch.object(
             provider, "_run", return_value=result("abc123\ndef456\n")
         ) as docker_run:
-            self.assertEqual(provider._managed_container_count(), 2)
+            self.assertEqual(REAL_MANAGED_CONTAINER_COUNT(provider), 2)
         self.assertIn("--all", docker_run.call_args.args[0])
 
     def test_host_status_exposes_configured_capacity_and_remaining_slots(self):
