@@ -335,6 +335,32 @@ class DockerAndroidProviderTests(unittest.TestCase):
                 provider.wait_for_android_boot("monkey-android-test-12345678")
         provider.android_status.assert_called()
 
+    def test_verify_app_installed_confirms_package_manager_presence(self):
+        runner = Mock(return_value=result("package:/data/app/game/base.apk\n"))
+        provider = DockerAndroidProvider(runner=runner)
+        outcome = provider.verify_app_installed(
+            "monkey-android-test-12345678", "com.example.antlegion"
+        )
+        self.assertTrue(outcome["installed"])
+        self.assertTrue(outcome["verified"])
+        self.assertEqual(outcome["package_name"], "com.example.antlegion")
+        self.assertIn("pm", runner.call_args.args[0])
+
+    def test_verify_app_installed_reports_missing_package(self):
+        provider = DockerAndroidProvider(runner=Mock(return_value=result("")))
+        outcome = provider.verify_app_installed(
+            "monkey-android-test-12345678", "com.example.antlegion"
+        )
+        self.assertFalse(outcome["installed"])
+        self.assertFalse(outcome["verified"])
+
+    def test_verify_app_installed_rejects_invalid_package_name(self):
+        provider = DockerAndroidProvider(runner=Mock())
+        with self.assertRaises(ValueError):
+            provider.verify_app_installed(
+                "monkey-android-test-12345678", "not a package"
+            )
+
     def test_android_status_distinguishes_boot_from_play_store_presence(self):
         runner = Mock(side_effect=[
             result("1\n"), result("package:/system/priv-app/Phonesky/Phonesky.apk\n")
