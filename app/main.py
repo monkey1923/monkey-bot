@@ -247,8 +247,13 @@ def update_rotation_queue_item(item_id: str, payload: RotationQueueStatusUpdate)
         if row['status'] not in {'queued', 'reserved', 'paused'}:
             raise HTTPException(409, 'Queue item cannot be changed from its current state')
         db.execute('''UPDATE rotation_queue SET status=?,reserved_at=NULL,
-            lease_expires_at=NULL,updated_at=? WHERE id=?''',
-            (payload.status, current, item_id))
+            lease_expires_at=NULL,
+            attempt_count=CASE WHEN ?='queued' THEN 0 ELSE attempt_count END,
+            last_error=CASE WHEN ?='queued' THEN NULL ELSE last_error END,
+            due_at=CASE WHEN ?='queued' THEN ? ELSE due_at END,
+            updated_at=? WHERE id=?''',
+            (payload.status, payload.status, payload.status, payload.status,
+             current, current, item_id))
         updated = db.execute('''SELECT q.*,a.label AS account_label,i.name AS instance_name
             FROM rotation_queue q JOIN accounts a ON a.id=q.account_id
             JOIN android_instances i ON i.id=q.instance_id WHERE q.id=?''',
