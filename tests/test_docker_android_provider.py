@@ -72,5 +72,36 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(runner.call_args_list[-1].args[0][1:3], ["volume", "rm"])
 
 
+    def test_internal_emulator_controls_use_docker_exec_not_physical_phone_adb(self):
+        screenshot = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=b"\\x89PNG\\r\\n", stderr=b""
+        )
+        runner = Mock(side_effect=[
+            result(""), result(""), result(""), result(""), result(""), screenshot
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        instance_id = "monkey-android-test-12345678"
+        provider.tap(instance_id, 100, 200)
+        provider.swipe(instance_id, 100, 200, 300, 400, 500)
+        provider.press_key(instance_id, 4)
+        provider.type_text(instance_id, "THC Nest 01")
+        provider.launch_app(instance_id, "com.example.game")
+        image = provider.screenshot(instance_id)
+
+        self.assertTrue(image.startswith(b"\\x89PNG"))
+        commands = [call.args[0] for call in runner.call_args_list]
+        self.assertTrue(all(command[1:3] == ["exec", instance_id]
+                            for command in commands))
+        self.assertTrue(all("connect" not in command for command in commands))
+        self.assertEqual(commands[0][-4:], ["tap", "100", "200"][-4:])
+
+    def test_rejects_unsafe_text_and_coordinates(self):
+        provider = DockerAndroidProvider(runner=Mock())
+        with self.assertRaises(ValueError):
+            provider.type_text("monkey-android-test-12345678", "hello; rm -rf /")
+        with self.assertRaises(ValueError):
+            provider.tap("monkey-android-test-12345678", -1, 20)
+
+
 if __name__ == "__main__":
     unittest.main()
