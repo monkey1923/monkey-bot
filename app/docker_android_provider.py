@@ -521,8 +521,15 @@ class DockerAndroidProvider:
         }
 
     def launch_app(self, external_id: str, package_name: str) -> None:
-        if not re.fullmatch(r"[A-Za-z0-9_.]+", package_name):
+        """Launch only after Package Manager confirms the exact package exists."""
+        self._validate_id(external_id)
+        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+", package_name):
             raise ValueError("Invalid Android package name")
+        verification = self.verify_app_installed(external_id, package_name)
+        if not verification["installed"]:
+            raise ProviderError(
+                f"Cannot launch {package_name}: Android Package Manager does not report it installed"
+            )
         self._adb(external_id, ["shell", "monkey", "-p", package_name, "1"])
 
     def display_metrics(self, external_id: str) -> dict[str, int]:
