@@ -252,12 +252,7 @@ class DockerAndroidProvider:
             )
         volume_name = f"{external_id}-data"
 
-        self._run([
-            "volume", "create",
-            "--label", "com.monkey-bot.managed=true",
-            *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
-            volume_name,
-        ])
+        self._ensure_managed_volume(volume_name, instance_id)
         # Do not delete the volume when container creation reports an error:
         # a timeout can mean Docker created the container but the response was
         # lost. Keeping deterministic storage makes a retry recoverable and
@@ -347,6 +342,28 @@ class DockerAndroidProvider:
         self._validate_id(external_id)
         self._run(["stop", external_id])
         return self.get_instance(external_id)
+
+    def _ensure_managed_volume(self, volume_name: str, instance_id: str | None) -> None:
+        """Create or verify deterministic storage before attaching it to an emulator."""
+        self._run([
+            "volume", "create",
+            "--label", "com.monkey-bot.managed=true",
+            *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
+            volume_name,
+        ])
+        # Docker volume create is idempotent: an existing volume is returned
+        # unchanged, including its labels. Verify ownership before mounting it.
+        labels = self._run([
+            "volume", "inspect", "--format",
+            '{{index .Labels "com.monkey-bot.managed"}}|{{index .Labels "com.monkey-bot.instance-id"}}',
+            volume_name,
+        ]).stdout.strip()
+        expected = f"true|{instance_id or '<no value>'}"
+        if labels != expected:
+            raise ProviderError(
+                "Docker volume ownership labels failed verification before attachment; "
+                "manual reconciliation required"
+            )
 
     def _find_managed_instance(self, instance_id: str) -> ProviderInstance | None:
         """Find an existing container by stable Monkey Bot instance identity."""
