@@ -114,9 +114,13 @@ Each required group must have at least one matching phrase. All groups must
 match, and ambiguous matches remain unknown. The configuration is limited to
 20,000 characters and 50 signatures. With no signatures, every screen remains
 unknown and the task pauses for review. The handler reads Android accessibility
-labels only; even a recognized screen is sent to operator review because no
-verified daily action workflow is implemented. It does not tap, swipe, or infer
-coordinates. The screen-action policy is a separate fail-closed building block:
+labels and, when supported by the provider, captures a validated screenshot
+fingerprint (dimensions, SHA-256, and timestamp) for operator review. The
+rotation dashboard also includes a live screenshot inspector for a selected
+verified, running Android instance; it sends no game input and displays the
+current provider screenshot only in the browser. Even a recognized screen is
+sent to operator review because no verified daily action workflow is
+implemented. The handler does not tap, swipe, or infer coordinates. The screen-action policy is a separate fail-closed building block:
 it rejects unknown or partial recognition, wrong-screen actions, and actions
 not explicitly allowlisted for a recognized state. No production game
 signatures or action rules are bundled. No Ant Legion sign-in, OCR, collection,
