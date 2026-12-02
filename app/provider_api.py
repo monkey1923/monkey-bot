@@ -72,6 +72,25 @@ def _raise_provider_http_error(exc: ProviderError) -> None:
     raise HTTPException(409, str(exc)) from exc
 
 
+@router.get("/api/provider-host-status")
+def get_provider_host_status():
+    """Expose host preflight facts when the selected adapter supports them."""
+    hosts = []
+    for name in provider_registry.names():
+        provider = provider_registry.get(name)
+        status_reader = getattr(provider, "host_status", None)
+        if callable(status_reader):
+            hosts.append(status_reader())
+    return {
+        "hosts": hosts,
+        "message": (
+            "No host diagnostics are available. Enable the Docker Android provider "
+            "on its Linux Docker/KVM host to report preflight status."
+            if not hosts else None
+        ),
+    }
+
+
 @router.get("/api/provider-resources")
 def list_provider_resources():
     """List actual provider-created emulator resources, separate from profile records."""
