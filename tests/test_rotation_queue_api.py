@@ -103,6 +103,30 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["reserved_count"], 0)
 
+    def test_operator_can_read_persisted_screen_observations(self):
+        self.create_queue_items(1)
+        item = self.client.get(
+            "/api/rotation/queue", headers=self.headers
+        ).json()[0]
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO rotation_observations
+                   (id,queue_item_id,instance_id,observed_at,state,confidence,reason,evidence_json)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                ("obs-1", item["id"], item["instance_id"],
+                 "2026-12-02T12:00:00+00:00", "unknown", 0.0,
+                 "Needs operator review", '{"text_labels":["Unexpected popup"]}'),
+            )
+        response = self.client.get(
+            f"/api/rotation/queue/{item['id']}/observations",
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["observations"][0]["evidence"]["text_labels"],
+            ["Unexpected popup"],
+        )
+
     def test_rejects_concurrency_outside_one_to_160(self):
         for value in (0, 161):
             response = self.client.post(
