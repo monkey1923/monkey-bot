@@ -237,3 +237,98 @@ def get_instance_pool():
         "maximum_concurrency": snapshot.maximum_concurrency,
         "simulated": snapshot.simulated,
     }
+
+
+class TapRequest(BaseModel):
+    x: int = Field(ge=0, le=10000)
+    y: int = Field(ge=0, le=10000)
+
+
+class SwipeRequest(BaseModel):
+    x1: int = Field(ge=0, le=10000)
+    y1: int = Field(ge=0, le=10000)
+    x2: int = Field(ge=0, le=10000)
+    y2: int = Field(ge=0, le=10000)
+    duration_ms: int = Field(default=400, ge=50, le=60000)
+
+
+def _verified_control_target(instance_id: str):
+    """Resolve a real, running Android target with a fresh runtime heartbeat."""
+    from datetime import datetime, timedelta, timezone
+
+    with connect() as db:
+        row = db.execute(
+            """SELECT p.provider_name,p.external_id,p.simulated,p.provider_state,
+                      i.status,i.runtime_seen_at,i.runtime_verified_at
+               FROM provider_resources p
+               JOIN android_instances i ON i.id=p.instance_id
+               WHERE i.id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances cannot receive Android input")
+    if row["provider_state"] != "running" or row["status"] != "online":
+        raise HTTPException(409, "Android instance must be running and online")
+    if not row["runtime_verified_at"] or not row["runtime_seen_at"]:
+        raise HTTPException(409, "Android runtime has not been verified")
+    try:
+        seen = datetime.fromisoformat(row["runtime_seen_at"])
+    except ValueError as exc:
+        raise HTTPException(409, "Android runtime heartbeat timestamp is invalid") from exc
+    if seen.tzinfo is None or seen < datetime.now(timezone.utc) - timedelta(minutes=5):
+        raise HTTPException(409, "Android runtime heartbeat is stale")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        metrics_reader = getattr(provider, "display_metrics", None)
+        if not callable(metrics_reader):
+            raise HTTPException(501, "This provider does not support calibrated Android input")
+        metrics = metrics_reader(row["external_id"])
+        if not isinstance(metrics, dict) or not metrics.get("width") or not metrics.get("height"):
+            raise HTTPException(409, "Provider returned invalid Android display metrics")
+        return provider, row["external_id"], metrics
+    except HTTPException:
+        raise
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Unable to verify Android display: {exc}") from exc
+
+
+@router.post("/api/instances/{instance_id}/input/tap")
+def tap_instance_screen(instance_id: str, payload: TapRequest):
+    """Send one calibrated tap to a fresh, verified real Android session."""
+    provider, external_id, metrics = _verified_control_target(instance_id)
+    if payload.x >= metrics["width"] or payload.y >= metrics["height"]:
+        raise HTTPException(422, "Tap coordinates are outside the active Android display")
+    tap = getattr(provider, "tap", None)
+    if not callable(tap):
+        raise HTTPException(501, "This provider does not support Android tap input")
+    try:
+        tap(external_id, payload.x, payload.y)
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Android tap failed: {exc}") from exc
+    return {"instance_id": instance_id, "action": "tap", "x": payload.x, "y": payload.y}
+
+
+@router.post("/api/instances/{instance_id}/input/swipe")
+def swipe_instance_screen(instance_id: str, payload: SwipeRequest):
+    """Send one calibrated swipe to a fresh, verified real Android session."""
+    provider, external_id, metrics = _verified_control_target(instance_id)
+    points = ((payload.x1, payload.y1), (payload.x2, payload.y2))
+    if any(x >= metrics["width"] or y >= metrics["height"] for x, y in points):
+        raise HTTPException(422, "Swipe coordinates are outside the active Android display")
+    swipe = getattr(provider, "swipe", None)
+    if not callable(swipe):
+        raise HTTPException(501, "This provider does not support Android swipe input")
+    try:
+        swipe(
+            external_id, payload.x1, payload.y1, payload.x2, payload.y2,
+            payload.duration_ms,
+        )
+    except (ProviderError, ValueError) as exc:
+        raise HTTPException(409, f"Android swipe failed: {exc}") from exc
+    return {
+        "instance_id": instance_id, "action": "swipe",
+        "from": [payload.x1, payload.y1], "to": [payload.x2, payload.y2],
+        "duration_ms": payload.duration_ms,
+    }
