@@ -153,10 +153,13 @@ authenticated `POST /api/instances/{id}/launch-app` endpoint. Operators can
 upload a trusted APK (maximum 200 MiB) through the dashboard; the backend
 copies it into the selected emulator, runs `adb install -r`, and removes the
 temporary container copy. The upload is bounded and temporary, but operators
-must only install APKs from trusted sources. Google sign-in and first-run game
-setup remain manual in the emulator; credentials are not stored or automated
-by this workflow. The next Android milestone is an end-to-end real-host test
-and verified Ant Legion installation/launch before any fleet scaling.
+must only install APKs from trusted sources. The dashboard's authenticated
+live-screen preview supports calibrated operator taps and bounded manual text
+entry for first-run setup. Text entry is validated and not written to the
+application database; operators should enter credentials themselves and avoid
+sharing them in chat. Google sign-in and first-run game setup remain manual in
+the emulator. The next Android milestone is an end-to-end real-host test and
+verified Ant Legion installation/launch before any fleet scaling.
 
 We must benchmark one emulator, then a small batch, before
 setting any real 160-session capacity. No emulator host is currently connected
