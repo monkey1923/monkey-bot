@@ -112,6 +112,9 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertTrue(status["kvm_exists"])
         self.assertTrue(status["kvm_accessible"])
         self.assertTrue(status["single_emulator_preflight_passed"])
+        self.assertIn("logical_cpu_count", status)
+        self.assertIn("available_memory_gib", status)
+        self.assertIn("free_disk_gib", status)
         self.assertIn("does not establish", status["capacity_note"])
 
     @patch("app.docker_android_provider.os.path.exists", return_value=False)
