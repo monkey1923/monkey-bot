@@ -4,7 +4,7 @@ from pathlib import Path
 
 from app.database import connect, initialize_database
 from app.provider_service import ProviderLifecycleService
-from app.providers import ProviderError, ProviderRegistry, SimulatedAndroidProvider
+from app.providers import ProviderError, ProviderInstance, ProviderRegistry, SimulatedAndroidProvider
 from app.instance_pool import PoolSnapshot
 
 
@@ -64,10 +64,12 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
 
         class SingleSlotProvider(SimulatedAndroidProvider):
             name = "single-slot"
-            capabilities = ProviderCapabilities(True, True, False, 1)
+            capabilities = ProviderCapabilities(persistent_instances=True, start_stop=True, snapshots=False, maximum_instances=1)
+
+            def provision(self, *, name, region=None):
+                return ProviderInstance(provider=self.name, external_id='real-' + name, state='stopped', region=region, simulated=False)
 
         provider = SingleSlotProvider()
-        provider.capabilities = ProviderCapabilities(True, True, False, 1)
         self.service.registry.register(provider)
         with connect(self.db_path) as db:
             db.execute(
