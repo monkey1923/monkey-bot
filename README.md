@@ -12,6 +12,7 @@ The current core includes:
 
 - FastAPI service with a public health endpoint and authenticated data APIs.
 - SQLite account and Android-instance registry, including additive schema migrations.
+- Per-account operating plans: daily activity is enabled by default for every account; nest building is opt-in per account with a target up to 48; Queen level can be recorded separately from the selected milestone target (15, 24, 37, or 40). These settings organize priorities only and do not yet automate game actions.
 - Account-to-instance assignments with database-enforced one-active-assignment limits, release controls, retained assignment history, active-account-only checks, and online-instance-only assignment checks.
 - Browser dashboard for registering accounts and instances, viewing records, managing lifecycle statuses, and viewing connection diagnostics. The dashboard refreshes diagnostics manually or every 60 seconds while visible.
 - Installable progressive web app shell for iPhone Safari and Android Chrome, with a manifest, app icon, and service worker. The service worker caches only the static app shell; authenticated `/api/` responses and other data routes are never cached. Install it from the browser's Add to Home Screen / Install App option.
