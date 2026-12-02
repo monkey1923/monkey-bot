@@ -204,3 +204,29 @@ Android environments, or execute game actions. A real provider and its
 documented API must be selected and integrated before real capacity can be
 claimed. Development remains provider-neutral and does not require phones to
 remain connected to the Chromebook.
+
+
+### Self-hosted Docker Android provider (experimental)
+
+A self-hosted Linux host can opt in to the Docker lifecycle adapter by setting
+`MONKEY_BOT_ENABLE_DOCKER_ANDROID=1`. The adapter creates one container and
+one named data volume per registered instance, passes through the host KVM
+device, and mounts the volume at the emulator's persistent data directory.
+Start/stop operations retain the container and volume; they do not delete the
+Android profile. No ADB or VNC port is published to the host by this adapter.
+
+Set `MONKEY_BOT_ANDROID_IMAGE` to override the default image
+(`budtmo/docker-android:emulator_14.0`). The host must have Docker, a Linux
+kernel with accessible `/dev/kvm`, and enough memory and storage for the
+selected number of running emulators and persistent profiles.
+
+**Game compatibility is not verified.** The standard public Docker-Android
+images are intended for emulator/testing workflows; Google Play Store support
+is not listed as available in the normal images. Before using this provider
+for Ant Legion, select a legally obtained image with the required Google
+Mobile Services and test Google sign-in, Play Services, app installation,
+graphics, and persistent login state on one disposable test instance. Do not
+provision the 160-instance rotation pool until that test passes.
+
+The Docker provider is an optional self-hosted runtime, not a free cloud host.
+It uses the compute and storage of the Linux machine where Docker runs.
