@@ -12,6 +12,8 @@ import re
 import shutil
 import struct
 import time
+import uuid
+from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -365,6 +367,26 @@ class DockerAndroidProvider:
             raise ValueError("Text contains unsupported characters or is too long")
         encoded = value.replace(" ", "%s")
         self._adb(external_id, ["shell", "input", "text", encoded])
+
+    def install_apk(self, external_id: str, apk_path: str | Path) -> dict:
+        """Install an operator-supplied APK through the selected Docker context."""
+        self._validate_id(external_id)
+        source = Path(apk_path)
+        if not source.is_file() or source.suffix.lower() != ".apk":
+            raise ValueError("APK installation requires an existing .apk file")
+        size = source.stat().st_size
+        if size <= 0 or size > 200 * 1024 * 1024:
+            raise ValueError("APK must be between 1 byte and 200 MiB")
+        remote_path = f"/tmp/monkey-bot-{uuid.uuid4().hex}.apk"
+        try:
+            self._run(["cp", str(source), f"{external_id}:{remote_path}"])
+            result = self._run(["exec", external_id, "adb", "install", "-r", remote_path])
+            return {"installed": True, "output": result.stdout.strip()[:1000]}
+        finally:
+            try:
+                self._run(["exec", external_id, "rm", "-f", remote_path])
+            except ProviderError:
+                pass
 
     def launch_app(self, external_id: str, package_name: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.]+", package_name):
