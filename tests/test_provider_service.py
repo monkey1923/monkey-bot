@@ -144,6 +144,54 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
             self.service.provision("instance-1", "failing")
         with self.assertRaisesRegex(ProviderError, "cannot safely discover an uncertain resource"):
             self.service.provision("instance-1", "failing")
+    def test_uncertain_timeout_with_no_discoverable_resource_keeps_capacity_reserved(self):
+        from app.providers import ProviderCapabilities
+
+        class UnrecoverableProvider(SimulatedAndroidProvider):
+            name = "unrecoverable"
+            capabilities = ProviderCapabilities(
+                persistent_instances=True,
+                start_stop=True,
+                snapshots=False,
+                maximum_instances=1,
+            )
+
+            def provision(self, *, name, region=None, instance_id=None):
+                raise TimeoutError("remote create outcome unknown")
+
+            def find_instance(self, instance_id):
+                return None
+
+        provider = UnrecoverableProvider()
+        self.service.registry.register(provider)
+        with connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES('instance-2','pool-002','planned','now','now')"""
+            )
+
+        with self.assertRaisesRegex(ProviderError, "failed to provision"):
+            self.service.provision("instance-1", "unrecoverable")
+        with self.assertRaisesRegex(ProviderError, "No matching provider resource"):
+            self.service.provision("instance-1", "unrecoverable")
+        with self.assertRaisesRegex(ProviderError, "reached its configured capacity"):
+            self.service.provision("instance-2", "unrecoverable")
+
+        with connect(self.db_path) as db:
+            first = db.execute(
+                "SELECT status FROM android_instances WHERE id='instance-1'"
+            ).fetchone()
+            second = db.execute(
+                "SELECT status FROM android_instances WHERE id='instance-2'"
+            ).fetchone()
+            resources = db.execute(
+                "SELECT COUNT(*) FROM provider_resources WHERE provider_name='unrecoverable'"
+            ).fetchone()[0]
+        self.assertEqual(first["status"], "error")
+        self.assertEqual(second["status"], "planned")
+        self.assertEqual(resources, 0)
+
     def test_uncertain_timeout_recovers_verified_existing_provider_resource(self):
         class RecoverableProvider(SimulatedAndroidProvider):
             name = "recoverable"
