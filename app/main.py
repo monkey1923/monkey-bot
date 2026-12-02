@@ -372,9 +372,12 @@ def instance_runtime_heartbeat(instance_id: str, request: Request):
         stored_hash = instance['heartbeat_token_hash']
         if not stored_hash or not hmac.compare_digest(token_hash, stored_hash):
             raise HTTPException(401, 'Missing or invalid instance bearer token')
-        db.execute('UPDATE android_instances SET runtime_seen_at=?,updated_at=? WHERE id=?',
-                   (checked_in_at, checked_in_at, instance_id))
-        updated = db.execute('SELECT id,name,runtime_seen_at FROM android_instances WHERE id=?',
+        db.execute('''UPDATE android_instances
+                      SET runtime_seen_at=?,runtime_verified_at=?,updated_at=?
+                      WHERE id=?''',
+                   (checked_in_at, checked_in_at, checked_in_at, instance_id))
+        updated = db.execute('''SELECT id,name,runtime_seen_at,runtime_verified_at
+                                 FROM android_instances WHERE id=?''',
                              (instance_id,)).fetchone()
     return dict(updated)
 
