@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import struct
+import time
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -71,6 +72,8 @@ class DockerAndroidProvider:
         max_instances: int | None = None,
         docker_context: str | None = None,
         provider_name: str | None = None,
+        boot_timeout_seconds: int | None = None,
+        boot_poll_interval_seconds: float = 5,
         runner: Callable = subprocess.run,
     ) -> None:
         self.image = image or os.getenv(
@@ -95,6 +98,19 @@ class DockerAndroidProvider:
         self.max_instances = max_instances if max_instances is not None else env_limit
         if not isinstance(self.max_instances, int) or self.max_instances < 1:
             raise ValueError("max_instances must be a positive integer")
+        configured_boot_timeout = os.getenv("MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS", "180")
+        try:
+            self.boot_timeout_seconds = (
+                int(configured_boot_timeout) if boot_timeout_seconds is None
+                else boot_timeout_seconds
+            )
+        except ValueError as exc:
+            raise ValueError("MONKEY_BOT_ANDROID_BOOT_TIMEOUT_SECONDS must be an integer") from exc
+        if not 1 <= self.boot_timeout_seconds <= 900:
+            raise ValueError("Android boot timeout must be between 1 and 900 seconds")
+        if not isinstance(boot_poll_interval_seconds, (int, float)) or not 0.1 <= boot_poll_interval_seconds <= 30:
+            raise ValueError("Android boot poll interval must be between 0.1 and 30 seconds")
+        self.boot_poll_interval_seconds = float(boot_poll_interval_seconds)
         self.runner = runner
         self.capabilities = ProviderCapabilities(
             persistent_instances=True,
@@ -249,7 +265,51 @@ class DockerAndroidProvider:
     def start(self, external_id: str) -> ProviderInstance:
         self._validate_id(external_id)
         self._run(["start", external_id])
+        self.wait_for_android_boot(external_id)
         return self.get_instance(external_id)
+
+    def android_status(self, external_id: str) -> dict:
+        """Read Android boot and Play Store readiness from inside the container."""
+        self._validate_id(external_id)
+        boot = self._run([
+            "exec", external_id, "adb", "shell", "getprop", "sys.boot_completed"
+        ]).stdout.strip()
+        play_store = self._run([
+            "exec", external_id, "adb", "shell", "pm", "path", "com.android.vending"
+        ]).stdout.strip()
+        booted = boot == "1"
+        store_installed = play_store.startswith("package:")
+        return {
+            "container_id": external_id,
+            "android_boot_completed": booted,
+            "play_store_installed": store_installed,
+            "ready": booted,
+            "game_ready": booted and store_installed,
+            "note": (
+                "Android is booted; Play Store presence is not proof of certification, "
+                "sign-in, game installation, or game compatibility."
+            ),
+        }
+
+    def wait_for_android_boot(self, external_id: str) -> dict:
+        """Wait for Android framework boot, not merely Docker container startup."""
+        self._validate_id(external_id)
+        deadline = time.monotonic() + self.boot_timeout_seconds
+        last_error = "Android boot has not completed"
+        while True:
+            try:
+                status = self.android_status(external_id)
+                if status["android_boot_completed"]:
+                    return status
+                last_error = "Android property sys.boot_completed is not 1"
+            except ProviderError as exc:
+                last_error = str(exc)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProviderError(
+                    f"Android did not finish booting within {self.boot_timeout_seconds} seconds: {last_error}"
+                )
+            time.sleep(min(self.boot_poll_interval_seconds, remaining))
 
     def stop(self, external_id: str) -> ProviderInstance:
         self._validate_id(external_id)
@@ -372,14 +432,9 @@ class DockerAndroidProvider:
     def screenshot(self, external_id: str) -> bytes:
         self._validate_id(external_id)
         try:
-            result = self.runner(
-                [self.docker_binary, "exec", external_id, "adb", "exec-out",
-                 "screencap", "-p"],
-                check=True,
-                capture_output=True,
-                text=False,
-                timeout=120,
-            )
+            result = self._run([
+                "exec", external_id, "adb", "exec-out", "screencap", "-p"
+            ], text=False)
         except FileNotFoundError as exc:
             raise ProviderError("Docker CLI is not installed on this host") from exc
         except subprocess.CalledProcessError as exc:
@@ -416,7 +471,7 @@ class DockerAndroidProvider:
         ])
         return sum(1 for line in result.stdout.splitlines() if line.strip())
 
-    def _run(self, arguments: list[str]):
+    def _run(self, arguments: list[str], *, text: bool = True):
         try:
             command = [self.docker_binary]
             if self.docker_context:
@@ -426,7 +481,7 @@ class DockerAndroidProvider:
                 command,
                 check=True,
                 capture_output=True,
-                text=True,
+                text=text,
                 timeout=120,
             )
         except FileNotFoundError as exc:
