@@ -142,7 +142,7 @@ class ProviderLifecycleServiceTests(unittest.TestCase):
         self.service.registry.register(FailingProvider())
         with self.assertRaises(ProviderError):
             self.service.provision("instance-1", "failing")
-        with self.assertRaisesRegex(ProviderError, "reconcile it before provisioning again"):
+        with self.assertRaisesRegex(ProviderError, "cannot safely discover an uncertain resource"):
             self.service.provision("instance-1", "failing")
     def test_uncertain_timeout_recovers_verified_existing_provider_resource(self):
         class RecoverableProvider(SimulatedAndroidProvider):
