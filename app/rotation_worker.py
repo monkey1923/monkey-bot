@@ -57,15 +57,18 @@ class RotationWorker:
         self.max_concurrent = max_concurrent
         self.runtime_freshness_seconds = runtime_freshness_seconds
         self.lifecycle = ProviderLifecycleService(registry, db_path=db_path)
+        self.cleanup_failures: list[str] = []
 
     def run_once(self) -> dict[str, Any]:
         """Start due environments, then execute only fresh, verified, ready work."""
+        self.cleanup_failures = []
         started = self.start_due_environments()
         completed, failed = self.execute_ready_tasks()
         return {
             "started": started,
             "completed": completed,
             "failed": failed,
+            "cleanup_failed": list(self.cleanup_failures),
             "max_concurrent": self.max_concurrent,
             "handlers_enabled": sorted(self.handlers),
         }
@@ -212,21 +215,29 @@ class RotationWorker:
             if handler is None:
                 self._release(task["id"], "queued")
                 continue
-            provider = self.registry.get(task["provider_name"])
             try:
-                result = handler(task, provider, task["external_id"])
-                # Stop only after the handler has returned successfully. The
-                # persistent provider data volume remains attached.
-                self.lifecycle.stop(task["instance_id"])
-                self._release(task["id"], "completed")
-                completed.append(task["id"])
+                provider = self.registry.get(task["provider_name"])
+                handler(task, provider, task["external_id"])
             except Exception:
+                # A handler failure is retryable. Stop the environment if
+                # possible, then release the task back to the queue.
                 try:
                     self.lifecycle.stop(task["instance_id"])
                 except Exception:
-                    pass
+                    self.cleanup_failures.append(task["instance_id"])
                 self._release(task["id"], "queued")
                 failed.append(task["id"])
+                continue
+
+            # The game action has completed. A stop failure must not requeue
+            # the action, or the next tick could repeat a completed upgrade or
+            # rally. Lifecycle service marks an un-stoppable instance as error.
+            try:
+                self.lifecycle.stop(task["instance_id"])
+            except Exception:
+                self.cleanup_failures.append(task["instance_id"])
+            self._release(task["id"], "completed")
+            completed.append(task["id"])
         return completed, failed
 
     def _release(self, item_id: str, state: str) -> None:
