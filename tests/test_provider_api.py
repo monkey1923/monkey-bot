@@ -100,6 +100,12 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(data["fleet_target"], 500)
         self.assertEqual(data["initial_active_rotation_limit"], 160)
         self.assertEqual(data["hosts"][0]["available_slots"], 6)
+        self.assertFalse(data["safe_active_capacity_verified"])
+        self.assertIn("measured host capacity", data["capacity_note"])
+        self.assertIsNone(data["hosts"][0]["safe_concurrency_estimate"])
+        self.assertFalse(data["hosts"][0]["capacity_benchmarked"])
+        self.assertEqual(data["active_emulators_reported_running"], 0)
+        self.assertEqual(data["rotation_tasks_reserved"], 0)
 
     def test_auto_provision_chooses_least_loaded_real_host(self):
         class HostProvider:
