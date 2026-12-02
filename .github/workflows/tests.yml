@@ -29,22 +29,43 @@ jobs:
       - name: Check dashboard JavaScript syntax
         run: |
           python - <<'PY'
+          from html.parser import HTMLParser
           from pathlib import Path
-          import re
           import subprocess
 
+          class InlineScripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.scripts = []
+                  self._capture = False
+                  self._parts = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag.lower() == "script":
+                      self._capture = not any(
+                          key.lower() == "src" for key, _ in attrs
+                      )
+                      self._parts = []
+
+              def handle_data(self, data):
+                  if self._capture:
+                      self._parts.append(data)
+
+              def handle_endtag(self, tag):
+                  if tag.lower() == "script" and self._capture:
+                      self.scripts.append("".join(self._parts))
+                      self._capture = False
+                      self._parts = []
+
           for page in ("index.html", "rotation.html"):
-              html = Path("app/static", page).read_text(encoding="utf-8")
-              scripts = re.findall(
-                  r"<script[^>]*>(.*?)</script>",
-                  html,
-                  flags=re.IGNORECASE | re.DOTALL,
-              )
-              if len(scripts) != 1:
-                  raise SystemExit(f"{page}: expected exactly one inline script, found {len(scripts)}")
-              script_path = Path("/tmp") / f"monkey-{page}.js"
-              script_path.write_text(scripts[0], encoding="utf-8")
-              subprocess.run(["node", "--check", str(script_path)], check=True)
+              parser = InlineScripts()
+              parser.feed(Path("app/static", page).read_text(encoding="utf-8"))
+              if not parser.scripts:
+                  raise SystemExit(f"{page}: no inline scripts found")
+              for index, script in enumerate(parser.scripts, start=1):
+                  script_path = Path("/tmp") / f"monkey-{page}-{index}.js"
+                  script_path.write_text(script, encoding="utf-8")
+                  subprocess.run(["node", "--check", str(script_path)], check=True)
           PY
       - name: Run test suite
         run: python -m unittest discover -s tests -v
