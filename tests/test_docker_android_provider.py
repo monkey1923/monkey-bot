@@ -95,7 +95,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(instance.state, "running")
         self.assertEqual(
             runner.call_args_list[0].args[0],
-            ["restart", "--time", "30", "monkey-android-test-12345678"],
+            ["docker", "restart", "--time", "30", "monkey-android-test-12345678"],
         )
         provider.wait_for_android_boot.assert_called_once_with(
             "monkey-android-test-12345678"
