@@ -93,7 +93,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertTrue(all(command[1:3] == ["exec", instance_id]
                             for command in commands))
         self.assertTrue(all("connect" not in command for command in commands))
-        self.assertEqual(commands[0][-4:], ["tap", "100", "200"][-4:])
+        self.assertEqual(commands[0][-3:], ["tap", "100", "200"])
 
     def test_rejects_unsafe_text_and_coordinates(self):
         provider = DockerAndroidProvider(runner=Mock())
