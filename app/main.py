@@ -578,14 +578,28 @@ def instance_health(stale_after_seconds: int = 300):
         raise HTTPException(422, 'stale_after_seconds must be between 30 and 86400')
     current = datetime.now(timezone.utc)
     with connect() as db:
-        rows = db.execute('''SELECT id,name,provider,region,status,last_seen_at,runtime_seen_at,
-            CASE WHEN heartbeat_token_hash IS NULL OR heartbeat_token_hash='' THEN 0 ELSE 1 END
+        rows = db.execute('''SELECT i.id,i.name,i.provider,i.region,i.status,
+            i.last_seen_at,i.runtime_seen_at,p.provider_name,p.provider_state,
+            p.external_id,p.simulated,
+            CASE WHEN i.heartbeat_token_hash IS NULL OR i.heartbeat_token_hash='' THEN 0 ELSE 1 END
             AS heartbeat_configured
-            FROM android_instances ORDER BY created_at,name''').fetchall()
+            FROM android_instances i
+            LEFT JOIN provider_resources p ON p.instance_id=i.id
+            ORDER BY i.created_at,i.name''').fetchall()
     instances = []
     for row in rows:
         item = dict(row)
         item['heartbeat_configured'] = bool(item['heartbeat_configured'])
+        item['provider_health'] = 'unmanaged'
+        if item.get('provider_name'):
+            if item.get('simulated'):
+                item['provider_health'] = 'simulated'
+            elif item.get('provider_state') == 'running':
+                item['provider_health'] = 'running'
+            elif item.get('provider_state') in {'stopped', 'exited', 'dead'}:
+                item['provider_health'] = 'stopped'
+            else:
+                item['provider_health'] = 'unknown'
         item['runtime_age_seconds'] = None
         item['runtime_health'] = 'unverified'
         if item.get('runtime_seen_at'):
