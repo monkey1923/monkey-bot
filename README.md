@@ -67,6 +67,20 @@ not a benchmark, concurrency guarantee, or evidence that 160 emulators can run
 on that host. The API reports no host as configured when no adapter exposes
 live host diagnostics.
 
+### Persistent host inventory and agent heartbeats
+
+A configured host agent can report its latest measurements through the
+authenticated `POST /api/provider-hosts/heartbeat` endpoint. The provider name
+must already be registered on the control plane. Reports include status,
+logical CPU count, total/available memory and disk, KVM/Docker availability,
+active container count, and a small optional details object. The dashboard
+reads `GET /api/provider-hosts`; reports older than 90 seconds are marked
+`stale`. These records are monitoring data, not proof that an emulator is
+healthy or that the reported capacity is safe to allocate. The current
+heartbeat endpoint uses the control-plane API bearer token and must only be
+called over HTTPS from trusted hosts. A standalone host-agent service and
+automatic placement based on heartbeat metrics are not implemented yet.
+
 ### Bounded emulator provisioning API
 
 The authenticated `POST /api/instances/provision-batch` endpoint accepts
