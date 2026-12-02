@@ -170,6 +170,21 @@ class DockerAndroidProviderTests(unittest.TestCase):
             self.assertEqual(REAL_MANAGED_CONTAINER_COUNT(provider), 2)
         self.assertIn("--all", docker_run.call_args.args[0])
 
+    def test_remote_context_does_not_claim_local_kvm_or_resources_as_remote_preflight(self):
+        provider = DockerAndroidProvider(
+            docker_context="farm-west", provider_name="docker-android-farm-west",
+            runner=Mock(return_value=result("27.5.1\n")),
+        )
+        with patch.object(provider, "_managed_container_count", return_value=2):
+            with patch("app.docker_android_provider._host_capacity_blockers") as blockers:
+                status = provider.host_status()
+        blockers.assert_not_called()
+        self.assertIsNone(status["kvm_exists"])
+        self.assertIsNone(status["kvm_accessible"])
+        self.assertIsNone(status["available_memory_gib"])
+        self.assertIsNone(status["free_disk_gib"])
+        self.assertFalse(status["single_emulator_preflight_passed"])
+
     def test_docker_context_routes_commands_to_named_remote_host(self):
         runner = Mock(return_value=result("27.5.1\n"))
         provider = DockerAndroidProvider(
