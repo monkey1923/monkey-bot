@@ -304,6 +304,27 @@ class RotationWorker:
         )
         try:
             provider = self.registry.get(task["provider_name"])
+            # Re-verify the provider resource immediately before dispatch.
+            # A fresh cached heartbeat must not authorize work on an emulator
+            # that stopped after the queue batch was reserved.
+            actual = provider.get_instance(task["external_id"])
+            if actual.state.strip().lower() != "running":
+                raise ProviderError("Provider confirms Android environment is not running")
+            cutoff = _iso(_now() - timedelta(seconds=self.runtime_freshness_seconds))
+            with connect(self.db_path) as db:
+                runtime = db.execute(
+                    """SELECT status,runtime_seen_at,runtime_verified_at
+                       FROM android_instances WHERE id=?""",
+                    (task["instance_id"],),
+                ).fetchone()
+            if (
+                runtime is None
+                or runtime["status"] != "online"
+                or not runtime["runtime_verified_at"]
+                or not runtime["runtime_seen_at"]
+                or runtime["runtime_seen_at"] < cutoff
+            ):
+                raise ProviderError("Android runtime heartbeat expired before task dispatch")
             handler(task, provider, task["external_id"])
         except Exception:
             try:
