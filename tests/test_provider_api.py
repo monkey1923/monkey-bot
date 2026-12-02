@@ -239,7 +239,8 @@ class ProviderLifecycleApiTests(unittest.TestCase):
                     "android_boot_completed": True,
                     "play_store_installed": True,
                     "ready": True,
-                    "game_ready": True,
+                    "play_store_ready": True,
+                    "game_ready": False,
                 }
         register_provider(AndroidHost())
         instance = self.client.post("/api/instances", json={"name": "android-check"}).json()
