@@ -64,6 +64,31 @@ class AndroidProvider(Protocol):
         ...
 
 
+class AndroidControlProvider(Protocol):
+    """Optional UI-control surface for a provider-hosted Android runtime."""
+
+    def tap(self, external_id: str, x: int, y: int) -> None:
+        ...
+
+    def swipe(
+        self, external_id: str, x1: int, y1: int, x2: int, y2: int,
+        duration_ms: int = 400,
+    ) -> None:
+        ...
+
+    def press_key(self, external_id: str, keycode: int) -> None:
+        ...
+
+    def type_text(self, external_id: str, value: str) -> None:
+        ...
+
+    def launch_app(self, external_id: str, package_name: str) -> None:
+        ...
+
+    def screenshot(self, external_id: str) -> bytes:
+        ...
+
+
 class ProviderRegistry:
     """Explicit registry; no provider is silently selected by default."""
 
