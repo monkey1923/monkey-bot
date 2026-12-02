@@ -85,6 +85,21 @@ class DockerAndroidProvider:
         kvm_exists = os.path.exists(self.kvm_device)
         kvm_accessible = kvm_exists and os.access(self.kvm_device, os.R_OK | os.W_OK)
         blockers = _host_capacity_blockers()
+        available_memory_gib = None
+        try:
+            meminfo = Path("/proc/meminfo").read_text()
+            available_kib = next(
+                int(line.split()[1]) for line in meminfo.splitlines()
+                if line.startswith("MemAvailable:")
+            )
+            available_memory_gib = round(available_kib / 1024 / 1024, 2)
+        except (OSError, StopIteration, ValueError):
+            pass
+        free_disk_gib = None
+        try:
+            free_disk_gib = round(shutil.disk_usage(Path.home()).free / 1024**3, 2)
+        except OSError:
+            pass
         if not kvm_exists:
             blockers.append(f"KVM device '{self.kvm_device}' is unavailable")
         elif not kvm_accessible:
@@ -108,6 +123,9 @@ class DockerAndroidProvider:
             "docker_server_version": docker_server_version,
             "kvm_exists": kvm_exists,
             "kvm_accessible": kvm_accessible,
+            "logical_cpu_count": os.cpu_count(),
+            "available_memory_gib": available_memory_gib,
+            "free_disk_gib": free_disk_gib,
             "single_emulator_preflight_passed": docker_available and not blockers,
             "blockers": blockers,
             "docker_error": docker_error,
