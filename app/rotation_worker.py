@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any
 
 from .database import connect
@@ -43,11 +44,14 @@ class RotationWorker:
         db_path: str | Path | None = None,
         max_concurrent: int = DEFAULT_CONCURRENCY,
         runtime_freshness_seconds: int = RUNTIME_FRESHNESS_SECONDS,
+        lease_renew_interval_seconds: float = 60,
     ) -> None:
         if not DEFAULT_CONCURRENCY <= max_concurrent <= MAX_CONCURRENCY:
             raise ValueError("max_concurrent must be between 10 and 20")
         if runtime_freshness_seconds < 30:
             raise ValueError("runtime freshness must be at least 30 seconds")
+        if lease_renew_interval_seconds <= 0 or lease_renew_interval_seconds >= LEASE_MINUTES * 60:
+            raise ValueError("lease renewal interval must be positive and shorter than the lease")
         self.registry = registry
         self.handlers = dict(handlers or {})
         invalid = set(self.handlers) - {"daily", "upgrade", "rally"}
@@ -56,6 +60,7 @@ class RotationWorker:
         self.db_path = db_path
         self.max_concurrent = max_concurrent
         self.runtime_freshness_seconds = runtime_freshness_seconds
+        self.lease_renew_interval_seconds = lease_renew_interval_seconds
         self.lifecycle = ProviderLifecycleService(registry, db_path=db_path)
         self.cleanup_failures: list[str] = []
 
@@ -273,6 +278,9 @@ class RotationWorker:
             if handler is None:
                 self._release(task["id"], "queued")
                 continue
+            heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(
+                task["id"], task["reserved_at"]
+            )
             try:
                 provider = self.registry.get(task["provider_name"])
                 handler(task, provider, task["external_id"])
@@ -284,6 +292,8 @@ class RotationWorker:
                 except Exception:
                     self.cleanup_failures.append(task["instance_id"])
                 self._release(task["id"], "queued")
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
                 failed.append(task["id"])
                 continue
 
@@ -295,9 +305,31 @@ class RotationWorker:
             except Exception:
                 self.cleanup_failures.append(task["instance_id"])
             self._release(task["id"], "completed")
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
             completed.append(task["id"])
         return completed, failed
 
+    def _start_lease_heartbeat(self, item_id: str, reserved_at: str) -> tuple[Event, Thread]:
+        """Extend a task lease while its handler is still executing."""
+        stopped = Event()
+        def renew() -> None:
+            while not stopped.wait(self.lease_renew_interval_seconds):
+                now = _now()
+                expires = _iso(now + timedelta(minutes=LEASE_MINUTES))
+                try:
+                    with connect(self.db_path) as db:
+                        db.execute(
+                            "UPDATE rotation_queue SET lease_expires_at=?,updated_at=? WHERE id=? AND status='reserved' AND reserved_at=?",
+                            (expires, _iso(now), item_id, reserved_at),
+                        )
+                except Exception:
+                    # If the database is temporarily unavailable, the existing
+                    # lease remains the fallback and the worker keeps running.
+                    continue
+        thread = Thread(target=renew, name=f"monkey-bot-lease-{item_id}", daemon=True)
+        thread.start()
+        return stopped, thread
     def _release(self, item_id: str, state: str) -> None:
         current = _iso(_now())
         with connect(self.db_path) as db:
