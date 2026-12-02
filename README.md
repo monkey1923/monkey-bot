@@ -51,6 +51,34 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs the same test command on pushes and pull requests.
 
+## Android emulator platform (the BlueStacks / LDPlayer-style layer)
+
+Monkey Bot is intended to create and manage its own Android emulators; it does
+not require the user to already own or connect 160 Android phones. The current
+first backend is Docker Android: one persistent Android emulator per managed
+container, with its data kept in a Docker volume. The default image is the
+Google Play-enabled Android 14 image
+`budtmo/docker-android:emulator_playstore_14.0`; the image can be overridden
+with `MONKEY_BOT_ANDROID_IMAGE`. Google Play availability does not guarantee
+that a particular game will install or run, so Ant Legion compatibility must
+be tested on a single emulator before scaling.
+
+This is an emulator-management foundation, not a clone of the proprietary
+BlueStacks or LDPlayer desktop applications. It still needs a dedicated
+Linux host with Docker and working KVM hardware virtualization. ChromeOS
+Crostini and an ordinary Chromebook should not be assumed to expose KVM or
+support a large emulator farm. Android's own emulator documentation confirms
+that accelerated Linux emulation relies on KVM; without acceleration,
+performance is unsuitable for assuming 160 concurrent game sessions.
+
+The planned platform layers are: (1) emulator host provisioning and health
+checks; (2) persistent emulator creation/start/stop; (3) app installation and
+manual first-run setup; (4) remote screen/ADB access through Monkey Bot; and
+(5) a measured capacity scheduler that only enables concurrency the host
+actually sustains. We must benchmark one emulator, then a small batch, before
+setting any real 160-session capacity. No emulator host is currently connected
+or provisioned by this repository.
+
 ## Bounded instance rotation (queue and planning)
 
 The rotation planner supports up to 500 saved instance IDs. The current worker target is 160 simultaneous environments; API reservations accept a configurable ceiling from 1 to 160.
