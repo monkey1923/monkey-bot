@@ -192,11 +192,12 @@ No provider credentials or account passwords belong in the registry.
 
 The included `SimulatedAndroidProvider` is only an in-memory test double. It
 explicitly reports `simulated=true`, has zero real capacity, and must never be
-counted as a usable Android environment. `app/instance_pool.py` counts an
-instance as rotation-ready only when it has a real provider resource, a
-verified Android runtime check-in, and online status. This prevents planned
-records, simulated instances, or unverified hosts from being presented as
-working capacity.
+counted as a usable Android environment. `app/instance_pool.py` counts an instance as rotation-ready only when it
+has a real provider resource and has passed an Android runtime check-in at
+least once. A verified environment may be stopped between jobs and remains
+in the persistent rotation pool. The separate online-now count measures
+environments currently running. Planned records, simulated instances, and
+unverified hosts never count as usable capacity.
 
 **Current limitation:** this change establishes the adapter contract and
 capacity accounting only. It does not provision cloud phones, create 500
