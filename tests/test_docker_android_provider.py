@@ -434,6 +434,25 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertEqual(commands[2][0:4], ["docker", "--context", "farm-east", "exec"])
         self.assertIn("rm", commands[2])
 
+    def test_apk_install_cleans_remote_copy_when_adb_install_fails(self):
+        runner = Mock(side_effect=[
+            result(""),
+            ProviderError("adb install failed"),
+            result(""),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        with tempfile.NamedTemporaryFile(suffix=".apk") as apk:
+            apk.write(b"fake-apk-bytes")
+            apk.flush()
+            with self.assertRaisesRegex(ProviderError, "adb install failed"):
+                provider.install_apk("monkey-android-test-12345678", apk.name)
+        commands = [call.args[0] for call in runner.call_args_list]
+        self.assertEqual(len(commands), 3)
+        self.assertIn("cp", commands[0])
+        self.assertIn("install", commands[1])
+        self.assertIn("rm", commands[2])
+        self.assertIn("-f", commands[2])
+
     def test_apk_install_rejects_non_apk_and_empty_files(self):
         provider = DockerAndroidProvider(runner=Mock())
         with tempfile.NamedTemporaryFile(suffix=".txt") as other:
