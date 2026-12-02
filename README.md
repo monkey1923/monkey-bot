@@ -64,6 +64,8 @@ not require the user to already own or connect 160 Android phones. The current
 first backend is Docker Android: one persistent Android emulator per managed
 container, with its data kept in a Docker volume. The default image is the
 Google Play-enabled Android 14 image
+The emulator device profile defaults to `Samsung Galaxy S10` and can be
+changed with `MONKEY_BOT_ANDROID_DEVICE_PROFILE` (for example, `Pixel 7`).
 `budtmo/docker-android:emulator_playstore_14.0`; the image can be overridden
 with `MONKEY_BOT_ANDROID_IMAGE`. Google Play availability does not guarantee
 that a particular game will install or run, so Ant Legion compatibility must
