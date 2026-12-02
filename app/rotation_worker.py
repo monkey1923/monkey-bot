@@ -297,7 +297,9 @@ class RotationWorker:
         ) as executor:
             outcomes = list(executor.map(self._execute_reserved_task, reserved))
         completed = [item_id for item_id, state in outcomes if state == "completed"]
-        failed = [item_id for item_id, state in outcomes if state == "failed"]
+        # Operator-review pauses are surfaced in the non-completed list so
+        # callers do not mistake a safely blocked task for successful work.
+        failed = [item_id for item_id, state in outcomes if state in {"failed", "needs_review"}]
         return completed, failed
 
     def _execute_reserved_task(self, row: Any) -> tuple[str, str]:
