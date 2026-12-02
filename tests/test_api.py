@@ -59,6 +59,27 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(health_report['runtime_counts']['unverified'], 1)
         self.assertEqual(health_report['runtime_verified'], 0)
         self.assertEqual(health_report['runtime_overdue'], 0)
+        self.assertEqual(healthy['provider_health'], 'unmanaged')
+
+    def test_instance_health_distinguishes_real_running_and_simulated_providers(self):
+        from datetime import datetime, timezone
+        current = datetime.now(timezone.utc).isoformat()
+        real = self.client.post('/api/instances', json={'name': 'real-provider-node'}).json()
+        simulated = self.client.post('/api/instances', json={'name': 'simulated-provider-node'}).json()
+        with connect() as db:
+            db.executemany(
+                """INSERT INTO provider_resources
+                   (instance_id,provider_name,external_id,provider_state,simulated,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                [
+                    (real['id'], 'docker-android-test', 'container-real', 'running', 0, current, current),
+                    (simulated['id'], 'simulated', 'container-sim', 'running', 1, current, current),
+                ],
+            )
+        report = self.client.get('/api/instances/health').json()
+        states = {item['name']: item['provider_health'] for item in report['instances']}
+        self.assertEqual(states['real-provider-node'], 'running')
+        self.assertEqual(states['simulated-provider-node'], 'simulated')
 
     def test_instance_health_rejects_invalid_threshold(self):
         self.assertEqual(self.client.get('/api/instances/health?stale_after_seconds=1').status_code, 422)
