@@ -177,7 +177,7 @@ or provisioned by this repository.
 
 Open `/showdown.html` from the main control center. Create a seven-day event, record nest progress in batches of up to 500, and calculate quest recommendations for batches of up to 5,760 nest IDs. The target is fixed at 2,400 points per nest.
 
-To record the board, enter one currently visible offer per line as `quest name | points`, then explicitly confirm that the snapshot is complete. Recommendations use only offers observed in the last five minutes. To record a board that R4s have cleared and verified empty, leave the offer list blank and submit the explicitly confirmed empty snapshot; previous offers are then marked unavailable.
+To record the board, enter one currently visible offer per line as `quest name | points`, then explicitly confirm that the snapshot is complete. Recommendations use only offers observed in the last five minutes. To record a board that R4s have cleared and verified empty, leave the offer list blank and submit the explicitly confirmed empty snapshot; previous offers are then marked unavailable. Recommendations are independent per nest and do not reserve an offer; the same visible offer may appear for multiple nests, so an R4/operator must re-check availability before each in-game action.
 
 This is a coordination and recommendation tool, not a board-control bot. R4s retain responsibility for keeping the in-game board available and for all quest actions. Monkey Bot does not claim, clear, accept, or collect Showdown quests or rewards. OCR, if used separately, must be checked by an operator before its values are submitted as a confirmed snapshot.
 
