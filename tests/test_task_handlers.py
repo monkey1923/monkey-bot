@@ -17,8 +17,8 @@ class FakeAccessibilityProvider:
 
 class ScreenshotAccessibilityProvider(FakeAccessibilityProvider):
     def screenshot(self, external_id):
-        return (b"\\x89PNG\\r\\n\\x1a\\n" +
-                b"\\x00\\x00\\x00\\rIHDR" +
+        return (b"\x89PNG\r\n\x1a\n" +
+                b"\x00\x00\x00\rIHDR" +
                 struct.pack(">II", 1080, 1920))
 
     def display_metrics(self, external_id):
