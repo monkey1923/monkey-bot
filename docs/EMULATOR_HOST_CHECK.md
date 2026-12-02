@@ -19,6 +19,12 @@ can still be opened and operated from the Chromebook; the emulator engine
 would need a compatible Linux host. Do not try to compensate by launching
 hundreds of unaccelerated emulators.
 
+The Docker Android provider also refuses to create an emulator unless at least
+4 GiB of RAM is currently available and the home filesystem has at least 20 GiB
+free. These are conservative minimum gates for attempting one emulator, not a
+capacity estimate. A host can pass these checks and still be too small for the
+game or for multiple simultaneous sessions.
+
 A passing report is only a prerequisite screen, not proof of performance or
 160-instance capacity. First provision and test one emulator, verify that the
 game installs and remains stable, then test a small batch while measuring
