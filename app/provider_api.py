@@ -450,6 +450,29 @@ def stop_instance(instance_id: str):
         _raise_provider_http_error(exc)
 
 
+@router.get("/api/instances/{instance_id}/android-status")
+def get_android_runtime_status(instance_id: str):
+    """Report Android framework boot and Play Store package presence."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT provider_name,external_id,simulated
+               FROM provider_resources WHERE instance_id=?""",
+            (instance_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Provider-backed Android instance not found")
+    if row["simulated"]:
+        raise HTTPException(409, "Simulated instances do not contain an Android runtime")
+    try:
+        provider = provider_registry.get(row["provider_name"])
+        status_reader = getattr(provider, "android_status", None)
+        if not callable(status_reader):
+            raise HTTPException(501, "Configured provider does not expose Android runtime diagnostics")
+        return status_reader(row["external_id"])
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+
 @router.get("/api/instances/{instance_id}/provider-status")
 def get_provider_instance_status(instance_id: str):
     try:
