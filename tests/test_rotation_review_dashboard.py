@@ -46,6 +46,9 @@ class RotationReviewDashboardTests(unittest.TestCase):
         self.assertIn("const offsetX=(rect.width-renderedWidth)/2", html)
         self.assertIn("const offsetY=(rect.height-renderedHeight)/2", html)
         self.assertIn("/input/tap", html)
+        self.assertIn('id="android-launch-form"', html)
+        self.assertIn("/launch-app", html)
+        self.assertIn("Enter a valid Android package name", html)
 
     def test_review_evidence_is_rendered_as_escaped_text(self):
         html = (Path(__file__).parents[1] / "app" / "static" / "rotation.html").read_text()
