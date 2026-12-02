@@ -87,9 +87,12 @@ Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
 registered by the application yet.** The worker framework is tested with
 injected test handlers, but the production scheduler currently starts with an
 empty handler set and therefore will not start instances or perform gameplay.
-No Ant Legion sign-in, screen recognition, collection, training, Queen upgrade,
-or rally automation is implemented. Do not treat a queued task or provider
-state as proof that gameplay ran.
+No Ant Legion sign-in, OCR, collection, training, Queen upgrade, or rally
+automation is implemented. The new screen-action policy is a fail-closed
+building block for future handlers: it rejects unknown or partial recognition,
+wrong-screen actions, and actions not explicitly allowlisted for a recognized
+state. No production game signatures or action rules are configured. Do not
+treat a queued task or provider state as proof that gameplay ran.
 
 ## Scheduled maintenance
 
