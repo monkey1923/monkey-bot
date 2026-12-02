@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS rotation_queue (
  due_at TEXT NOT NULL,
  reserved_at TEXT,
  lease_expires_at TEXT,
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+ last_error TEXT,
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
@@ -105,6 +107,10 @@ def initialize_database(db_path: str | Path | None = None) -> None:
         queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
         if 'lease_expires_at' not in queue_columns:
             connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
+        if 'attempt_count' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0')
+        if 'last_error' not in queue_columns:
+            connection.execute('ALTER TABLE rotation_queue ADD COLUMN last_error TEXT')
         queue_definition = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='rotation_queue'"
         ).fetchone()['sql']
@@ -123,14 +129,16 @@ def initialize_database(db_path: str | Path | None = None) -> None:
                 due_at TEXT NOT NULL,
                 reserved_at TEXT,
                 lease_expires_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+                last_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )""")
             connection.execute("""INSERT INTO rotation_queue_new
                 (id,account_id,instance_id,task_type,priority,status,due_at,
-                 reserved_at,lease_expires_at,created_at,updated_at)
+                 reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at)
                 SELECT id,account_id,instance_id,task_type,priority,status,due_at,
-                       reserved_at,lease_expires_at,created_at,updated_at
+                       reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at
                 FROM rotation_queue""")
             connection.execute("DROP TABLE rotation_queue")
             connection.execute("ALTER TABLE rotation_queue_new RENAME TO rotation_queue")
