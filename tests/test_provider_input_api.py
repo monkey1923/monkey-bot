@@ -21,7 +21,7 @@ class InputProvider:
         self.swipes = []
         self.state = "running"
 
-    def provision(self, *, name, region=None):
+    def provision(self, *, name, region=None, instance_id=None):
         return ProviderInstance(self.name, "android-1", "stopped")
 
     def start(self, external_id):
