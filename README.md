@@ -94,21 +94,34 @@ stored in `rotation_observations` and is available from the authenticated
 `GET /api/rotation/queue/{item_id}/observations` endpoint.
 Optional settings are `MONKEY_BOT_ROTATION_MAX_CONCURRENT` (1–160),
 `MONKEY_BOT_ROTATION_INTERVAL_SECONDS` (5–300), and
-`MONKEY_BOT_STOP_AFTER_TASK` (defaults to false). **No task handlers are
-registered by the application yet.** The worker framework is tested with
-injected test handlers, but the production scheduler currently starts with an
-empty handler set and therefore will not start instances or perform gameplay.
-No Ant Legion sign-in, OCR, collection, training, Queen upgrade, or rally
-automation is implemented. An observation-only daily handler is now available
-in `app/task_handlers.py`: it reads Android accessibility labels, applies
-explicitly configured screen signatures, and always sends the observation to
-operator review rather than claiming a daily task succeeded. It does not tap,
-swipe, or infer coordinates. The handler is tested but is not registered by
-the production scheduler. The screen-action policy is a separate fail-closed
-building block: it rejects unknown or partial recognition, wrong-screen
-actions, and actions not explicitly allowlisted for a recognized state. No
-production game signatures or action rules are configured. Do not treat a
-queued task or provider state as proof that gameplay ran.
+`MONKEY_BOT_STOP_AFTER_TASK` (defaults to false). The observation-only daily
+handler is registered only when
+`MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER=1`. Optional
+`MONKEY_BOT_SCREEN_SIGNATURES` supplies operator-verified screen signatures
+as a JSON array, for example:
+
+```json
+[
+  {
+    "state": "daily_rewards",
+    "required_groups": [["Daily Rewards"], ["Claim", "Collect"]],
+    "forbidden_phrases": ["Maintenance"]
+  }
+]
+```
+
+Each required group must have at least one matching phrase. All groups must
+match, and ambiguous matches remain unknown. The configuration is limited to
+20,000 characters and 50 signatures. With no signatures, every screen remains
+unknown and the task pauses for review. The handler reads Android accessibility
+labels only; even a recognized screen is sent to operator review because no
+verified daily action workflow is implemented. It does not tap, swipe, or infer
+coordinates. The screen-action policy is a separate fail-closed building block:
+it rejects unknown or partial recognition, wrong-screen actions, and actions
+not explicitly allowlisted for a recognized state. No production game
+signatures or action rules are bundled. No Ant Legion sign-in, OCR, collection,
+training, Queen upgrade, or rally automation is implemented. Do not treat a
+queued task, recognized screen, or provider state as proof that gameplay ran.
 
 ## Scheduled maintenance
 
