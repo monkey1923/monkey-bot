@@ -80,6 +80,43 @@ class DockerAndroidProvider:
         self.kvm_device = kvm_device
         self.runner = runner
 
+    def host_status(self) -> dict:
+        """Return live host preflight facts; this is not a multi-emulator capacity estimate."""
+        kvm_exists = os.path.exists(self.kvm_device)
+        kvm_accessible = kvm_exists and os.access(self.kvm_device, os.R_OK | os.W_OK)
+        blockers = _host_capacity_blockers()
+        if not kvm_exists:
+            blockers.append(f"KVM device '{self.kvm_device}' is unavailable")
+        elif not kvm_accessible:
+            blockers.append(f"KVM device '{self.kvm_device}' is not readable and writable")
+
+        docker_available = False
+        docker_server_version = None
+        docker_error = None
+        try:
+            result = self._run(["info", "--format", "{{.ServerVersion}}"])
+            docker_server_version = result.stdout.strip() or None
+            docker_available = bool(docker_server_version)
+            if not docker_available:
+                docker_error = "Docker returned no server version"
+        except ProviderError as exc:
+            docker_error = str(exc)
+
+        return {
+            "provider": self.name,
+            "docker_available": docker_available,
+            "docker_server_version": docker_server_version,
+            "kvm_exists": kvm_exists,
+            "kvm_accessible": kvm_accessible,
+            "single_emulator_preflight_passed": docker_available and not blockers,
+            "blockers": blockers,
+            "docker_error": docker_error,
+            "capacity_note": (
+                "Passing this preflight only clears minimum checks for one emulator. "
+                "It does not establish safe concurrency or 160-instance capacity."
+            ),
+        }
+
     def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
         if not name.strip():
             raise ValueError("Instance name must not be blank")
