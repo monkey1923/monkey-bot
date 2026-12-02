@@ -83,6 +83,38 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(reports[0]["memory_available_mb"], 32768)
         self.assertTrue(reports[0]["kvm_available"])
 
+    def test_future_dated_heartbeat_is_not_treated_as_fresh_or_healthy(self):
+        class DockerHost:
+            name = "docker-android-future"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def _managed_container_count(self):
+                return 0
+        register_provider(DockerHost())
+        heartbeat = self.client.post(
+            "/api/provider-hosts/heartbeat",
+            json={
+                "provider_name": "docker-android-future",
+                "status": "online",
+                "kvm_available": True,
+                "docker_available": True,
+                "memory_available_mb": 12000,
+                "disk_available_mb": 40000,
+            },
+        )
+        self.assertEqual(heartbeat.status_code, 200)
+        with connect() as db:
+            db.execute(
+                "UPDATE provider_host_reports SET reported_at=? WHERE provider_name=?",
+                ("2099-01-01T00:00:00+00:00", "docker-android-future"),
+            )
+        report = self.client.get("/api/provider-hosts").json()["hosts"][0]
+        self.assertFalse(report["fresh"])
+        self.assertEqual(report["effective_status"], "stale")
+        host = self.client.get("/api/providers/capacity").json()["hosts"][0]
+        self.assertFalse(host["heartbeat_healthy"])
+        self.assertEqual(host["heartbeat_status"], "stale")
+        self.assertIsNone(host["resource_limited_slot_estimate"])
+
     def test_host_heartbeat_rejects_impossible_resource_metrics(self):
         class HostProvider(SimulatedAndroidProvider):
             name = "bad-heartbeat-host"
