@@ -36,6 +36,20 @@ CREATE TABLE IF NOT EXISTS provider_resources (
  updated_at TEXT NOT NULL,
  UNIQUE(provider_name, external_id)
 );
+CREATE TABLE IF NOT EXISTS provider_host_reports (
+ provider_name TEXT PRIMARY KEY,
+ status TEXT NOT NULL CHECK(status IN ('online','degraded','offline')),
+ reported_at TEXT NOT NULL,
+ cpu_count INTEGER,
+ memory_total_mb INTEGER,
+ memory_available_mb INTEGER,
+ disk_total_mb INTEGER,
+ disk_available_mb INTEGER,
+ kvm_available INTEGER NOT NULL DEFAULT 0 CHECK(kvm_available IN (0,1)),
+ docker_available INTEGER NOT NULL DEFAULT 0 CHECK(docker_available IN (0,1)),
+ active_containers INTEGER NOT NULL DEFAULT 0,
+ details_json TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS assignments (
  id TEXT PRIMARY KEY,
  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
