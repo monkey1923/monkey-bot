@@ -288,10 +288,12 @@ class DockerAndroidProvider:
             "android_boot_completed": booted,
             "play_store_installed": store_installed,
             "ready": booted,
-            "game_ready": booted and store_installed,
+            "play_store_ready": booted and store_installed,
+            "game_ready": False,
             "note": (
                 "Android is booted; Play Store presence is not proof of certification, "
-                "sign-in, game installation, or game compatibility."
+                sign-in, game installation, or game compatibility. Game readiness "
+                "remains false until the game itself is installed and verified."
             ),
         }
 
