@@ -29,6 +29,35 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         os.environ.pop("MONKEY_BOT_API_TOKEN", None)
         self.temp.cleanup()
 
+
+    def test_host_status_reports_no_configured_host_without_inventing_capacity(self):
+        response = self.client.get("/api/provider-host-status")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["hosts"], [])
+        self.assertIn("No host diagnostics", response.json()["message"])
+
+    def test_host_status_uses_provider_live_preflight_report(self):
+        class HostStatusProvider(SimulatedAndroidProvider):
+            name = "host-status-test"
+
+            def host_status(self):
+                return {
+                    "provider": self.name,
+                    "docker_available": True,
+                    "kvm_accessible": True,
+                    "single_emulator_preflight_passed": True,
+                    "blockers": [],
+                    "capacity_note": "One-emulator preflight only.",
+                }
+
+        register_provider(HostStatusProvider())
+        response = self.client.get("/api/provider-host-status")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["hosts"]), 1)
+        self.assertTrue(
+            response.json()["hosts"][0]["single_emulator_preflight_passed"]
+        )
+
     def test_no_provider_is_reported_as_unavailable_not_as_working_capacity(self):
         instance = self.client.post(
             "/api/instances", json={"name": "pool-test"}
