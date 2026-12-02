@@ -1,7 +1,6 @@
 import struct
 import subprocess
 import unittest
-from unittest.mock import patch
 from unittest.mock import Mock, patch
 
 from app.docker_android_provider import DockerAndroidProvider
