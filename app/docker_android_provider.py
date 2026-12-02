@@ -523,7 +523,10 @@ class DockerAndroidProvider:
     def launch_app(self, external_id: str, package_name: str) -> None:
         """Launch only after Package Manager confirms the exact package exists."""
         self._validate_id(external_id)
-        if not re.fullmatch(r"[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+", package_name):
+        parts = package_name.split(".") if isinstance(package_name, str) else []
+        if len(parts) < 2 or any(
+            not re.fullmatch(r"[A-Za-z0-9_]+", part) for part in parts
+        ):
             raise ValueError("Invalid Android package name")
         verification = self.verify_app_installed(external_id, package_name)
         if not verification["installed"]:
