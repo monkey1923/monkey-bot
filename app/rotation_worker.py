@@ -46,6 +46,7 @@ class RotationWorker:
         max_concurrent: int = DEFAULT_CONCURRENCY,
         runtime_freshness_seconds: int = RUNTIME_FRESHNESS_SECONDS,
         lease_renew_interval_seconds: float = 60,
+        stop_after_task: bool = True,
     ) -> None:
         if not 1 <= max_concurrent <= MAX_CONCURRENCY:
             raise ValueError("max_concurrent must be between 1 and 160")
@@ -62,6 +63,7 @@ class RotationWorker:
         self.max_concurrent = max_concurrent
         self.runtime_freshness_seconds = runtime_freshness_seconds
         self.lease_renew_interval_seconds = lease_renew_interval_seconds
+        self.stop_after_task = stop_after_task
         self.lifecycle = ProviderLifecycleService(registry, db_path=db_path)
         self.cleanup_failures: list[str] = []
 
@@ -76,6 +78,7 @@ class RotationWorker:
             "failed": failed,
             "cleanup_failed": list(self.cleanup_failures),
             "max_concurrent": self.max_concurrent,
+            "stop_after_task": self.stop_after_task,
             "handlers_enabled": sorted(self.handlers),
         }
 
@@ -312,11 +315,14 @@ class RotationWorker:
             heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
             return task["id"], "failed"
 
-        # A completed game action must not be requeued if cleanup fails.
-        try:
-            self.lifecycle.stop(task["instance_id"])
-        except Exception:
-            self.cleanup_failures.append(task["instance_id"])
+        # Keep the verified Android session online by default in production.
+        # Operators can opt into stop-after-task for aggressive resource
+        # reclamation; failed handlers are always stopped above.
+        if self.stop_after_task:
+            try:
+                self.lifecycle.stop(task["instance_id"])
+            except Exception:
+                self.cleanup_failures.append(task["instance_id"])
         self._release(task["id"], "completed", task["reserved_at"])
         heartbeat_stop.set()
         heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
