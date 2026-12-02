@@ -252,7 +252,12 @@ class DockerAndroidProvider:
             )
         volume_name = f"{external_id}-data"
 
-        self._run(["volume", "create", volume_name])
+        self._run([
+            "volume", "create",
+            "--label", "com.monkey-bot.managed=true",
+            *(["--label", f"com.monkey-bot.instance-id={instance_id}"] if instance_id else []),
+            volume_name,
+        ])
         # Do not delete the volume when container creation reports an error:
         # a timeout can mean Docker created the container but the response was
         # lost. Keeping deterministic storage makes a retry recoverable and
