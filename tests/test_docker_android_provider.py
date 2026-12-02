@@ -136,11 +136,16 @@ class DockerAndroidProviderTests(unittest.TestCase):
         provider = DockerAndroidProvider(runner=runner)
         provider._ensure_managed_volume("account-volume", "account-123")
         self.assertEqual(runner.call_count, 2)
-        self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "inspect"])
+        create_command = runner.call_args_list[0].args[0]
+        inspect_command = runner.call_args_list[1].args[0]
+        self.assertIn("com.monkey-bot.managed=true", create_command)
+        self.assertIn("com.monkey-bot.instance-id=account-123", create_command)
+        self.assertEqual(inspect_command[1:3], ["volume", "inspect"])
+        self.assertIn("com.monkey-bot.instance-id", inspect_command[3])
 
     def test_existing_foreign_volume_is_rejected_before_attachment(self):
         runner = Mock(side_effect=[
-            result("account-volume\\n"),
+            result("account-volume\n"),
             result("true|different-account\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
