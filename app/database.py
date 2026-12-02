@@ -124,6 +124,17 @@ CREATE TABLE IF NOT EXISTS showdown_nest_progress (
 );
 CREATE INDEX IF NOT EXISTS showdown_progress_event_points
  ON showdown_nest_progress(event_id,points DESC);
+CREATE TABLE IF NOT EXISTS showdown_quest_offers (
+ event_id TEXT NOT NULL REFERENCES showdown_events(id) ON DELETE CASCADE,
+ offer_id TEXT NOT NULL,
+ quest_name TEXT NOT NULL,
+ points INTEGER NOT NULL CHECK(points > 0),
+ available INTEGER NOT NULL DEFAULT 1 CHECK(available IN (0,1)),
+ observed_at TEXT NOT NULL,
+ PRIMARY KEY(event_id,offer_id)
+);
+CREATE INDEX IF NOT EXISTS showdown_offers_available
+ ON showdown_quest_offers(event_id,available,points);
 CREATE TABLE IF NOT EXISTS recovery_requests (
  id TEXT PRIMARY KEY,
  instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
