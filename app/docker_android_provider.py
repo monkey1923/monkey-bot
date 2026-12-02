@@ -68,6 +68,7 @@ class DockerAndroidProvider:
         docker_binary: str = "docker",
         device_profile: str | None = None,
         kvm_device: str = "/dev/kvm",
+        max_instances: int | None = None,
         runner: Callable = subprocess.run,
     ) -> None:
         self.image = image or os.getenv(
@@ -78,6 +79,14 @@ class DockerAndroidProvider:
             "MONKEY_BOT_ANDROID_DEVICE_PROFILE", "Samsung Galaxy S10"
         )
         self.kvm_device = kvm_device
+        configured_limit = os.getenv("MONKEY_BOT_DOCKER_MAX_INSTANCES", "4")
+        try:
+            env_limit = int(configured_limit)
+        except ValueError as exc:
+            raise ValueError("MONKEY_BOT_DOCKER_MAX_INSTANCES must be a positive integer") from exc
+        self.max_instances = max_instances if max_instances is not None else env_limit
+        if not isinstance(self.max_instances, int) or self.max_instances < 1:
+            raise ValueError("max_instances must be a positive integer")
         self.runner = runner
 
     def host_status(self) -> dict:
@@ -85,6 +94,11 @@ class DockerAndroidProvider:
         kvm_exists = os.path.exists(self.kvm_device)
         kvm_accessible = kvm_exists and os.access(self.kvm_device, os.R_OK | os.W_OK)
         blockers = _host_capacity_blockers()
+        managed_count = None
+        try:
+            managed_count = self._managed_container_count()
+        except ProviderError as exc:
+            blockers.append(f"Unable to verify existing managed emulator count: {exc}")
         available_memory_gib = None
         try:
             meminfo = Path("/proc/meminfo").read_text()
@@ -126,6 +140,12 @@ class DockerAndroidProvider:
             "logical_cpu_count": os.cpu_count(),
             "available_memory_gib": available_memory_gib,
             "free_disk_gib": free_disk_gib,
+            "managed_emulator_count": managed_count,
+            "configured_instance_limit": self.max_instances,
+            "remaining_instance_slots": (
+                max(0, self.max_instances - managed_count)
+                if managed_count is not None else None
+            ),
             "single_emulator_preflight_passed": docker_available and not blockers,
             "blockers": blockers,
             "docker_error": docker_error,
@@ -151,6 +171,12 @@ class DockerAndroidProvider:
             raise ProviderError(
                 "Host is not ready to provision an Android emulator: "
                 + "; ".join(blockers)
+            )
+        managed_count = self._managed_container_count()
+        if managed_count >= self.max_instances:
+            raise ProviderError(
+                f"Host emulator limit reached ({managed_count}/{self.max_instances}); "
+                "register another host or raise the limit after capacity testing"
             )
         slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
         suffix = uuid4().hex[:8]
@@ -347,6 +373,14 @@ class DockerAndroidProvider:
     def _validate_coordinate(value: int) -> None:
         if not isinstance(value, int) or not 0 <= value <= 10000:
             raise ValueError("Screen coordinates must be integers between 0 and 10000")
+
+    def _managed_container_count(self) -> int:
+        """Count all managed containers, including stopped ones, to protect host capacity."""
+        result = self._run([
+            "ps", "--all", "--filter", "label=com.monkey-bot.managed=true",
+            "--format", "{{.ID}}",
+        ])
+        return sum(1 for line in result.stdout.splitlines() if line.strip())
 
     def _run(self, arguments: list[str]):
         try:
