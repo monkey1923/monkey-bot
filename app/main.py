@@ -167,8 +167,108 @@ class RotationQueueStatusUpdate(BaseModel):
     status: Literal['queued', 'paused', 'completed']
 
 
+class RecoveryRequestCreate(BaseModel):
+    instance_id: str
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class RecoveryReview(BaseModel):
+    status: Literal['approved', 'dismissed']
+    reviewed_by: str = Field(min_length=1, max_length=80)
+
+
 class RotationReserveRequest(BaseModel):
     max_concurrent: int = Field(default=160, ge=1, le=160)
+
+
+@app.post('/api/recovery/requests', status_code=status.HTTP_201_CREATED)
+def create_recovery_request(payload: RecoveryRequestCreate):
+    """Queue a review request only; this endpoint never calls a provider or restarts an instance."""
+    current = now()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        instance = db.execute(
+            """SELECT i.id,i.status,p.provider_name,p.provider_state,p.simulated
+               FROM android_instances i
+               JOIN provider_resources p ON p.instance_id=i.id
+               WHERE i.id=?""", (payload.instance_id,)
+        ).fetchone()
+        if not instance:
+            raise HTTPException(409, 'Recovery requires a registered provider resource')
+        if instance['simulated']:
+            raise HTTPException(409, 'Simulated provider resources cannot be recovered')
+        if instance['provider_state'] not in {'running','stopped','exited','dead'}:
+            raise HTTPException(409, 'Provider state is not verified for recovery review')
+        existing = db.execute(
+            """SELECT * FROM recovery_requests
+               WHERE instance_id=? AND status IN ('pending','approved')
+               ORDER BY requested_at DESC LIMIT 1""", (payload.instance_id,)
+        ).fetchone()
+        if existing:
+            return {**dict(existing), 'duplicate': True, 'execution_started': False}
+        recent = db.execute(
+            """SELECT COUNT(*) FROM recovery_requests
+               WHERE instance_id=? AND requested_at>=?""",
+            (payload.instance_id,
+             (datetime.now(timezone.utc)-timedelta(minutes=30)).isoformat())
+        ).fetchone()[0]
+        if recent >= 3:
+            raise HTTPException(429, 'Recovery request limit reached; wait 30 minutes')
+        request_id = str(uuid4())
+        db.execute(
+            """INSERT INTO recovery_requests
+               (id,instance_id,reason,status,requested_at)
+               VALUES(?,?,?,'pending',?)""",
+            (request_id, payload.instance_id, payload.reason.strip(), current)
+        )
+        row = db.execute('SELECT * FROM recovery_requests WHERE id=?',
+                         (request_id,)).fetchone()
+    return {**dict(row), 'duplicate': False, 'execution_started': False}
+
+
+@app.get('/api/recovery/requests')
+def list_recovery_requests(status_filter: str | None = None):
+    allowed = {'pending','approved','dismissed','completed'}
+    if status_filter is not None and status_filter not in allowed:
+        raise HTTPException(422, 'Unsupported recovery request status')
+    with connect() as db:
+        if status_filter:
+            rows = db.execute(
+                """SELECT r.*,i.name AS instance_name,p.provider_name,p.provider_state
+                   FROM recovery_requests r JOIN android_instances i ON i.id=r.instance_id
+                   JOIN provider_resources p ON p.instance_id=i.id
+                   WHERE r.status=? ORDER BY r.requested_at DESC""",
+                (status_filter,)
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT r.*,i.name AS instance_name,p.provider_name,p.provider_state
+                   FROM recovery_requests r JOIN android_instances i ON i.id=r.instance_id
+                   JOIN provider_resources p ON p.instance_id=i.id
+                   ORDER BY r.requested_at DESC LIMIT 100"""
+            ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.patch('/api/recovery/requests/{request_id}')
+def review_recovery_request(request_id: str, payload: RecoveryReview):
+    current = now()
+    with connect() as db:
+        row = db.execute('SELECT * FROM recovery_requests WHERE id=?',
+                         (request_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Recovery request not found')
+        if row['status'] != 'pending':
+            raise HTTPException(409, 'Only pending recovery requests can be reviewed')
+        db.execute(
+            """UPDATE recovery_requests SET status=?,reviewed_at=?,reviewed_by=?
+               WHERE id=? AND status='pending'""",
+            (payload.status, current, payload.reviewed_by.strip(), request_id)
+        )
+        updated = db.execute('SELECT * FROM recovery_requests WHERE id=?',
+                              (request_id,)).fetchone()
+    return {**dict(updated), 'execution_started': False,
+            'note': 'Review recorded. Provider restart execution is not implemented.'}
 
 
 @app.post('/api/rotation/queue', status_code=status.HTTP_201_CREATED)
