@@ -379,7 +379,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
             args=[], returncode=0, stdout=png_header, stderr=b""
         )
         runner = Mock(side_effect=[
-            result(""), result(""), result(""), result(""), result(""),
+            result(""), result(""), result(""), result(""),
             result("package:/data/app/game/base.apk\\n"), result(""), screenshot
         ])
         provider = DockerAndroidProvider(runner=runner)
