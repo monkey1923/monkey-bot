@@ -278,7 +278,9 @@ def list_provider_capacity():
             "FROM provider_resources GROUP BY provider_name"
         ).fetchall()
         report_rows = db.execute(
-            "SELECT provider_name,status,reported_at,kvm_available,docker_available "
+            "SELECT provider_name,status,reported_at,kvm_available,docker_available,"
+            "cpu_count,memory_total_mb,memory_available_mb,disk_total_mb,"
+            "disk_available_mb,active_containers "
             "FROM provider_host_reports"
         ).fetchall()
     persisted = {row["provider_name"]: row["persisted_resources"] for row in rows}
@@ -296,6 +298,14 @@ def list_provider_capacity():
                )"""
         ).fetchone()[0]
     fleet_used = fleet_resources + fleet_reservations
+    with connect() as db:
+        active_emulators = db.execute(
+            "SELECT COUNT(*) FROM provider_resources WHERE simulated=0 "
+            "AND lower(provider_state)='running'"
+        ).fetchone()[0]
+        reserved_tasks = db.execute(
+            "SELECT COUNT(*) FROM rotation_queue WHERE status='reserved'"
+        ).fetchone()[0]
     hosts = []
     for name in provider_registry.names():
         provider = provider_registry.get(name)
@@ -343,6 +353,14 @@ def list_provider_capacity():
             "heartbeat_status": heartbeat_status,
             "heartbeat_age_seconds": heartbeat_age,
             "heartbeat_healthy": heartbeat_healthy,
+            "reported_cpu_count": report["cpu_count"] if report else None,
+            "reported_memory_total_mb": report["memory_total_mb"] if report else None,
+            "reported_memory_available_mb": report["memory_available_mb"] if report else None,
+            "reported_disk_total_mb": report["disk_total_mb"] if report else None,
+            "reported_disk_available_mb": report["disk_available_mb"] if report else None,
+            "reported_active_containers": report["active_containers"] if report else None,
+            "safe_concurrency_estimate": None,
+            "capacity_benchmarked": False,
             "eligible_for_auto_placement": (
                 provider.capabilities.persistent_instances
                 and limit is not None and limit > 0
@@ -358,6 +376,14 @@ def list_provider_capacity():
         "fleet_allocated": fleet_used,
         "fleet_slots_remaining": max(0, 500 - fleet_used),
         "initial_active_rotation_limit": 160,
+        "active_emulators_reported_running": active_emulators,
+        "rotation_tasks_reserved": reserved_tasks,
+        "safe_active_capacity_verified": False,
+        "capacity_note": (
+            "500 is the saved/provisioned fleet target; 160 is the initial rotation ceiling. "
+            "Neither is a measured host capacity. Safe concurrency remains unverified until "
+            "real Android sessions are benchmarked on the registered host hardware."
+        ),
     }
 
 
