@@ -264,9 +264,15 @@ def generate_account_rotation_plan():
                     """INSERT OR IGNORE INTO rotation_queue
                        (id,account_id,instance_id,task_type,priority,status,due_at,
                         reserved_at,lease_expires_at,attempt_count,last_error,created_at,updated_at)
-                       VALUES(?,?,?,?,?,'queued',?,NULL,NULL,0,NULL,?,?)""",
+                       SELECT ?,?,?,?,?, 'queued',?,NULL,NULL,0,NULL,?,?
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM rotation_queue existing
+                           WHERE existing.account_id=? AND existing.instance_id=?
+                             AND existing.task_type=? AND date(existing.due_at)=date(?)
+                       )""",
                     (str(uuid4()), row['account_id'], row['instance_id'],
-                     task_type, priority, current, current, current),
+                     task_type, priority, current, current, current,
+                     row['account_id'], row['instance_id'], task_type, current),
                 )
                 if cursor.rowcount:
                     created[task_type] += 1
