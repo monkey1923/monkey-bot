@@ -1145,7 +1145,7 @@ def recommend_showdown_quest(event_id: str, nest_id: str):
             return {
                 'event_id':event_id,'nest_id':nest_id,'current_points':current_points,
                 'points_remaining':remaining,'target_met':False,'recommendation':None,
-                'reason':'No currently observed available offer meets the remaining points.',
+                'reason':'No fresh (last five minutes), currently observed available offer meets the remaining points. Capture the board again before retrying.',
             }
     return {
         'event_id':event_id,'nest_id':nest_id,'current_points':current_points,
