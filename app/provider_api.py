@@ -44,6 +44,12 @@ class ProvisionRequest(BaseModel):
     region: str | None = Field(default=None, max_length=80)
 
 
+class ProvisionBatchRequest(BaseModel):
+    instance_ids: list[str] = Field(min_length=1, max_length=5)
+    provider_name: str = Field(min_length=1, max_length=80)
+    region: str | None = Field(default=None, max_length=80)
+
+
 @router.get("/api/providers")
 def list_providers():
     providers = []
@@ -74,6 +80,54 @@ def provision_instance(instance_id: str, payload: ProvisionRequest):
         )
     except ProviderError as exc:
         _raise_provider_http_error(exc)
+
+
+@router.post("/api/instances/provision-batch")
+def provision_instances_batch(payload: ProvisionBatchRequest):
+    """Provision a small bounded batch; never launch an unbounded emulator farm."""
+    if len(set(payload.instance_ids)) != len(payload.instance_ids):
+        raise HTTPException(422, "instance_ids must not contain duplicates")
+
+    try:
+        provider = provider_registry.get(payload.provider_name)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+
+    # Enforce provider-advertised hard limits before making any external calls.
+    limit = provider.capabilities.maximum_instances
+    if limit is not None:
+        with connect() as db:
+            existing_count = db.execute(
+                "SELECT COUNT(*) FROM provider_resources WHERE provider_name=?",
+                (provider.name,),
+            ).fetchone()[0]
+        if existing_count + len(payload.instance_ids) > limit:
+            raise HTTPException(409, "Batch would exceed this provider's maximum instance capacity")
+
+    results = []
+    for instance_id in payload.instance_ids:
+        try:
+            results.append({
+                "instance_id": instance_id,
+                "ok": True,
+                "instance": provider_lifecycle.provision(
+                    instance_id, payload.provider_name, region=payload.region
+                ),
+            })
+        except ProviderError as exc:
+            results.append({
+                "instance_id": instance_id,
+                "ok": False,
+                "error": str(exc),
+            })
+    succeeded = sum(item["ok"] for item in results)
+    return {
+        "requested": len(payload.instance_ids),
+        "succeeded": succeeded,
+        "failed": len(results) - succeeded,
+        "results": results,
+        "batch_limit": 5,
+    }
 
 
 @router.post("/api/instances/{instance_id}/start")
