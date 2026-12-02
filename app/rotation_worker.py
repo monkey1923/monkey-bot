@@ -1,0 +1,202 @@
+"""Bounded rotation worker orchestration.
+
+This worker starts only already-provisioned Android environments. It never
+creates cloud resources, stores game credentials, or guesses screen layouts.
+Concrete task handlers must be injected after they have been implemented and
+tested against a compatible game client.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .database import connect
+from .provider_service import ProviderLifecycleService
+from .providers import ProviderError, ProviderRegistry
+
+MAX_CONCURRENCY = 20
+DEFAULT_CONCURRENCY = 10
+LEASE_MINUTES = 15
+RUNTIME_FRESHNESS_SECONDS = 300
+
+TaskHandler = Callable[[Mapping[str, Any], Any, str], Mapping[str, Any] | None]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+class RotationWorker:
+    """One bounded worker tick; safe to invoke repeatedly from a scheduler."""
+
+    def __init__(
+        self,
+        registry: ProviderRegistry,
+        handlers: Mapping[str, TaskHandler] | None = None,
+        *,
+        db_path: str | Path | None = None,
+        max_concurrent: int = DEFAULT_CONCURRENCY,
+        runtime_freshness_seconds: int = RUNTIME_FRESHNESS_SECONDS,
+    ) -> None:
+        if not DEFAULT_CONCURRENCY <= max_concurrent <= MAX_CONCURRENCY:
+            raise ValueError("max_concurrent must be between 10 and 20")
+        if runtime_freshness_seconds < 30:
+            raise ValueError("runtime freshness must be at least 30 seconds")
+        self.registry = registry
+        self.handlers = dict(handlers or {})
+        invalid = set(self.handlers) - {"daily", "upgrade", "rally"}
+        if invalid:
+            raise ValueError(f"Unsupported task handlers: {sorted(invalid)}")
+        self.db_path = db_path
+        self.max_concurrent = max_concurrent
+        self.runtime_freshness_seconds = runtime_freshness_seconds
+        self.lifecycle = ProviderLifecycleService(registry, db_path=db_path)
+
+    def run_once(self) -> dict[str, Any]:
+        """Start due environments, then execute only fresh, verified, ready work."""
+        started = self.start_due_environments()
+        completed, failed = self.execute_ready_tasks()
+        return {
+            "started": started,
+            "completed": completed,
+            "failed": failed,
+            "max_concurrent": self.max_concurrent,
+            "handlers_enabled": sorted(self.handlers),
+        }
+
+    def start_due_environments(self) -> list[str]:
+        """Wake offline persistent instances with due work, within the cap."""
+        current = _iso(_now())
+        with connect(self.db_path) as db:
+            online = db.execute(
+                "SELECT COUNT(*) FROM android_instances WHERE status='online'"
+            ).fetchone()[0]
+            starting = db.execute(
+                """SELECT COUNT(*) FROM provider_resources
+                   WHERE provider_state IN ('starting','booting') AND simulated=0"""
+            ).fetchone()[0]
+            slots = max(0, self.max_concurrent - online - starting)
+            if not slots:
+                return []
+            rows = db.execute(
+                """SELECT DISTINCT i.id,p.provider_name,p.provider_state,p.simulated
+                   FROM rotation_queue q
+                   JOIN accounts a ON a.id=q.account_id
+                   JOIN android_instances i ON i.id=q.instance_id
+                   JOIN provider_resources p ON p.instance_id=i.id
+                   JOIN assignments x ON x.account_id=q.account_id
+                     AND x.instance_id=q.instance_id AND x.released_at IS NULL
+                   WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                     AND i.status='offline' AND p.simulated=0
+                     AND p.provider_state NOT IN ('running','starting','booting','error','dead','removing')
+                   ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
+                (current, slots),
+            ).fetchall()
+        started: list[str] = []
+        for row in rows:
+            try:
+                self.lifecycle.start(row["id"])
+                started.append(row["id"])
+            except ProviderError:
+                # Leave the queue item queued. Provider reconciliation can
+                # repair the environment without losing the scheduled task.
+                continue
+        return started
+
+    def execute_ready_tasks(self) -> tuple[list[str], list[str]]:
+        """Lease and dispatch only task types with an installed handler."""
+        if not self.handlers:
+            return [], []
+        current_dt = _now()
+        current = _iso(current_dt)
+        freshness_cutoff = _iso(
+            current_dt - timedelta(seconds=self.runtime_freshness_seconds)
+        )
+        lease_expires = _iso(current_dt + timedelta(minutes=LEASE_MINUTES))
+        with connect(self.db_path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """UPDATE rotation_queue SET status='queued',reserved_at=NULL,
+                   lease_expires_at=NULL,updated_at=?
+                   WHERE status='reserved' AND lease_expires_at IS NOT NULL
+                     AND lease_expires_at<=?""",
+                (current, current),
+            )
+            active = db.execute(
+                "SELECT COUNT(*) FROM rotation_queue WHERE status='reserved'"
+            ).fetchone()[0]
+            slots = max(0, self.max_concurrent - active)
+            task_types = sorted(self.handlers)
+            if slots and task_types:
+                placeholders = ",".join("?" for _ in task_types)
+                rows = db.execute(
+                    f"""SELECT q.id FROM rotation_queue q
+                        JOIN accounts a ON a.id=q.account_id
+                        JOIN android_instances i ON i.id=q.instance_id
+                        JOIN provider_resources p ON p.instance_id=i.id
+                        JOIN assignments x ON x.account_id=q.account_id
+                          AND x.instance_id=q.instance_id AND x.released_at IS NULL
+                        WHERE q.status='queued' AND q.due_at<=? AND a.status='active'
+                          AND i.status='online' AND i.runtime_verified_at IS NOT NULL
+                          AND i.runtime_seen_at>=? AND p.simulated=0
+                          AND p.provider_state='running'
+                          AND q.task_type IN ({placeholders})
+                        ORDER BY q.priority DESC,q.due_at,q.created_at LIMIT ?""",
+                    (current, freshness_cutoff, *task_types, slots),
+                ).fetchall()
+                ids = [row["id"] for row in rows]
+                if ids:
+                    marks = ",".join("?" for _ in ids)
+                    db.execute(
+                        f"""UPDATE rotation_queue SET status='reserved',
+                            reserved_at=?,lease_expires_at=?,updated_at=?
+                            WHERE id IN ({marks}) AND status='queued'""",
+                        (current, lease_expires, current, *ids),
+                    )
+            reserved = db.execute(
+                """SELECT q.*,p.provider_name,p.external_id
+                   FROM rotation_queue q
+                   JOIN provider_resources p ON p.instance_id=q.instance_id
+                   WHERE q.status='reserved' AND q.lease_expires_at=?""",
+                (lease_expires,),
+            ).fetchall()
+        completed: list[str] = []
+        failed: list[str] = []
+        for row in reserved:
+            task = dict(row)
+            handler = self.handlers.get(task["task_type"])
+            if handler is None:
+                self._release(task["id"], "queued")
+                continue
+            provider = self.registry.get(task["provider_name"])
+            try:
+                result = handler(task, provider, task["external_id"])
+                # Stop only after the handler has returned successfully. The
+                # persistent provider data volume remains attached.
+                self.lifecycle.stop(task["instance_id"])
+                self._release(task["id"], "completed")
+                completed.append(task["id"])
+            except Exception:
+                try:
+                    self.lifecycle.stop(task["instance_id"])
+                except Exception:
+                    pass
+                self._release(task["id"], "queued")
+                failed.append(task["id"])
+        return completed, failed
+
+    def _release(self, item_id: str, state: str) -> None:
+        current = _iso(_now())
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE rotation_queue SET status=?,reserved_at=NULL,
+                   lease_expires_at=NULL,updated_at=?
+                   WHERE id=? AND status='reserved'""",
+                (state, current, item_id),
+            )
