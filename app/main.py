@@ -355,6 +355,39 @@ class AccountStatusUpdate(BaseModel):
     status: Literal['active', 'paused', 'archived']
 
 
+class AccountPlanUpdate(BaseModel):
+    daily_enabled: bool | None = None
+    nest_goal_enabled: bool | None = None
+    nest_target: int | None = Field(default=None, ge=1, le=48)
+    queen_level: int | None = Field(default=None, ge=1, le=40)
+    queen_target: Literal[15, 24, 37, 40] | None = None
+
+
+@app.patch('/api/accounts/{account_id}/plan')
+def update_account_plan(account_id: str, payload: AccountPlanUpdate):
+    """Configure daily coverage, optional nest building, and Queen milestones."""
+    changes = payload.dict(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, 'At least one account plan field is required')
+    allowed = {'daily_enabled', 'nest_goal_enabled', 'nest_target', 'queen_level', 'queen_target'}
+    if not set(changes).issubset(allowed):
+        raise HTTPException(422, 'Unsupported account plan field')
+    with connect() as db:
+        if not db.execute('SELECT id FROM accounts WHERE id=?', (account_id,)).fetchone():
+            raise HTTPException(404, 'Account not found')
+        assignments = ','.join(f'{field}=?' for field in changes)
+        values = [
+            int(value) if field in {'daily_enabled', 'nest_goal_enabled'} and value is not None else value
+            for field, value in changes.items()
+        ]
+        db.execute(
+            f'UPDATE accounts SET {assignments},updated_at=? WHERE id=?',
+            (*values, now(), account_id),
+        )
+        updated = db.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+    return dict(updated)
+
+
 @app.patch('/api/accounts/{account_id}/status')
 def update_account_status(account_id: str, payload: AccountStatusUpdate):
     """Change account lifecycle status without deleting its activity history."""
