@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS android_instances (
  endpoint TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT
 );
+CREATE TABLE IF NOT EXISTS provider_resources (
+ instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
+ provider_name TEXT NOT NULL,
+ external_id TEXT NOT NULL,
+ provider_state TEXT NOT NULL,
+ region TEXT,
+ endpoint TEXT,
+ simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0,1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(provider_name, external_id)
+);
 CREATE TABLE IF NOT EXISTS assignments (
  id TEXT PRIMARY KEY,
  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
