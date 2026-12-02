@@ -105,7 +105,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
     @patch("app.docker_android_provider.os.access", return_value=True)
     def test_host_status_reports_docker_kvm_and_limited_scope(self, _access, _exists):
-        provider = DockerAndroidProvider(runner=Mock(return_value=result("27.5.1\\n")))
+        provider = DockerAndroidProvider(runner=Mock(return_value=result("27.5.1\n")))
         status = provider.host_status()
         self.assertTrue(status["docker_available"])
         self.assertEqual(status["docker_server_version"], "27.5.1")
