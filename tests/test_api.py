@@ -51,9 +51,14 @@ class RegistryTests(unittest.TestCase):
         token = issued.json()['heartbeat_token']
         agent = TestClient(app, headers={'Authorization': 'Bearer ' + token})
         self.assertEqual(agent.post('/api/instances/' + instance['id'] + '/heartbeat').status_code, 200)
-        healthy = self.client.get('/api/instances/health').json()['instances'][0]
+        health_report = self.client.get('/api/instances/health').json()
+        healthy = health_report['instances'][0]
         self.assertEqual(healthy['health'], 'healthy')
         self.assertIsNone(healthy.get('heartbeat_token_hash'))
+        self.assertEqual(health_report['counts']['healthy'], 1)
+        self.assertEqual(health_report['runtime_counts']['unverified'], 1)
+        self.assertEqual(health_report['runtime_verified'], 0)
+        self.assertEqual(health_report['runtime_overdue'], 0)
 
     def test_instance_health_rejects_invalid_threshold(self):
         self.assertEqual(self.client.get('/api/instances/health?stale_after_seconds=1').status_code, 422)
