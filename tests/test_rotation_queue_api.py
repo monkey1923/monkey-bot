@@ -94,6 +94,38 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(sum(item["task_type"] == "upgrade" for item in queue), 1)
         repeated = self.client.post("/api/rotation/plan", headers=self.headers)
         self.assertEqual(repeated.json()["total_created"], 0)
+        for item in queue:
+            self.client.patch(
+                f"/api/rotation/queue/{item['id']}",
+                json={"status": "completed"}, headers=self.headers,
+            )
+        after_completion = self.client.post("/api/rotation/plan", headers=self.headers)
+        self.assertEqual(after_completion.json()["total_created"], 0)
+
+    def test_plan_generation_queues_work_for_offline_assigned_instances(self):
+        account = self.client.post(
+            "/api/accounts", json={"label": "Offline assigned"},
+            headers=self.headers,
+        ).json()
+        instance = self.client.post(
+            "/api/instances", json={"name": "Offline assigned instance"},
+            headers=self.headers,
+        ).json()
+        self.client.patch(
+            f"/api/instances/{instance['id']}/status",
+            json={"status": "online"}, headers=self.headers,
+        )
+        self.client.post(
+            "/api/assignments",
+            json={"account_id": account["id"], "instance_id": instance["id"]},
+            headers=self.headers,
+        )
+        self.client.patch(
+            f"/api/instances/{instance['id']}/status",
+            json={"status": "offline"}, headers=self.headers,
+        )
+        generated = self.client.post("/api/rotation/plan", headers=self.headers)
+        self.assertEqual(generated.json()["created"]["daily"], 1)
 
     def test_plan_generation_skips_accounts_with_daily_disabled(self):
         account = self.client.post(
