@@ -317,6 +317,13 @@ class DockerAndroidProvider:
                 )
             time.sleep(min(self.boot_poll_interval_seconds, remaining))
 
+    def restart(self, external_id: str) -> ProviderInstance:
+        """Restart a stopped or unresponsive container without deleting its data volume."""
+        self._validate_id(external_id)
+        self._run(["restart", "--time", "30", external_id])
+        self.wait_for_android_boot(external_id)
+        return self.get_instance(external_id)
+
     def stop(self, external_id: str) -> ProviderInstance:
         self._validate_id(external_id)
         self._run(["stop", external_id])
