@@ -405,6 +405,36 @@ class RotationWorkerTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(status, "queued")
 
+    def test_provider_stopped_after_reservation_blocks_handler_dispatch(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE android_instances SET status='online',
+                   runtime_seen_at=?,runtime_verified_at=? WHERE id='instance-1'""",
+                (current, current),
+            )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+        # Simulate the host stopping after the queue is eligible but before
+        # the worker reaches the task handler.
+        self.provider.states["external-1"] = "stopped"
+        calls = []
+        worker = RotationWorker(
+            self.registry,
+            {"daily": lambda *_: calls.append("must-not-run")},
+            db_path=self.db_path,
+        )
+        completed, failed = worker.execute_ready_tasks()
+        self.assertEqual(completed, [])
+        self.assertEqual(failed, ["task-1"])
+        self.assertEqual(calls, [])
+        with connect(self.db_path) as db:
+            status = db.execute(
+                "SELECT status FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()[0]
+        self.assertEqual(status, "queued")
+
     def test_handler_failure_requeues_and_stops_environment(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
