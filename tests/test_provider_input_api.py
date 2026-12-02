@@ -36,6 +36,13 @@ class InputProvider:
     def display_metrics(self, external_id):
         return {"width": 1080, "height": 1920, "density_dpi": 420}
 
+    def screenshot(self, external_id):
+        import struct
+        return b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x00\\x00\\x00\\x0dIHDR" + struct.pack(">II", 1080, 1920)
+
+    def read_ui_text(self, external_id):
+        return [{"text": "Daily Rewards", "bounds": "[0,0][100,50]"}]
+
     def tap(self, external_id, x, y):
         self.taps.append((external_id, x, y))
 
@@ -107,6 +114,34 @@ class ProviderInputApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(self.provider.taps, [])
+
+
+    def test_screen_capture_rejects_stale_runtime_heartbeat(self):
+        with connect() as db:
+            db.execute(
+                "UPDATE android_instances SET runtime_seen_at=? WHERE id=?",
+                ("2000-01-01T00:00:00+00:00", self.instance["id"]),
+            )
+        response = self.client.get(
+            f"/api/instances/{self.instance['id']}/screen-observation"
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_screen_capture_rejects_provider_stopped_since_heartbeat(self):
+        self.provider.state = "stopped"
+        response = self.client.get(
+            f"/api/instances/{self.instance['id']}/ui-text"
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_verified_screen_observation_and_accessibility_text(self):
+        instance_id = self.instance["id"]
+        observation = self.client.get(f"/api/instances/{instance_id}/screen-observation")
+        ui_text = self.client.get(f"/api/instances/{instance_id}/ui-text")
+        self.assertEqual(observation.status_code, 200)
+        self.assertEqual(observation.json()["width"], 1080)
+        self.assertEqual(ui_text.status_code, 200)
+        self.assertEqual(ui_text.json()["entries"][0]["text"], "Daily Rewards")
 
     def test_input_rejects_stale_android_heartbeat(self):
         with connect() as db:
