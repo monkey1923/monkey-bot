@@ -72,6 +72,20 @@ def _raise_provider_http_error(exc: ProviderError) -> None:
     raise HTTPException(409, str(exc)) from exc
 
 
+@router.get("/api/provider-resources")
+def list_provider_resources():
+    """List actual provider-created emulator resources, separate from profile records."""
+    with connect() as db:
+        rows = db.execute(
+            """SELECT i.id AS instance_id,i.name,p.provider_name,p.external_id,
+                      p.provider_state,p.simulated,p.created_at,p.updated_at
+               FROM provider_resources p
+               JOIN android_instances i ON i.id=p.instance_id
+               ORDER BY p.created_at,i.name"""
+        ).fetchall()
+    return {"resources": [dict(row) for row in rows]}
+
+
 @router.post("/api/instances/{instance_id}/provision")
 def provision_instance(instance_id: str, payload: ProvisionRequest):
     try:
