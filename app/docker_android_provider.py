@@ -37,7 +37,7 @@ class DockerAndroidProvider:
         runner: Callable = subprocess.run,
     ) -> None:
         self.image = image or os.getenv(
-            "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_14.0"
+            "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_playstore_14.0"
         )
         self.docker_binary = docker_binary
         self.device_profile = device_profile
