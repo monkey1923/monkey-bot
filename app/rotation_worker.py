@@ -276,7 +276,7 @@ class RotationWorker:
             task = dict(row)
             handler = self.handlers.get(task["task_type"])
             if handler is None:
-                self._release(task["id"], "queued")
+                self._release(task["id"], "queued", task["reserved_at"])
                 continue
             heartbeat_stop, heartbeat_thread = self._start_lease_heartbeat(
                 task["id"], task["reserved_at"]
@@ -304,7 +304,7 @@ class RotationWorker:
                 self.lifecycle.stop(task["instance_id"])
             except Exception:
                 self.cleanup_failures.append(task["instance_id"])
-            self._release(task["id"], "completed")
+            self._release(task["id"], "completed", task["reserved_at"])
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.lease_renew_interval_seconds + 1)
             completed.append(task["id"])
@@ -330,12 +330,12 @@ class RotationWorker:
         thread = Thread(target=renew, name=f"monkey-bot-lease-{item_id}", daemon=True)
         thread.start()
         return stopped, thread
-    def _release(self, item_id: str, state: str) -> None:
+    def _release(self, item_id: str, state: str, reserved_at: str) -> None:
         current = _iso(_now())
         with connect(self.db_path) as db:
             db.execute(
                 """UPDATE rotation_queue SET status=?,reserved_at=NULL,
                    lease_expires_at=NULL,updated_at=?
-                   WHERE id=? AND status='reserved'""",
-                (state, current, item_id),
+                   WHERE id=? AND status='reserved' AND reserved_at=?""",
+                (state, current, item_id, reserved_at),
             )
