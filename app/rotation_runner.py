@@ -63,7 +63,9 @@ class RotationWorkerScheduler:
             }
 
     def _run_loop(self) -> None:
-        while not self._stop.wait(self.interval_seconds):
+        # Run once immediately on startup so queued work and recovery do not
+        # wait for an entire polling interval after the service becomes ready.
+        while not self._stop.is_set():
             try:
                 result = self.worker.run_once()
             except Exception as exc:  # keep the supervisor alive after a bad tick
@@ -71,9 +73,11 @@ class RotationWorkerScheduler:
                     self._last_error = f"{type(exc).__name__}: {exc}"
                     self._last_run_at = datetime.now(timezone.utc).isoformat()
                     self._runs += 1
-                continue
-            with self._lock:
-                self._last_result = result
-                self._last_error = None
-                self._last_run_at = datetime.now(timezone.utc).isoformat()
-                self._runs += 1
+            else:
+                with self._lock:
+                    self._last_result = result
+                    self._last_error = None
+                    self._last_run_at = datetime.now(timezone.utc).isoformat()
+                    self._runs += 1
+            if self._stop.wait(self.interval_seconds):
+                break
