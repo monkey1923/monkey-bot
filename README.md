@@ -199,12 +199,14 @@ in the persistent rotation pool. The separate online-now count measures
 environments currently running. Planned records, simulated instances, and
 unverified hosts never count as usable capacity.
 
-**Current limitation:** this change establishes the adapter contract and
-capacity accounting only. It does not provision cloud phones, create 500
-Android environments, or execute game actions. A real provider and its
-documented API must be selected and integrated before real capacity can be
-claimed. Development remains provider-neutral and does not require phones to
-remain connected to the Chromebook.
+**Current limitation:** the provider contract and an experimental
+self-hosted Docker adapter are implemented, but no real Linux host has yet
+been connected or tested. The adapter can create individual containers on a
+user-managed Docker/KVM host; it does not automatically create 500 Android
+environments, provide free cloud capacity, or execute Ant Legion game tasks.
+A compatible image and a real host must be validated before any instance is
+counted as usable capacity. Development and remote operation do not require
+physical phones to remain connected to the Chromebook.
 
 
 ### Self-hosted Docker Android provider (experimental)
