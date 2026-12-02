@@ -120,6 +120,8 @@ class DockerAndroidProvider:
             blockers.append(f"Unable to verify existing managed emulator count: {exc}")
         available_memory_gib = None
         try:
+            if self.docker_context:
+                raise OSError("remote host memory is not read from local /proc")
             meminfo = Path("/proc/meminfo").read_text()
             available_kib = next(
                 int(line.split()[1]) for line in meminfo.splitlines()
@@ -130,6 +132,8 @@ class DockerAndroidProvider:
             pass
         free_disk_gib = None
         try:
+            if self.docker_context:
+                raise OSError("remote host disk is not read from local filesystem")
             free_disk_gib = round(shutil.disk_usage(Path.home()).free / 1024**3, 2)
         except OSError:
             pass
