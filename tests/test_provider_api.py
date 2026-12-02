@@ -222,6 +222,11 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         class AndroidHost(SimulatedAndroidProvider):
             name = "android-runtime-host"
             capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="real-android-test",
+                    state="created", region=region, simulated=False,
+                )
             def android_status(self, external_id):
                 return {
                     "container_id": external_id,
