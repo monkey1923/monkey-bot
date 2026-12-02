@@ -7,6 +7,7 @@ signatures. With no configured signatures, every capture remains unknown.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 from typing import Iterable
 
@@ -32,6 +33,40 @@ class ScreenSignature:
             raise ValueError("screen evidence phrases cannot be blank")
         if any(not _normalize(phrase) for phrase in self.forbidden_phrases):
             raise ValueError("forbidden screen phrases cannot be blank")
+
+
+def load_screen_signatures(raw: str | None) -> tuple[ScreenSignature, ...]:
+    """Parse operator-supplied JSON signatures; never invent default labels."""
+    if raw is None or not raw.strip():
+        return ()
+    if len(raw) > 20_000:
+        raise ValueError("screen signature configuration exceeds 20000 characters")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("screen signature configuration must be valid JSON") from exc
+    if not isinstance(payload, list) or len(payload) > 50:
+        raise ValueError("screen signature configuration must be a list of at most 50 entries")
+    signatures = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise ValueError("each screen signature must be an object")
+        state = item.get("state")
+        groups = item.get("required_groups")
+        forbidden = item.get("forbidden_phrases", [])
+        if not isinstance(state, str) or not isinstance(groups, list):
+            raise ValueError("each signature needs a string state and required_groups list")
+        if not isinstance(forbidden, list) or any(not isinstance(term, str) for term in forbidden):
+            raise ValueError("forbidden_phrases must be a list of strings")
+        if any(not isinstance(group, list) or any(not isinstance(term, str) for term in group)
+               for group in groups):
+            raise ValueError("each required evidence group must be a list of strings")
+        signatures.append(ScreenSignature(
+            state=state,
+            required_groups=tuple(tuple(group) for group in groups),
+            forbidden_phrases=tuple(forbidden),
+        ))
+    return tuple(signatures)
 
 
 @dataclass(frozen=True)
