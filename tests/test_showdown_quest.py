@@ -120,6 +120,7 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
             json={'confirmed_by_operator': True, 'offers': [
                 {'offer_id': 'fit', 'quest_name': 'Fit', 'points': 400},
                 {'offer_id': 'large', 'quest_name': 'Large', 'points': 900},
+                {'offer_id': 'full', 'quest_name': 'Full target', 'points': 2400},
             ]},
         )
         self.assertEqual(observed.status_code, 200)
@@ -135,7 +136,7 @@ class ShowdownQuestRecommendationTests(unittest.TestCase):
         data = response.json()
         self.assertEqual(data['requested_nests'], 3)
         by_id = {item['nest_id']: item for item in data['recommendations']}
-        self.assertEqual(by_id['fresh']['recommendation']['offer_id'], 'fit')
+        self.assertEqual(by_id['fresh']['recommendation']['offer_id'], 'full')
         self.assertEqual(by_id['almost-done']['recommendation']['offer_id'], 'fit')
         self.assertTrue(by_id['done']['target_met'])
         self.assertIsNone(by_id['done']['recommendation'])
