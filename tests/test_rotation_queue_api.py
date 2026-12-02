@@ -100,8 +100,8 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["reserved_count"], 0)
 
-    def test_rejects_concurrency_outside_ten_to_twenty(self):
-        for value in (9, 21):
+    def test_rejects_concurrency_outside_one_to_160(self):
+        for value in (0, 161):
             response = self.client.post(
                 "/api/rotation/reserve", json={"max_concurrent": value},
                 headers=self.headers,
