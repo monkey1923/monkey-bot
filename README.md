@@ -1,6 +1,6 @@
 # Monkey Bot
 
-> **Current capacity target (Dec 2026):** the registry supports 500 saved instance records, with a target of 160 simultaneously running Android environments. The worker and API accept a concurrency ceiling up to 160 and dispatch independent starts/tasks concurrently. This is a software ceiling, not proof of available compute: real usable capacity remains limited by verified provider-backed Android environments and host resources. No cloud capacity is provisioned automatically, and no Ant Legion gameplay handler is complete yet. The dashboard is browser-based and responsive for iPhone Safari and Android Chrome.
+> **Current capacity target (Dec 2026):** Monkey Bot is being designed to manage up to **500 total persistent virtual Android instances**, while limiting active rotation to **160 simultaneous instances for the initial operating phase**. The registry supports 500 instance records; that is the management ceiling, not proof that all 500 Android environments have been provisioned. The worker and API currently cap active concurrency at 160. Provisioning and retaining 500 real environments requires sufficient storage and multiple tested Linux emulator hosts; actual active capacity remains limited by verified provider-backed Android runtimes and measured host resources. No cloud capacity is provisioned automatically, and no Ant Legion gameplay handler is complete yet. The dashboard is browser-based and responsive for iPhone Safari and Android Chrome.
 
 **An open-source project for remote Android environment management and account organization.**
 
@@ -364,8 +364,8 @@ GNU General Public License v3.0 (GPL-3.0).
 
 ## Provider-neutral Android instance pool foundation
 
-The pool policy is explicit: up to **500 registered instance records**, a target of
-**160 real Android environments** in the rotation pool, and a default of **160**
+The pool policy is explicit: up to **500 managed instance records / persistent-environment target**, an initial active rotation ceiling of
+**160 real Android environments**, and a default of **160**
 simultaneous workers (operator-configurable from **1** up to **160**). These are separate
 numbers: registered records are not proof that Android environments exist.
 
