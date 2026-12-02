@@ -126,6 +126,23 @@ class RotationQueueApiTests(unittest.TestCase):
         self.assertEqual(queued.status_code, 200)
         self.assertEqual(queued.json()["status"], "queued")
 
+    def test_operator_requeue_resets_automatic_retry_history(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE rotation_queue SET status='paused',attempt_count=5,
+                   last_error='repeated provider failure' WHERE id=?""",
+                (item["id"],),
+            )
+        response = self.client.patch(
+            f"/api/rotation/queue/{item['id']}",
+            json={"status": "queued"}, headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["attempt_count"], 0)
+        self.assertIsNone(response.json()["last_error"])
+
     def test_reserved_task_can_renew_its_lease(self):
         self.create_queue_items(1)
         reserved = self.client.post("/api/rotation/reserve", json={}, headers=self.headers)
