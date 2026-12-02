@@ -160,6 +160,18 @@ def list_provider_capacity():
             "FROM provider_resources GROUP BY provider_name"
         ).fetchall()
     persisted = {row["provider_name"]: row["persisted_resources"] for row in rows}
+    with connect() as db:
+        fleet_resources = db.execute(
+            "SELECT COUNT(*) FROM provider_resources WHERE simulated=0"
+        ).fetchone()[0]
+        fleet_reservations = db.execute(
+            """SELECT COUNT(*) FROM android_instances i
+               WHERE i.status='provisioning' AND i.provider IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM provider_resources p WHERE p.instance_id=i.id
+               )"""
+        ).fetchone()[0]
+    fleet_used = fleet_resources + fleet_reservations
     hosts = []
     for name in provider_registry.names():
         provider = provider_registry.get(name)
@@ -193,7 +205,15 @@ def list_provider_capacity():
                 and limit is not None and limit > 0
             ),
         })
-    return {"hosts": hosts, "fleet_target": 500, "initial_active_rotation_limit": 160}
+    return {
+        "hosts": hosts,
+        "fleet_target": 500,
+        "fleet_provisioned": fleet_resources,
+        "fleet_reservations": fleet_reservations,
+        "fleet_allocated": fleet_used,
+        "fleet_slots_remaining": max(0, 500 - fleet_used),
+        "initial_active_rotation_limit": 160,
+    }
 
 
 @router.get("/api/provider-resources")
