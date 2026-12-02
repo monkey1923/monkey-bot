@@ -94,6 +94,10 @@ class RotationWorkerTests(unittest.TestCase):
                 "UPDATE android_instances SET status='online', runtime_seen_at=?, runtime_verified_at=? WHERE id='instance-1'",
                 (current, current),
             )
+            db.execute(
+                "UPDATE provider_resources SET provider_state='running' WHERE instance_id='instance-1'"
+            )
+            self.provider.states["external-1"] = "running"
             for index in (2, 3):
                 account_id = f"account-{index}"
                 instance_id = f"instance-{index}"
