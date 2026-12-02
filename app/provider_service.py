@@ -65,7 +65,11 @@ class ProviderLifecycleService:
                 )
 
             provider_limit = provider.capabilities.maximum_instances
-            if provider_limit is not None:
+            if (
+                provider.capabilities.persistent_instances
+                and provider_limit is not None
+                and provider_limit > 0
+            ):
                 provider_allocated = db.execute(
                     """SELECT
                          (SELECT COUNT(*) FROM provider_resources
