@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.database import connect
 from app.main import app
 from app.provider_api import provider_registry, register_provider
 from app.providers import SimulatedAndroidProvider
@@ -71,6 +72,40 @@ class ProviderLifecycleApiTests(unittest.TestCase):
     def test_lifecycle_routes_require_admin_authentication(self):
         response = TestClient(app).get("/api/providers")
         self.assertEqual(response.status_code, 503 if not os.getenv("MONKEY_BOT_API_TOKEN") else 401)
+
+
+    def test_pool_endpoint_separates_records_from_real_android_capacity(self):
+        register_provider(SimulatedAndroidProvider())
+        instance = self.client.post(
+            "/api/instances", json={"name": "pool-test"}
+        ).json()
+        self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "simulated"},
+        )
+        pool = self.client.get("/api/instance-pool")
+        self.assertEqual(pool.status_code, 200)
+        self.assertEqual(pool.json()["registered"], 1)
+        self.assertEqual(pool.json()["registered_capacity"], 500)
+        self.assertEqual(pool.json()["rotation_target"], 160)
+        self.assertEqual(pool.json()["provider_backed"], 0)
+        self.assertEqual(pool.json()["rotation_ready"], 0)
+        self.assertEqual(pool.json()["simulated"], 1)
+
+    def test_instance_registry_rejects_more_than_500_records(self):
+        with connect() as db:
+            db.executemany(
+                """INSERT INTO android_instances
+                   (id,name,status,created_at,updated_at)
+                   VALUES(?,?,'planned','now','now')""",
+                [(f"pool-{number:03d}", f"pool-{number:03d}")
+                 for number in range(500)],
+            )
+        response = self.client.post(
+            "/api/instances", json={"name": "instance-501"}
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("500 maximum", response.json()["detail"])
 
 
 if __name__ == "__main__":
