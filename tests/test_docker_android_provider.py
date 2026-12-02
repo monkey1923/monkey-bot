@@ -307,6 +307,34 @@ class DockerAndroidProviderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider.install_apk("monkey-android-test-12345678", empty.name)
 
+    def test_wait_for_android_boot_retries_until_framework_is_ready(self):
+        provider = DockerAndroidProvider(
+            runner=Mock(), boot_timeout_seconds=10, boot_poll_interval_seconds=0.1
+        )
+        provider.android_status = Mock(side_effect=[
+            {"android_boot_completed": False},
+            {"android_boot_completed": True, "play_store_ready": True},
+        ])
+        with patch("app.docker_android_provider.time.sleep") as sleep:
+            status = provider.wait_for_android_boot("monkey-android-test-12345678")
+        self.assertTrue(status["android_boot_completed"])
+        self.assertEqual(provider.android_status.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_wait_for_android_boot_times_out_without_claiming_readiness(self):
+        provider = DockerAndroidProvider(
+            runner=Mock(), boot_timeout_seconds=1, boot_poll_interval_seconds=0.1
+        )
+        provider.android_status = Mock(
+            side_effect=ProviderError("Android framework is not responding")
+        )
+        with patch(
+            "app.docker_android_provider.time.monotonic", side_effect=[0, 0, 2]
+        ), patch("app.docker_android_provider.time.sleep"):
+            with self.assertRaisesRegex(ProviderError, "did not finish booting"):
+                provider.wait_for_android_boot("monkey-android-test-12345678")
+        provider.android_status.assert_called()
+
     def test_android_status_distinguishes_boot_from_play_store_presence(self):
         runner = Mock(side_effect=[
             result("1\n"), result("package:/system/priv-app/Phonesky/Phonesky.apk\n")
