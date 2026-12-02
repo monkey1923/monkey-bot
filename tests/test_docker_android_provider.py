@@ -262,16 +262,16 @@ class DockerAndroidProviderTests(unittest.TestCase):
             provider.get_instance("bad;docker-rm")
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
-    def test_removes_volume_if_container_creation_fails(self, _exists):
+    def test_preserves_volume_if_container_creation_outcome_is_uncertain(self, _exists):
         failure = subprocess.CalledProcessError(
             1, ["docker", "create"], stderr="image unavailable"
         )
-        runner = Mock(side_effect=[result("volume-id"), failure, result("")])
+        runner = Mock(side_effect=[result("volume-id"), failure])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaises(ProviderError):
             provider.provision(name="test")
-        self.assertEqual(runner.call_count, 3)
-        self.assertEqual(runner.call_args_list[-1].args[0][1:3], ["volume", "rm"])
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_args_list[0].args[0][1:3], ["volume", "create"])
 
 
     def test_internal_emulator_controls_use_docker_exec_not_physical_phone_adb(self):
