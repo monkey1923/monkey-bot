@@ -17,6 +17,9 @@ from .maintenance import reconcile_stale_instances
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
+from .provider_api import router as provider_router
+app.include_router(provider_router)
+
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
     # Keep health public for uptime checks; protect all data APIs and API docs.
