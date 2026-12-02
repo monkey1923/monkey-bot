@@ -35,16 +35,16 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.addCleanup(managed_count_patch.stop)
 
     @patch("app.docker_android_provider.os.path.exists", return_value=True)
-    def test_recovery_rejects_volume_with_mismatched_ownership_labels(self):
+    def test_recovery_rejects_volume_with_mismatched_ownership_labels(self, _exists):
         import uuid
         expected_id = "monkey-android-" + uuid.uuid5(
             uuid.NAMESPACE_URL, "monkey-bot:docker-android:account-123"
         ).hex[:24]
         runner = Mock(side_effect=[
-            result(expected_id + "\\n"),
-            result(expected_id + "|account-123|true|" + expected_id + "-data\\n"),
-            result(expected_id + "-data:/home/androidusr\\n"),
-            result("true|some-other-account\\n"),
+            result(expected_id + "\n"),
+            result(expected_id + "|account-123|true|" + expected_id + "-data\n"),
+            result(expected_id + "-data:/home/androidusr\n"),
+            result("true|some-other-account\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaisesRegex(ProviderError, "volume ownership labels"):
@@ -53,7 +53,7 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
     def test_recovery_rejects_duplicate_managed_containers(self):
         runner = Mock(side_effect=[
-            result("monkey-android-one\\nmonkey-android-two\\n"),
+            result("monkey-android-abcdef123456\nmonkey-android-fedcba654321\n"),
         ])
         provider = DockerAndroidProvider(runner=runner)
         with self.assertRaisesRegex(ProviderError, "Multiple Docker containers"):
