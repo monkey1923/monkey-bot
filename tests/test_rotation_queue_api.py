@@ -37,6 +37,18 @@ class RotationQueueApiTests(unittest.TestCase):
             )
             self.assertEqual(account.status_code, 201)
             self.assertEqual(instance.status_code, 201)
+            online = self.client.patch(
+                f"/api/instances/{instance.json()['id']}/status",
+                json={"status": "online"}, headers=self.headers,
+            )
+            self.assertEqual(online.status_code, 200)
+            assigned = self.client.post(
+                "/api/assignments",
+                json={"account_id": account.json()["id"],
+                      "instance_id": instance.json()["id"]},
+                headers=self.headers,
+            )
+            self.assertEqual(assigned.status_code, 201)
             queued = self.client.post(
                 "/api/rotation/queue",
                 json={"account_id": account.json()["id"],
@@ -58,6 +70,35 @@ class RotationQueueApiTests(unittest.TestCase):
         )
         self.assertEqual(second.status_code, 200)
         self.assertEqual(second.json()["reserved_count"], 20)
+
+
+    def test_queue_requires_active_account_instance_assignment(self):
+        account = self.client.post(
+            "/api/accounts", json={"label": "Unassigned"}, headers=self.headers,
+        ).json()
+        instance = self.client.post(
+            "/api/instances", json={"name": "Unassigned instance"},
+            headers=self.headers,
+        ).json()
+        response = self.client.post(
+            "/api/rotation/queue",
+            json={"account_id": account["id"], "instance_id": instance["id"]},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_offline_instance_is_not_reserved(self):
+        self.create_queue_items(1)
+        item = self.client.get("/api/rotation/queue", headers=self.headers).json()[0]
+        self.client.patch(
+            f"/api/instances/{item['instance_id']}/status",
+            json={"status": "offline"}, headers=self.headers,
+        )
+        response = self.client.post(
+            "/api/rotation/reserve", json={}, headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["reserved_count"], 0)
 
     def test_rejects_concurrency_outside_ten_to_twenty(self):
         for value in (9, 21):
