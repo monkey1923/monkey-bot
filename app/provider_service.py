@@ -53,12 +53,11 @@ class ProviderLifecycleService:
                      (SELECT COUNT(*) FROM provider_resources WHERE simulated=0)
                      +
                      (SELECT COUNT(*) FROM android_instances i
-                      WHERE i.status='provisioning' AND i.provider=?
+                      WHERE i.status='provisioning' AND i.provider IS NOT NULL
                       AND NOT EXISTS (
                         SELECT 1 FROM provider_resources p
                         WHERE p.instance_id=i.id
-                      ))""",
-                (provider.name,),
+                      ))"""
             ).fetchone()[0]
             if fleet_allocated >= 500:
                 raise ProviderError(
