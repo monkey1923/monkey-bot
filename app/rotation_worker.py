@@ -77,6 +77,7 @@ class RotationWorker:
         """Wake offline persistent instances with due work, within the cap."""
         if not self.handlers:
             return []
+        self._reconcile_stale_online_instances()
         current_dt = _now()
         current = _iso(current_dt)
         freshness_cutoff = _iso(
@@ -133,6 +134,53 @@ class RotationWorker:
                 # repair the environment without losing the scheduled task.
                 continue
         return started
+
+    def _reconcile_stale_online_instances(self) -> None:
+        """Inspect only stale online records before deciding which hosts to wake.
+
+        A cached 'online' flag must not permanently hide a stopped provider
+        resource. Provider state alone never verifies Android; a fresh runtime
+        heartbeat is still required before task dispatch.
+        """
+        cutoff = _iso(_now() - timedelta(seconds=self.runtime_freshness_seconds))
+        with connect(self.db_path) as db:
+            rows = db.execute(
+                """SELECT i.id,i.runtime_seen_at,p.provider_name,p.external_id
+                   FROM android_instances i
+                   JOIN provider_resources p ON p.instance_id=i.id
+                   WHERE i.status='online'
+                     AND (i.runtime_seen_at IS NULL OR i.runtime_seen_at<?)
+                     AND p.simulated=0""",
+                (cutoff,),
+            ).fetchall()
+        for row in rows:
+            try:
+                provider = self.registry.get(row["provider_name"])
+                actual = provider.get_instance(row["external_id"])
+            except Exception:
+                # An unavailable provider is not evidence that the resource
+                # stopped. Preserve its state and let a later tick retry.
+                continue
+            state = actual.state.strip().lower()
+            timestamp = _iso(_now())
+            with connect(self.db_path) as db:
+                db.execute(
+                    """UPDATE provider_resources
+                       SET provider_state=?,endpoint=?,updated_at=?
+                       WHERE instance_id=?""",
+                    (actual.state, actual.endpoint, timestamp, row["id"]),
+                )
+                # Conditional heartbeat check avoids overwriting a fresh
+                # check-in that arrived while the provider was being queried.
+                db.execute(
+                    """UPDATE android_instances SET status=?,runtime_seen_at=NULL,
+                       updated_at=? WHERE id=? AND status='online'
+                       AND (runtime_seen_at IS NULL OR runtime_seen_at<?)""",
+                    (
+                        "error" if state in {"error", "dead", "failed"} else "offline",
+                        timestamp, row["id"], cutoff,
+                    ),
+                )
 
     def execute_ready_tasks(self) -> tuple[list[str], list[str]]:
         """Lease and dispatch only task types with an installed handler."""
