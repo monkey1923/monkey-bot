@@ -301,6 +301,26 @@ class RotationWorkerTests(unittest.TestCase):
         self.assertEqual(task["status"], "completed")
         self.assertEqual(instance["status"], "error")
 
+    def test_recovers_legacy_reserved_task_without_lease_expiry(self):
+        current = datetime.now(timezone.utc).isoformat()
+        with connect(self.db_path) as db:
+            db.execute(
+                """UPDATE rotation_queue SET status='reserved',reserved_at=?,
+                   lease_expires_at=NULL WHERE id='task-1'""",
+                (current,),
+            )
+        worker = RotationWorker(
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path
+        )
+        self.assertEqual(worker.execute_ready_tasks(), ([], []))
+        with connect(self.db_path) as db:
+            task = db.execute(
+                "SELECT status,reserved_at,lease_expires_at FROM rotation_queue WHERE id='task-1'"
+            ).fetchone()
+        self.assertEqual(task["status"], "queued")
+        self.assertIsNone(task["reserved_at"])
+        self.assertIsNone(task["lease_expires_at"])
+
     def test_rejects_concurrency_above_twenty(self):
         with self.assertRaises(ValueError):
             RotationWorker(self.registry, db_path=self.db_path, max_concurrent=21)
