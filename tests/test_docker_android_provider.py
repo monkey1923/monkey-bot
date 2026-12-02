@@ -128,6 +128,26 @@ class DockerAndroidProviderTests(unittest.TestCase):
         create_command = runner.call_args_list[1].args[0]
         self.assertIn("EMULATOR_DEVICE=Samsung Galaxy S10", create_command)
 
+    def test_managed_volume_is_verified_before_attachment(self):
+        runner = Mock(side_effect=[
+            result("account-volume\\n"),
+            result("true|account-123\\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        provider._ensure_managed_volume("account-volume", "account-123")
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_args_list[1].args[0][1:3], ["volume", "inspect"])
+
+    def test_existing_foreign_volume_is_rejected_before_attachment(self):
+        runner = Mock(side_effect=[
+            result("account-volume\\n"),
+            result("true|different-account\\n"),
+        ])
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaisesRegex(ProviderError, "before attachment"):
+            provider._ensure_managed_volume("account-volume", "account-123")
+        self.assertEqual(runner.call_count, 2)
+
     def test_default_image_includes_google_play_store(self):
         provider = DockerAndroidProvider(runner=Mock())
         self.assertEqual(
