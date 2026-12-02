@@ -61,6 +61,8 @@ main control center.
 
 API endpoints:
 
+- `PATCH /api/accounts/{account_id}/plan` — configure daily coverage, opt-in nest building (up to 48), current Queen level, and milestone target (15, 24, 37, or 40).
+- `POST /api/rotation/plan` — generate deduplicated daily tasks for assigned active accounts and upgrade tasks only for accounts selected for nest building or whose recorded Queen level is below target. This creates queue records only; it does not execute gameplay.
 - `POST /api/rotation/queue` — add a task.
 - `GET /api/rotation/queue` — inspect tasks (optional `status_filter`).
 - `POST /api/rotation/reserve` — atomically reserve due tasks within a 1–160
