@@ -160,10 +160,12 @@ class DockerAndroidProviderTests(unittest.TestCase):
         runner.assert_not_called()
 
     def test_managed_container_count_includes_stopped_containers(self):
-        runner = Mock(return_value=result("abc123\ndef456\n"))
-        provider = DockerAndroidProvider(runner=runner)
-        self.assertEqual(provider._managed_container_count(), 2)
-        self.assertIn("--all", runner.call_args.args[0])
+        provider = DockerAndroidProvider(runner=Mock())
+        with patch.object(
+            provider, "_run", return_value=result("abc123\ndef456\n")
+        ) as docker_run:
+            self.assertEqual(provider._managed_container_count(), 2)
+        self.assertIn("--all", docker_run.call_args.args[0])
 
     def test_host_status_exposes_configured_capacity_and_remaining_slots(self):
         provider = DockerAndroidProvider(max_instances=6, runner=Mock(return_value=result("27.5.1\n")))
