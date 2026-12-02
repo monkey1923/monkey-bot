@@ -316,7 +316,8 @@ class DockerAndroidProviderTests(unittest.TestCase):
         self.assertTrue(status["android_boot_completed"])
         self.assertTrue(status["play_store_installed"])
         self.assertTrue(status["ready"])
-        self.assertTrue(status["game_ready"])
+        self.assertTrue(status["play_store_ready"])
+        self.assertFalse(status["game_ready"])
 
     def test_android_status_does_not_claim_game_ready_without_play_store(self):
         runner = Mock(side_effect=[result("1\n"), result("")])
