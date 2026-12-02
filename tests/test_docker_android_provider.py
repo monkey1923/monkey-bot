@@ -1,3 +1,4 @@
+import struct
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
@@ -73,8 +74,9 @@ class DockerAndroidProviderTests(unittest.TestCase):
 
 
     def test_internal_emulator_controls_use_docker_exec_not_physical_phone_adb(self):
+        png_header = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", 1080, 1920)
         screenshot = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout=b"\\x89PNG\\r\\n", stderr=b""
+            args=[], returncode=0, stdout=png_header, stderr=b""
         )
         runner = Mock(side_effect=[
             result(""), result(""), result(""), result(""), result(""), screenshot
@@ -88,12 +90,29 @@ class DockerAndroidProviderTests(unittest.TestCase):
         provider.launch_app(instance_id, "com.example.game")
         image = provider.screenshot(instance_id)
 
-        self.assertTrue(image.startswith(b"\\x89PNG"))
+        self.assertTrue(image.startswith(b"\x89PNG"))
         commands = [call.args[0] for call in runner.call_args_list]
         self.assertTrue(all(command[1:3] == ["exec", instance_id]
                             for command in commands))
         self.assertTrue(all("connect" not in command for command in commands))
         self.assertEqual(commands[0][-3:], ["tap", "100", "200"])
+
+    def test_rejects_malformed_screenshot_data(self):
+        runner = Mock(return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=b"not a png", stderr=b""
+        ))
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaises(ProviderError):
+            provider.screenshot("monkey-android-test-12345678")
+
+    def test_rejects_screenshot_with_unsafe_dimensions(self):
+        png_header = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", 20000, 1920)
+        runner = Mock(return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=png_header, stderr=b""
+        ))
+        provider = DockerAndroidProvider(runner=runner)
+        with self.assertRaises(ProviderError):
+            provider.screenshot("monkey-android-test-12345678")
 
     def test_reads_android_display_metrics_for_ui_calibration(self):
         runner = Mock(side_effect=[
