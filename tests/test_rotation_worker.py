@@ -281,7 +281,8 @@ class RotationWorkerTests(unittest.TestCase):
                     (instance_id, "fake", f"external-{index + 2}", current, current),
                 )
         worker = RotationWorker(
-            self.registry, {"daily": lambda *_: None}, db_path=self.db_path
+            self.registry, {"daily": lambda *_: None}, db_path=self.db_path,
+            max_concurrent=10,
         )
         self.assertEqual(worker.start_due_environments(), [])
         self.assertEqual(self.provider.started, [])
