@@ -4,6 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from .instance_pool import InstancePoolPolicy, PoolSnapshot
+from .database import connect
 from .provider_service import ProviderLifecycleService
 from .providers import (
     AndroidProvider,
@@ -81,3 +83,31 @@ def get_provider_instance_status(instance_id: str):
         return provider_lifecycle.get_status(instance_id)
     except ProviderError as exc:
         _raise_provider_http_error(exc)
+
+
+@router.get("/api/instance-pool")
+def get_instance_pool():
+    """Report registered records separately from real, verified Android capacity."""
+    with connect() as db:
+        rows = db.execute(
+            """SELECT i.id,i.status,i.runtime_seen_at,
+                      p.external_id AS provider_instance_id,
+                      p.simulated AS simulated
+               FROM android_instances i
+               LEFT JOIN provider_resources p ON p.instance_id=i.id
+               ORDER BY i.created_at,i.name"""
+        ).fetchall()
+    snapshot = PoolSnapshot.from_instances([dict(row) for row in rows])
+    return {
+        "registered": snapshot.registered,
+        "registered_capacity": snapshot.registered_capacity,
+        "registered_slots_remaining": snapshot.registered_slots_remaining,
+        "provider_backed": snapshot.provider_backed,
+        "runtime_verified": snapshot.runtime_verified,
+        "rotation_ready": snapshot.rotation_ready,
+        "rotation_target": snapshot.rotation_target,
+        "rotation_slots_remaining": snapshot.rotation_slots_remaining,
+        "default_concurrency": snapshot.default_concurrency,
+        "maximum_concurrency": snapshot.maximum_concurrency,
+        "simulated": snapshot.simulated,
+    }
