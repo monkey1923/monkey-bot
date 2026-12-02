@@ -482,6 +482,32 @@ Mobile Services and test Google sign-in, Play Services, app installation,
 graphics, and persistent login state on one disposable test instance. Do not
 provision the 160-instance rotation pool until that test passes.
 
+#### Automatic host resource reporting
+
+The read-only host reporter at `scripts/provider_host_agent.py` can send
+Docker/KVM and resource metrics to the API every 30 seconds. On the Linux
+Docker/KVM host, configure these environment variables (keep the API token
+private):
+
+```bash
+export MONKEY_BOT_API_URL="https://YOUR-MONKEY-BOT-SERVER"
+export MONKEY_BOT_API_TOKEN="YOUR_API_BEARER_TOKEN"
+export MONKEY_BOT_PROVIDER_NAME="docker-android"
+export MONKEY_BOT_HOST_AGENT_INTERVAL_SECONDS=30
+python3 scripts/provider_host_agent.py
+```
+
+Use the exact provider name registered by the API. For a one-time check, set
+`MONKEY_BOT_HOST_AGENT_ONCE=1`. The reporter only reads host metrics and
+counts containers labelled `com.monkey-bot.managed=true`; it does not create,
+start, stop, or control emulators. It reports degraded when Docker, KVM, or
+resource metrics cannot be verified. Protect the host and API with normal
+network controls; use HTTPS for remote reporting.
+
+Reported resource estimates are planning estimates, not safe concurrency
+benchmarks. Benchmark one emulator and increase gradually before changing
+provider limits.
+
 Provider state can be refreshed without starting or deleting anything via
 `POST /api/instances/provider/reconcile`. This reads each registered provider
 resource and updates the saved lifecycle state. A provider reporting
