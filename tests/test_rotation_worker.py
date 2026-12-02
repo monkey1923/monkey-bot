@@ -90,6 +90,10 @@ class RotationWorkerTests(unittest.TestCase):
     def test_executes_independent_instances_concurrently(self):
         current = datetime.now(timezone.utc).isoformat()
         with connect(self.db_path) as db:
+            db.execute(
+                "UPDATE android_instances SET status='online', runtime_seen_at=?, runtime_verified_at=? WHERE id='instance-1'",
+                (current, current),
+            )
             for index in (2, 3):
                 account_id = f"account-{index}"
                 instance_id = f"instance-{index}"
