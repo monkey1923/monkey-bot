@@ -1,0 +1,202 @@
+"""Self-hosted Docker Android provider using persistent Docker volumes.
+
+This adapter controls emulator containers on a Linux Docker host. It does not
+connect physical phones to the Chromebook. The host must have Docker and KVM.
+The selected image must be tested separately for Google Play Services and
+Ant Legion compatibility before being treated as a game-ready environment.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from typing import Callable
+from uuid import uuid4
+
+from .providers import ProviderCapabilities, ProviderError, ProviderInstance
+
+
+class DockerAndroidProvider:
+    name = "docker-android"
+    capabilities = ProviderCapabilities(
+        persistent_instances=True,
+        start_stop=True,
+        snapshots=False,
+        maximum_instances=None,
+    )
+
+    def __init__(
+        self,
+        *,
+        image: str | None = None,
+        docker_binary: str = "docker",
+        device_profile: str = "Samsung Galaxy S10",
+        kvm_device: str = "/dev/kvm",
+        runner: Callable = subprocess.run,
+    ) -> None:
+        self.image = image or os.getenv(
+            "MONKEY_BOT_ANDROID_IMAGE", "budtmo/docker-android:emulator_14.0"
+        )
+        self.docker_binary = docker_binary
+        self.device_profile = device_profile
+        self.kvm_device = kvm_device
+        self.runner = runner
+
+    def provision(self, *, name: str, region: str | None = None) -> ProviderInstance:
+        if not name.strip():
+            raise ValueError("Instance name must not be blank")
+        if not os.path.exists(self.kvm_device):
+            raise ProviderError(
+                f"KVM device '{self.kvm_device}' is unavailable on this host"
+            )
+        slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:32] or "instance"
+        suffix = uuid4().hex[:8]
+        external_id = f"monkey-android-{slug}-{suffix}"
+        volume_name = f"{external_id}-data"
+
+        self._run(["volume", "create", volume_name])
+        try:
+            self._run([
+                "create",
+                "--name", external_id,
+                "--label", "com.monkey-bot.managed=true",
+                "--label", f"com.monkey-bot.volume={volume_name}",
+                "--device", self.kvm_device,
+                "--shm-size", "2g",
+                "--env", f"EMULATOR_DEVICE={self.device_profile}",
+                "--env", "WEB_VNC=true",
+                "--volume", f"{volume_name}:/home/androidusr",
+                self.image,
+            ])
+        except Exception:
+            try:
+                self._run(["volume", "rm", volume_name])
+            except Exception:
+                pass
+            raise
+        return ProviderInstance(
+            provider=self.name,
+            external_id=external_id,
+            state="created",
+            region=region,
+            endpoint=f"docker://{external_id}",
+            simulated=False,
+        )
+
+    def start(self, external_id: str) -> ProviderInstance:
+        self._validate_id(external_id)
+        self._run(["start", external_id])
+        return self.get_instance(external_id)
+
+    def stop(self, external_id: str) -> ProviderInstance:
+        self._validate_id(external_id)
+        self._run(["stop", external_id])
+        return self.get_instance(external_id)
+
+    def get_instance(self, external_id: str) -> ProviderInstance:
+        self._validate_id(external_id)
+        result = self._run([
+            "inspect", "--format", "{{.State.Status}}", external_id
+        ])
+        state = result.stdout.strip().lower()
+        if not state:
+            raise ProviderError(f"Docker returned no state for '{external_id}'")
+        return ProviderInstance(
+            provider=self.name,
+            external_id=external_id,
+            state=state,
+            endpoint=f"docker://{external_id}",
+            simulated=False,
+        )
+
+    def tap(self, external_id: str, x: int, y: int) -> None:
+        self._validate_coordinate(x)
+        self._validate_coordinate(y)
+        self._adb(external_id, ["shell", "input", "tap", str(x), str(y)])
+
+    def swipe(
+        self, external_id: str, x1: int, y1: int, x2: int, y2: int,
+        duration_ms: int = 400,
+    ) -> None:
+        for coordinate in (x1, y1, x2, y2):
+            self._validate_coordinate(coordinate)
+        if not 50 <= duration_ms <= 60000:
+            raise ValueError("Swipe duration must be between 50 and 60000 ms")
+        self._adb(external_id, [
+            "shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2),
+            str(duration_ms),
+        ])
+
+    def press_key(self, external_id: str, keycode: int) -> None:
+        if not isinstance(keycode, int) or not 0 <= keycode <= 300:
+            raise ValueError("Android keycode must be an integer between 0 and 300")
+        self._adb(external_id, ["shell", "input", "keyevent", str(keycode)])
+
+    def type_text(self, external_id: str, value: str) -> None:
+        # Keep the remote shell command injection-safe. Login credentials and
+        # recovery codes should be entered manually, not stored or automated.
+        if not value or len(value) > 256 or not re.fullmatch(
+            r"[A-Za-z0-9@._+:/ -]+", value
+        ):
+            raise ValueError("Text contains unsupported characters or is too long")
+        encoded = value.replace(" ", "%s")
+        self._adb(external_id, ["shell", "input", "text", encoded])
+
+    def launch_app(self, external_id: str, package_name: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", package_name):
+            raise ValueError("Invalid Android package name")
+        self._adb(external_id, ["shell", "monkey", "-p", package_name, "1"])
+
+    def screenshot(self, external_id: str) -> bytes:
+        self._validate_id(external_id)
+        try:
+            result = self.runner(
+                [self.docker_binary, "exec", external_id, "adb", "exec-out",
+                 "screencap", "-p"],
+                check=True,
+                capture_output=True,
+                text=False,
+                timeout=120,
+            )
+        except FileNotFoundError as exc:
+            raise ProviderError("Docker CLI is not installed on this host") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise ProviderError(f"Android screenshot failed: {detail[:500]}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ProviderError("Android screenshot timed out") from exc
+        if not result.stdout:
+            raise ProviderError("Android screenshot returned no image data")
+        return result.stdout
+
+    def _adb(self, external_id: str, arguments: list[str]) -> None:
+        self._validate_id(external_id)
+        self._run(["exec", external_id, "adb", *arguments])
+
+    @staticmethod
+    def _validate_coordinate(value: int) -> None:
+        if not isinstance(value, int) or not 0 <= value <= 10000:
+            raise ValueError("Screen coordinates must be integers between 0 and 10000")
+
+    def _run(self, arguments: list[str]):
+        try:
+            result = self.runner(
+                [self.docker_binary, *arguments],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except FileNotFoundError as exc:
+            raise ProviderError("Docker CLI is not installed on this host") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or "unknown Docker error").strip()
+            raise ProviderError(f"Docker command failed: {detail[:500]}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ProviderError("Docker command timed out") from exc
+        return result
+
+    @staticmethod
+    def _validate_id(external_id: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", external_id):
+            raise ProviderError("Invalid Docker container identifier")

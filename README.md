@@ -52,7 +52,7 @@ GitHub Actions runs the same test command on pushes and pull requests.
 The rotation planner supports up to 500 saved instance IDs, defaults to 10
 simultaneous reservations, and permits an operator-selected ceiling up to 20.
 The persistent queue stores account/instance task assignments, task type
-(`daily` or `upgrade`), priority (1–10), due time, and lifecycle status.
+(`daily`, `upgrade`, or `rally`), priority (1–10), due time, and lifecycle status.
 The browser interface is available at `/rotation.html` and is linked from the
 main control center.
 
@@ -176,3 +176,63 @@ Bearer-token authentication protects API data routes and API documentation. This
 ## License
 
 GNU General Public License v3.0 (GPL-3.0).
+
+
+## Provider-neutral Android instance pool foundation
+
+The pool policy is explicit: up to **500 registered instance records**, a target of
+**160 real Android environments** in the rotation pool, and a default of **10**
+simultaneous workers (operator-configurable up to **20**). These are separate
+numbers: registered records are not proof that Android environments exist.
+
+`app/providers.py` defines the provider adapter contract for provisioning,
+starting, stopping, and checking persistent Android environments. A real
+provider adapter must be implemented against that provider's documented API.
+No provider credentials or account passwords belong in the registry.
+
+The included `SimulatedAndroidProvider` is only an in-memory test double. It
+explicitly reports `simulated=true`, has zero real capacity, and must never be
+counted as a usable Android environment. `app/instance_pool.py` counts an instance as rotation-ready only when it
+has a real provider resource and has passed an Android runtime check-in at
+least once. A verified environment may be stopped between jobs and remains
+in the persistent rotation pool. The separate online-now count measures
+environments currently running. Planned records, simulated instances, and
+unverified hosts never count as usable capacity.
+
+**Current limitation:** the provider contract and an experimental
+self-hosted Docker adapter are implemented, but no real Linux host has yet
+been connected or tested. The adapter can create individual containers on a
+user-managed Docker/KVM host; it does not automatically create 500 Android
+environments, provide free cloud capacity, or execute Ant Legion game tasks.
+A compatible image and a real host must be validated before any instance is
+counted as usable capacity. Development and remote operation do not require
+physical phones to remain connected to the Chromebook.
+
+
+### Self-hosted Docker Android provider (experimental)
+
+A self-hosted Linux host can opt in to the Docker lifecycle adapter by setting
+`MONKEY_BOT_ENABLE_DOCKER_ANDROID=1`. The adapter creates one container and
+one named data volume per registered instance, passes through the host KVM
+device, and mounts the volume at the emulator's persistent data directory.
+Start/stop operations retain the container and volume; they do not delete the
+Android profile. No ADB or VNC port is published to the host by this adapter.
+The adapter's tap/swipe/key/text/screenshot methods use `docker exec` to
+control the emulator from inside its container. They do not connect a physical
+phone to the Chromebook.
+
+Set `MONKEY_BOT_ANDROID_IMAGE` to override the default image
+(`budtmo/docker-android:emulator_14.0`). The host must have Docker, a Linux
+kernel with accessible `/dev/kvm`, and enough memory and storage for the
+selected number of running emulators and persistent profiles.
+
+**Game compatibility is not verified.** The standard public Docker-Android
+images are intended for emulator/testing workflows; Google Play Store support
+is not listed as available in the normal images. Before using this provider
+for Ant Legion, select a legally obtained image with the required Google
+Mobile Services and test Google sign-in, Play Services, app installation,
+graphics, and persistent login state on one disposable test instance. Do not
+provision the 160-instance rotation pool until that test passes.
+
+The Docker provider is an optional self-hosted runtime, not a free cloud host.
+It uses the compute and storage of the Linux machine where Docker runs.

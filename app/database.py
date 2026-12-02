@@ -21,7 +21,20 @@ CREATE TABLE IF NOT EXISTS android_instances (
  status TEXT NOT NULL DEFAULT 'planned'
  CHECK(status IN ('planned','provisioning','online','offline','error')),
  endpoint TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT
+ last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT,
+ runtime_verified_at TEXT
+);
+CREATE TABLE IF NOT EXISTS provider_resources (
+ instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
+ provider_name TEXT NOT NULL,
+ external_id TEXT NOT NULL,
+ provider_state TEXT NOT NULL,
+ region TEXT,
+ endpoint TEXT,
+ simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0,1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(provider_name, external_id)
 );
 CREATE TABLE IF NOT EXISTS assignments (
  id TEXT PRIMARY KEY,
@@ -49,7 +62,7 @@ CREATE TABLE IF NOT EXISTS rotation_queue (
  id TEXT PRIMARY KEY,
  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
  instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
- task_type TEXT NOT NULL DEFAULT 'daily' CHECK(task_type IN ('daily','upgrade')),
+ task_type TEXT NOT NULL DEFAULT 'daily' CHECK(task_type IN ('daily','upgrade','rally')),
  priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 10),
  status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','reserved','paused','completed')),
  due_at TEXT NOT NULL,
@@ -87,6 +100,42 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN heartbeat_token_hash TEXT')
         if 'runtime_seen_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
+        if 'runtime_verified_at' not in columns:
+            connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_verified_at TEXT')
         queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
         if 'lease_expires_at' not in queue_columns:
             connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')
+        queue_definition = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='rotation_queue'"
+        ).fetchone()['sql']
+        if "'rally'" not in queue_definition:
+            # SQLite cannot alter a CHECK constraint in place. Rebuild the queue
+            # table while preserving every queued task and its lease metadata.
+            connection.execute("""CREATE TABLE rotation_queue_new (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+                task_type TEXT NOT NULL DEFAULT 'daily'
+                    CHECK(task_type IN ('daily','upgrade','rally')),
+                priority INTEGER NOT NULL DEFAULT 3 CHECK(priority BETWEEN 1 AND 10),
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK(status IN ('queued','reserved','paused','completed')),
+                due_at TEXT NOT NULL,
+                reserved_at TEXT,
+                lease_expires_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""")
+            connection.execute("""INSERT INTO rotation_queue_new
+                (id,account_id,instance_id,task_type,priority,status,due_at,
+                 reserved_at,lease_expires_at,created_at,updated_at)
+                SELECT id,account_id,instance_id,task_type,priority,status,due_at,
+                       reserved_at,lease_expires_at,created_at,updated_at
+                FROM rotation_queue""")
+            connection.execute("DROP TABLE rotation_queue")
+            connection.execute("ALTER TABLE rotation_queue_new RENAME TO rotation_queue")
+            connection.execute("""CREATE INDEX IF NOT EXISTS rotation_queue_due
+                ON rotation_queue(status,due_at,priority DESC,created_at)""")
+            connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
+                ON rotation_queue(account_id,instance_id,task_type)
+                WHERE status IN ('queued','reserved','paused')""")

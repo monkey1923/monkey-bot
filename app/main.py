@@ -17,6 +17,10 @@ from .maintenance import reconcile_stale_instances
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
+from .provider_api import router as provider_router
+from .instance_pool import InstancePoolPolicy
+app.include_router(provider_router)
+
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
     # Keep health public for uptime checks; protect all data APIs and API docs.
@@ -67,7 +71,7 @@ class AssignmentCreate(BaseModel):
 class RotationQueueCreate(BaseModel):
     account_id: str
     instance_id: str
-    task_type: Literal['daily', 'upgrade'] = 'daily'
+    task_type: Literal['daily', 'upgrade', 'rally'] = 'daily'
     priority: int = Field(default=3, ge=1, le=10)
     due_at: str | None = Field(default=None, max_length=40)
 
@@ -284,6 +288,10 @@ def create_instance(payload: InstanceCreate):
     if not record['name']:
         raise HTTPException(422, 'name must not be blank')
     with connect() as db:
+        capacity = InstancePoolPolicy().registered_capacity
+        current_count = db.execute('SELECT COUNT(*) FROM android_instances').fetchone()[0]
+        if current_count >= capacity:
+            raise HTTPException(409, f'Instance registry is full ({capacity} maximum)')
         db.execute('''INSERT INTO android_instances(id,name,provider,region,status,endpoint,created_at,updated_at)
                       VALUES(:id,:name,:provider,:region,:status,:endpoint,:created_at,:updated_at)''', record)
     return record
@@ -364,9 +372,12 @@ def instance_runtime_heartbeat(instance_id: str, request: Request):
         stored_hash = instance['heartbeat_token_hash']
         if not stored_hash or not hmac.compare_digest(token_hash, stored_hash):
             raise HTTPException(401, 'Missing or invalid instance bearer token')
-        db.execute('UPDATE android_instances SET runtime_seen_at=?,updated_at=? WHERE id=?',
-                   (checked_in_at, checked_in_at, instance_id))
-        updated = db.execute('SELECT id,name,runtime_seen_at FROM android_instances WHERE id=?',
+        db.execute('''UPDATE android_instances
+                      SET runtime_seen_at=?,runtime_verified_at=?,updated_at=?
+                      WHERE id=?''',
+                   (checked_in_at, checked_in_at, checked_in_at, instance_id))
+        updated = db.execute('''SELECT id,name,runtime_seen_at,runtime_verified_at
+                                 FROM android_instances WHERE id=?''',
                              (instance_id,)).fetchone()
     return dict(updated)
 

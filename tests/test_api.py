@@ -370,6 +370,12 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(diagnostic['runtime_health'], 'verified')
         self.assertIsNotNone(diagnostic['runtime_age_seconds'])
         self.assertNotIn('heartbeat_token_hash', diagnostic)
+        with sqlite3.connect(os.environ['MONKEY_BOT_DB']) as db:
+            verified_at = db.execute(
+                'SELECT runtime_verified_at FROM android_instances WHERE id=?',
+                (instance['id'],)
+            ).fetchone()[0]
+        self.assertIsNotNone(verified_at)
 
 if __name__ == '__main__':
     unittest.main()
