@@ -76,3 +76,89 @@ class ReconcileStaleInstancesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class HealthMonitorSchedulerTests(unittest.TestCase):
+    def test_rejects_invalid_intervals(self):
+        from app.maintenance import HealthMonitorScheduler
+        for value in (14, 3601):
+            with self.assertRaises(ValueError):
+                HealthMonitorScheduler(interval_seconds=value)
+        for value in (29, 86401):
+            with self.assertRaises(ValueError):
+                HealthMonitorScheduler(stale_after_seconds=value)
+
+    def test_start_runs_immediately_and_stop_is_clean(self):
+        import threading
+        from app.maintenance import HealthMonitorScheduler
+        completed = threading.Event()
+        calls = []
+
+        def scan(*, stale_after_seconds):
+            calls.append(stale_after_seconds)
+            completed.set()
+            return {"status": "ok", "alerts_created": 0}
+
+        scheduler = HealthMonitorScheduler(
+            interval_seconds=15, stale_after_seconds=90, scan_fn=scan
+        )
+        self.assertTrue(scheduler.start())
+        self.assertTrue(completed.wait(2))
+        self.assertTrue(scheduler.stop(timeout_seconds=2))
+        snapshot = scheduler.snapshot()
+        self.assertEqual(calls, [90])
+        self.assertEqual(snapshot["runs"], 1)
+        self.assertEqual(snapshot["last_result"]["status"], "ok")
+        self.assertIsNone(snapshot["last_error"])
+        self.assertFalse(snapshot["running"])
+
+    def test_start_is_idempotent_while_thread_is_running(self):
+        import threading
+        from app.maintenance import HealthMonitorScheduler
+        entered = threading.Event()
+        release = threading.Event()
+
+        def scan(*, stale_after_seconds):
+            entered.set()
+            release.wait(2)
+            return {"status": "ok"}
+
+        scheduler = HealthMonitorScheduler(scan_fn=scan)
+        self.assertTrue(scheduler.start())
+        self.assertTrue(entered.wait(2))
+        self.assertFalse(scheduler.start())
+        release.set()
+        self.assertTrue(scheduler.stop(timeout_seconds=2))
+        self.assertEqual(scheduler.snapshot()["runs"], 1)
+
+    def test_scan_error_is_recorded_and_loop_continues(self):
+        from app.maintenance import HealthMonitorScheduler
+
+        class ControlledStop:
+            def __init__(self):
+                self.wait_calls = 0
+
+            def is_set(self):
+                return False
+
+            def wait(self, _seconds):
+                self.wait_calls += 1
+                return self.wait_calls >= 2
+
+        calls = []
+
+        def scan(*, stale_after_seconds):
+            calls.append(stale_after_seconds)
+            if len(calls) == 1:
+                raise RuntimeError("temporary database issue")
+            return {"status": "ok"}
+
+        scheduler = HealthMonitorScheduler(scan_fn=scan)
+        scheduler._stop = ControlledStop()
+        scheduler._run_loop()
+        snapshot = scheduler.snapshot()
+        self.assertEqual(calls, [300, 300])
+        self.assertEqual(snapshot["runs"], 2)
+        self.assertEqual(snapshot["last_result"], {"status": "ok"})
+        self.assertIsNone(snapshot["last_error"])
