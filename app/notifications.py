@@ -18,6 +18,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def enqueue_notification_record(
+    db, *, event_key: str, severity: str, title: str, message: str
+) -> dict:
+    """Insert an event notification in the caller's transaction, idempotently."""
+    current = _now()
+    notification_id = str(uuid4())
+    db.execute(
+        """INSERT INTO notification_outbox
+           (id,event_key,severity,title,message,status,attempt_count,
+            available_at,created_at,updated_at)
+           VALUES(?,?,?,?,?,'pending',0,?,?,?)
+           ON CONFLICT(event_key) DO NOTHING""",
+        (notification_id, event_key.strip(), severity, title.strip(),
+         message.strip(), current, current, current),
+    )
+    row = db.execute(
+        "SELECT * FROM notification_outbox WHERE event_key=?",
+        (event_key.strip(),),
+    ).fetchone()
+    result = dict(row)
+    result["created"] = result["id"] == notification_id
+    return result
+
+
 class NotificationCreate(BaseModel):
     event_key: str = Field(min_length=1, max_length=160)
     severity: str = Field(default="info", pattern="^(info|success|warning|error)$")
@@ -28,24 +52,11 @@ class NotificationCreate(BaseModel):
 @router.post("", status_code=201)
 def enqueue_notification(payload: NotificationCreate):
     """Queue one idempotent in-app notification; no external delivery is attempted."""
-    current = _now()
-    notification_id = str(uuid4())
     with connect() as db:
-        db.execute(
-            """INSERT INTO notification_outbox
-               (id,event_key,severity,title,message,status,attempt_count,
-                available_at,created_at,updated_at)
-               VALUES(?,?,?,?,?,'pending',0,?,?,?)
-               ON CONFLICT(event_key) DO NOTHING""",
-            (notification_id, payload.event_key.strip(), payload.severity,
-             payload.title.strip(), payload.message.strip(), current, current, current),
+        result = enqueue_notification_record(
+            db, event_key=payload.event_key, severity=payload.severity,
+            title=payload.title, message=payload.message,
         )
-        row = db.execute(
-            "SELECT * FROM notification_outbox WHERE event_key=?",
-            (payload.event_key.strip(),),
-        ).fetchone()
-    result = dict(row)
-    result["created"] = result["id"] == notification_id
     return result
 
 
