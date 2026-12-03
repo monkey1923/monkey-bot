@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
+from .notifications import router as notifications_router
 from .maintenance import reconcile_stale_instances
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
@@ -26,6 +27,7 @@ app = FastAPI(title='Monkey Bot API', version='0.4.0')
 from .provider_api import router as provider_router
 from .instance_pool import InstancePoolPolicy
 app.include_router(provider_router)
+app.include_router(notifications_router)
 
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
