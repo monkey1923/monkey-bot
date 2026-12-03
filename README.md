@@ -25,7 +25,7 @@ The current core includes:
 
 The host heartbeat and Android runtime heartbeat are intentionally separate: a host check-in does not verify that Android itself is running. Neither heartbeat client controls the game.
 
-**Still not implemented or verified:** a compatible production Android host, 500 persistent provisioned Android profiles, 160 real simultaneous emulator sessions, Ant Legion sign-in, verified game-screen recognition/OCR, and working daily collection, training, Queen-upgrade, or rally handlers. The provider lifecycle adapter and bounded rotation worker are implemented as development foundations, but no live host or game session has been verified. Per-instance VPN integration and scheduling/notification workers are also outstanding. No cloud capacity is provisioned automatically.
+**Still not implemented or verified:** a compatible production Android host, 500 persistent provisioned Android profiles, 160 real simultaneous emulator sessions, Ant Legion sign-in, verified game-screen recognition/OCR, and working daily collection, training, Queen-upgrade, or rally handlers. The provider lifecycle adapter and bounded rotation worker are implemented as development foundations, but no live host or game session has been verified. Per-instance VPN integration and external notification delivery are outstanding. An opt-in background heartbeat monitor and in-app notification center are implemented; queued alerts are not sent by push, SMS, or email. No cloud capacity is provisioned automatically.
 
 ## Run locally
 
@@ -526,3 +526,18 @@ instance and do not overwrite that instance's last saved state.
 
 The Docker provider is an optional self-hosted runtime, not a free cloud host.
 It uses the compute and storage of the Linux machine where Docker runs.
+
+
+### In-app notifications and background heartbeat monitor
+
+The authenticated notification API stores idempotent in-app alerts in the SQLite outbox. The main dashboard displays the latest 100 records, shows unread counts, and allows individual notifications to be marked read. These records are not external deliveries: no email, SMS, or push provider is configured, and pending records are not marked delivered.
+
+The health monitor independently checks host-agent and Android-runtime heartbeat timestamps and queues an alert when either signal exceeds its stale threshold. It is observational only and never restarts an instance. It is disabled by default; enable it explicitly with:
+
+```bash
+export MONKEY_BOT_ENABLE_HEALTH_MONITOR=1
+export MONKEY_BOT_HEALTH_INTERVAL_SECONDS=60
+export MONKEY_BOT_HEALTH_STALE_AFTER_SECONDS=300
+```
+
+The interval must be 15–3600 seconds and the stale threshold 30–86400 seconds. Monitor status is available from the authenticated dashboard and GET /api/maintenance/health-monitor; POST /api/maintenance/health-scan performs a one-time scan. A scan only queues in-app records. Keep the feature disabled until the service is deployed with a persistent database and monitored operationally.
