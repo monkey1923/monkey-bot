@@ -431,6 +431,11 @@ def create_recovery_request(payload: RecoveryRequestCreate):
         )
         row = db.execute('SELECT * FROM recovery_requests WHERE id=?',
                          (request_id,)).fetchone()
+        enqueue_notification_record(
+            db, event_key=f"recovery:{request_id}:created", severity="warning",
+            title="Instance recovery review requested",
+            message=f"Instance {payload.instance_id}: {payload.reason.strip()}",
+        )
     return {**dict(row), 'duplicate': False, 'execution_started': False}
 
 
@@ -475,6 +480,12 @@ def review_recovery_request(request_id: str, payload: RecoveryReview):
         )
         updated = db.execute('SELECT * FROM recovery_requests WHERE id=?',
                               (request_id,)).fetchone()
+        enqueue_notification_record(
+            db, event_key=f"recovery:{request_id}:reviewed:{payload.status}",
+            severity="success" if payload.status == "approved" else "info",
+            title="Instance recovery request reviewed",
+            message=f"Recovery request for instance {row['instance_id']} was {payload.status} by {payload.reviewed_by.strip()}. No restart was executed.",
+        )
     return {**dict(updated), 'execution_started': False,
             'note': 'Review recorded. Provider restart execution is not implemented.'}
 

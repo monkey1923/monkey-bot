@@ -115,6 +115,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(second.status_code, 201)
         self.assertTrue(second.json()['duplicate'])
         self.assertEqual(first.json()['id'], second.json()['id'])
+        queued = self.client.get('/api/notifications').json()
+        recovery_created = [
+            item for item in queued
+            if item['event_key'] == f"recovery:{first.json()['id']}:created"
+        ]
+        self.assertEqual(len(recovery_created), 1)
+        self.assertEqual(recovery_created[0]['severity'], 'warning')
         reviewed = self.client.patch(
             '/api/recovery/requests/' + first.json()['id'],
             json={'status': 'approved', 'reviewed_by': 'operator'}
@@ -122,6 +129,14 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(reviewed.status_code, 200)
         self.assertFalse(reviewed.json()['execution_started'])
         self.assertIn('not implemented', reviewed.json()['note'])
+        notices = self.client.get('/api/notifications').json()
+        review_notices = [
+            item for item in notices
+            if item['event_key'] == f"recovery:{first.json()['id']}:reviewed:approved"
+        ]
+        self.assertEqual(len(review_notices), 1)
+        self.assertEqual(review_notices[0]['severity'], 'success')
+        self.assertIn('No restart was executed', review_notices[0]['message'])
         self.assertEqual(self.client.get('/api/recovery/requests').status_code, 200)
 
     def test_recovery_request_limit_is_three_per_instance_in_thirty_minutes(self):
