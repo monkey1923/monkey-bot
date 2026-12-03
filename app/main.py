@@ -319,6 +319,10 @@ def update_showdown_progress_batch(
             if found != instance_ids:
                 raise HTTPException(404, 'One or more Android instances were not found')
         for item, nest_id in zip(payload.nests, nest_ids):
+            prior = db.execute(
+                'SELECT points FROM showdown_nest_progress WHERE event_id=? AND nest_id=?',
+                (event_id, nest_id),
+            ).fetchone()
             db.execute(
                 """INSERT INTO showdown_nest_progress
                    (event_id,nest_id,instance_id,points,last_quest,updated_at)
@@ -330,6 +334,14 @@ def update_showdown_progress_batch(
                 (event_id, nest_id, item.instance_id, item.points,
                  item.last_quest.strip() if item.last_quest else None, current),
             )
+            if item.points >= event['target_points'] and (
+                prior is None or prior['points'] < event['target_points']
+            ):
+                enqueue_notification_record(
+                    db, event_key=f"showdown:{event_id}:nest:{nest_id}:target-met",
+                    severity="success", title="Showdown nest target reached",
+                    message=f"Nest {nest_id} reached {event['target_points']:,} points.",
+                )
         summary = db.execute(
             """SELECT COUNT(*) AS tracked_nests,
                       SUM(CASE WHEN points>=? THEN 1 ELSE 0 END) AS completed_nests,
