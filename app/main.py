@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
 from .notifications import enqueue_notification_record, router as notifications_router
-from .maintenance import reconcile_stale_instances, scan_instance_health
+from .maintenance import (reconcile_stale_instances, scan_instance_health, HealthMonitorScheduler)
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
 from .rotation_runner import RotationWorkerScheduler
@@ -63,52 +63,63 @@ def run_health_scan(stale_after_seconds: int = 300):
 
 
 rotation_scheduler: RotationWorkerScheduler | None = None
+health_monitor_scheduler: HealthMonitorScheduler | None = None
 
 
 @app.on_event('startup')
 def startup():
-    global rotation_scheduler
+    global rotation_scheduler, health_monitor_scheduler
     initialize_database()
     enabled = os.getenv('MONKEY_BOT_ENABLE_ROTATION_WORKER', '').strip().lower()
-    if enabled not in {'1', 'true', 'yes'}:
-        return
-    try:
-        max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '160'))
-        interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
-        stop_after_task = os.getenv('MONKEY_BOT_STOP_AFTER_TASK', '0').strip().lower() in {'1', 'true', 'yes'}
-        handlers = {}
-        observation_enabled = os.getenv(
-            'MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER', ''
-        ).strip().lower() in {'1', 'true', 'yes'}
-        if observation_enabled:
-            # Signatures are supplied by the operator from real screen evidence;
-            # no guessed Ant Legion labels or coordinates are bundled.
-            signatures = load_screen_signatures(
-                os.getenv('MONKEY_BOT_SCREEN_SIGNATURES', '')
+    if enabled in {'1', 'true', 'yes'}:
+        try:
+            max_concurrent = int(os.getenv('MONKEY_BOT_ROTATION_MAX_CONCURRENT', '160'))
+            interval_seconds = int(os.getenv('MONKEY_BOT_ROTATION_INTERVAL_SECONDS', '15'))
+            stop_after_task = os.getenv('MONKEY_BOT_STOP_AFTER_TASK', '0').strip().lower() in {'1', 'true', 'yes'}
+            handlers = {}
+            observation_enabled = os.getenv(
+                'MONKEY_BOT_ENABLE_DAILY_OBSERVATION_HANDLER', ''
+            ).strip().lower() in {'1', 'true', 'yes'}
+            if observation_enabled:
+                signatures = load_screen_signatures(os.getenv('MONKEY_BOT_SCREEN_SIGNATURES', ''))
+                handlers = build_observation_handlers(ScreenStateRecognizer(signatures))
+            worker = RotationWorker(provider_registry, handlers=handlers,
+                max_concurrent=max_concurrent, stop_after_task=stop_after_task)
+            rotation_scheduler = RotationWorkerScheduler(worker, interval_seconds=interval_seconds)
+            rotation_scheduler.start()
+        except ValueError as exc:
+            raise RuntimeError(f'Invalid rotation worker configuration: {exc}') from exc
+
+    health_enabled = os.getenv('MONKEY_BOT_ENABLE_HEALTH_MONITOR', '').strip().lower()
+    if health_enabled in {'1', 'true', 'yes'}:
+        try:
+            health_monitor_scheduler = HealthMonitorScheduler(
+                interval_seconds=int(os.getenv('MONKEY_BOT_HEALTH_INTERVAL_SECONDS', '60')),
+                stale_after_seconds=int(os.getenv('MONKEY_BOT_HEALTH_STALE_AFTER_SECONDS', '300')),
             )
-            handlers = build_observation_handlers(
-                ScreenStateRecognizer(signatures)
-            )
-        worker = RotationWorker(
-            provider_registry, handlers=handlers,
-            max_concurrent=max_concurrent, stop_after_task=stop_after_task,
-        )
-        rotation_scheduler = RotationWorkerScheduler(
-            worker, interval_seconds=interval_seconds
-        )
-    except ValueError as exc:
-        raise RuntimeError(f'Invalid rotation worker configuration: {exc}') from exc
-    rotation_scheduler.start()
+        except ValueError as exc:
+            raise RuntimeError(f'Invalid health monitor configuration: {exc}') from exc
+        health_monitor_scheduler.start()
 
 
 @app.on_event('shutdown')
 def shutdown():
-    global rotation_scheduler
+    global rotation_scheduler, health_monitor_scheduler
     if rotation_scheduler is not None:
-        stopped = rotation_scheduler.stop(timeout_seconds=10)
-        if not stopped:
+        if not rotation_scheduler.stop(timeout_seconds=10):
             raise RuntimeError('Rotation worker did not stop within 10 seconds')
         rotation_scheduler = None
+    if health_monitor_scheduler is not None:
+        if not health_monitor_scheduler.stop(timeout_seconds=10):
+            raise RuntimeError('Health monitor did not stop within 10 seconds')
+        health_monitor_scheduler = None
+
+
+@app.get('/api/maintenance/health-monitor')
+def health_monitor_status():
+    if health_monitor_scheduler is None:
+        return {'enabled': False, 'running': False}
+    return health_monitor_scheduler.snapshot()
 
 
 @app.get('/api/rotation/worker')
