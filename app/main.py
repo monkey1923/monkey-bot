@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
 from .notifications import enqueue_notification_record, router as notifications_router
-from .maintenance import reconcile_stale_instances
+from .maintenance import reconcile_stale_instances, scan_instance_health
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
 from .rotation_runner import RotationWorkerScheduler
@@ -52,6 +52,15 @@ async def require_api_token(request: Request, call_next):
         if not hmac.compare_digest(supplied, expected):
             return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
     return await call_next(request)
+
+@app.post('/api/maintenance/health-scan')
+def run_health_scan(stale_after_seconds: int = 300):
+    """Manually scan host and Android-runtime heartbeats and queue alerts."""
+    try:
+        return scan_instance_health(stale_after_seconds=stale_after_seconds)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
 
 rotation_scheduler: RotationWorkerScheduler | None = None
 
