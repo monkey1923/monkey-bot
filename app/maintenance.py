@@ -95,3 +95,69 @@ def scan_instance_health(stale_after_seconds: int = 300, db_path=None):
         "alerts": alerts,
         "note": "Manual scan only; no background schedule or restart action is enabled.",
     }
+
+
+class HealthMonitorScheduler:
+    """Run heartbeat scans periodically on one daemon thread."""
+
+    def __init__(self, *, interval_seconds=60, stale_after_seconds=300, scan_fn=None):
+        import threading
+        if not 15 <= interval_seconds <= 3600:
+            raise ValueError("health interval_seconds must be between 15 and 3600")
+        if not 30 <= stale_after_seconds <= 86400:
+            raise ValueError("stale_after_seconds must be between 30 and 86400")
+        self.interval_seconds = interval_seconds
+        self.stale_after_seconds = stale_after_seconds
+        self._scan_fn = scan_fn or scan_instance_health
+        self._stop = threading.Event()
+        self._thread = None
+        self._lock = threading.Lock()
+        self._runs = 0
+        self._last_run_at = None
+        self._last_result = None
+        self._last_error = None
+
+    def start(self):
+        import threading
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return False
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run_loop,
+                name="monkey-bot-health-monitor", daemon=True)
+            self._thread.start()
+            return True
+
+    def stop(self, *, timeout_seconds=10.0):
+        with self._lock:
+            thread = self._thread
+            self._stop.set()
+        if thread is None:
+            return True
+        thread.join(timeout=max(0.0, timeout_seconds))
+        return not thread.is_alive()
+
+    def snapshot(self):
+        with self._lock:
+            return {"enabled": True,
+                "running": self._thread is not None and self._thread.is_alive(),
+                "interval_seconds": self.interval_seconds,
+                "stale_after_seconds": self.stale_after_seconds,
+                "runs": self._runs, "last_run_at": self._last_run_at,
+                "last_result": self._last_result, "last_error": self._last_error}
+
+    def _run_loop(self):
+        while not self._stop.is_set():
+            try:
+                result = self._scan_fn(stale_after_seconds=self.stale_after_seconds)
+                error = None
+            except Exception as exc:
+                result = None
+                error = f"{type(exc).__name__}: {exc}"
+            with self._lock:
+                self._runs += 1
+                self._last_run_at = datetime.now(timezone.utc).isoformat()
+                self._last_result = result
+                self._last_error = error
+            if self._stop.wait(self.interval_seconds):
+                break
