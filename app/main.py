@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
 from .database import connect, initialize_database
-from .notifications import router as notifications_router
+from .notifications import enqueue_notification_record, router as notifications_router
 from .maintenance import reconcile_stale_instances
 from .provider_api import provider_registry
 from .rotation_worker import RotationWorker
@@ -228,6 +228,11 @@ def create_showdown_event(payload: ShowdownEventCreate):
             (event_id, payload.name.strip(), starts.isoformat(), ends.isoformat(), current, current)
         )
         row = db.execute('SELECT * FROM showdown_events WHERE id=?', (event_id,)).fetchone()
+        enqueue_notification_record(
+            db, event_key=f"showdown:{event_id}:created", severity="success",
+            title="Showdown tracker created",
+            message=f"{payload.name.strip()} is ready for seven-day tracking. Target: 2,400 points per nest.",
+        )
     return {**dict(row), 'board_control': 'R4-managed; Monkey Bot does not claim or clear quests'}
 
 
@@ -259,6 +264,10 @@ def update_showdown_nest_progress(
             'SELECT id FROM android_instances WHERE id=?', (payload.instance_id,)
         ).fetchone():
             raise HTTPException(404, 'Android instance not found')
+        prior = db.execute(
+            'SELECT points FROM showdown_nest_progress WHERE event_id=? AND nest_id=?',
+            (event_id, nest_id.strip()[:120]),
+        ).fetchone()
         db.execute(
             """INSERT INTO showdown_nest_progress
                (event_id,nest_id,instance_id,points,last_quest,updated_at)
@@ -269,6 +278,14 @@ def update_showdown_nest_progress(
             (event_id, nest_id.strip()[:120], payload.instance_id, payload.points,
              payload.last_quest.strip() if payload.last_quest else None, current)
         )
+        if payload.points >= event['target_points'] and (
+            prior is None or prior['points'] < event['target_points']
+        ):
+            enqueue_notification_record(
+                db, event_key=f"showdown:{event_id}:nest:{nest_id.strip()[:120]}:target-met",
+                severity="success", title="Showdown nest target reached",
+                message=f"Nest {nest_id.strip()[:120]} reached {event['target_points']:,} points.",
+            )
         row = db.execute(
             """SELECT p.*,CASE WHEN p.points>=e.target_points THEN 1 ELSE 0 END AS target_met,
                       MAX(e.target_points-p.points,0) AS points_remaining
@@ -302,6 +319,10 @@ def update_showdown_progress_batch(
             if found != instance_ids:
                 raise HTTPException(404, 'One or more Android instances were not found')
         for item, nest_id in zip(payload.nests, nest_ids):
+            prior = db.execute(
+                'SELECT points FROM showdown_nest_progress WHERE event_id=? AND nest_id=?',
+                (event_id, nest_id),
+            ).fetchone()
             db.execute(
                 """INSERT INTO showdown_nest_progress
                    (event_id,nest_id,instance_id,points,last_quest,updated_at)
@@ -313,6 +334,14 @@ def update_showdown_progress_batch(
                 (event_id, nest_id, item.instance_id, item.points,
                  item.last_quest.strip() if item.last_quest else None, current),
             )
+            if item.points >= event['target_points'] and (
+                prior is None or prior['points'] < event['target_points']
+            ):
+                enqueue_notification_record(
+                    db, event_key=f"showdown:{event_id}:nest:{nest_id}:target-met",
+                    severity="success", title="Showdown nest target reached",
+                    message=f"Nest {nest_id} reached {event['target_points']:,} points.",
+                )
         summary = db.execute(
             """SELECT COUNT(*) AS tracked_nests,
                       SUM(CASE WHEN points>=? THEN 1 ELSE 0 END) AS completed_nests,
