@@ -153,6 +153,28 @@ CREATE INDEX IF NOT EXISTS recovery_requests_instance_recent
 CREATE UNIQUE INDEX IF NOT EXISTS rotation_queue_one_open_item
  ON rotation_queue(account_id, instance_id, task_type)
  WHERE status IN ('queued','reserved','paused');
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+ id TEXT PRIMARY KEY,
+ event_key TEXT NOT NULL UNIQUE,
+ severity TEXT NOT NULL DEFAULT 'info'
+   CHECK(severity IN ('info','success','warning','error')),
+ title TEXT NOT NULL,
+ message TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending'
+   CHECK(status IN ('pending','delivered','failed')),
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+ available_at TEXT NOT NULL,
+ last_error TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ delivered_at TEXT,
+ read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS notification_outbox_pending
+ ON notification_outbox(status,available_at,created_at);
+CREATE INDEX IF NOT EXISTS notification_outbox_unread
+ ON notification_outbox(read_at,created_at DESC);
 """
 
 def database_path() -> Path:
