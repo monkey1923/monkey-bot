@@ -133,6 +133,19 @@ class NestTaskQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.snapshot()["active_dispatched"], 0)
         self.assertEqual(self.queue.snapshot()["needs_review"], 1)
 
+
+    def test_needs_review_filter_returns_only_flagged_dispatched_tasks(self):
+        self.add("active", "nest-a", 10)
+        self.add("review", "nest-b", 9)
+        self.assertTrue(self.queue.mark_dispatched("active"))
+        self.assertTrue(self.queue.mark_dispatched("review"))
+        self.assertTrue(self.queue.mark_needs_review("review"))
+        rows = self.queue.list_tasks(state="needs_review")
+        self.assertEqual([row["task_id"] for row in rows], ["review"])
+        self.assertEqual(rows[0]["state"], "dispatched")
+        self.assertEqual(rows[0]["status"], "needs_review")
+        self.assertEqual(len(self.queue.list_tasks(state="dispatched")), 2)
+
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
         self.assertTrue(self.queue.cancel("task"))
