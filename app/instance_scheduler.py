@@ -281,6 +281,27 @@ class InstanceScheduler:
             """, (now, now)).rowcount
             return starting + orphaned
 
+    def recover_orphaned(self, instance_id: str, expected_host_id: str,
+                         host_confirmed_stopped: bool = False) -> bool:
+        """Requeue an orphan only after an operator confirms its old guest is stopped.
+
+        This is an administrative recovery operation. It deliberately requires
+        the expected former host ID to avoid clearing a newer assignment.
+        """
+        self._validate_id(instance_id, "instance_id")
+        self._validate_id(expected_host_id, "expected_host_id")
+        if not host_confirmed_stopped:
+            raise ValueError("host stop confirmation is required")
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET state='queued', host_id=NULL, lease_token=NULL,
+                    lease_expires=NULL, updated_at=?,
+                    last_error='operator confirmed previous host stopped; requeued'
+                WHERE instance_id=? AND state='orphaned' AND host_id=?
+            """, (self.clock(), instance_id, expected_host_id))
+            return cur.rowcount == 1
+
     def snapshot(self) -> dict[str, Any]:
         with self._connect() as db:
             counts = {
