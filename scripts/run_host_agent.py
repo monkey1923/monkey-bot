@@ -179,19 +179,26 @@ def main() -> int:
         )
 
     worker = RuntimeWorker(scheduler, adapter, host_id, runtime_platform)
-    agent = HostAgent(worker, capacity_provider, float(config.get("poll_seconds", 5)))
 
-    # Optional localhost-only, read-only screenshot endpoint. Disabled unless
-    # a separate local screen token is configured.
+    # A single lease-guarded capture service feeds the remote relay and, when
+    # separately enabled, the localhost-only preview endpoint.
     screen_server = None
     screen_token = os.environ.get("MONKEY_BOT_LOCAL_SCREEN_TOKEN", "")
-    if screen_token:
+    capture_service = None
+    if coordinator_url or screen_token:
         device_controller = AndroidDeviceController(
             serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id)}",
             adb_path=config.get("adb_path") or report.get("adb_path"),
         )
         from app.screen_capture_service import ScreenCaptureService
         capture_service = ScreenCaptureService(worker.android_session(device_controller))
+
+    agent = HostAgent(
+        worker, capacity_provider, float(config.get("poll_seconds", 5)),
+        screen_capture_service=capture_service if coordinator_url else None,
+    )
+
+    if screen_token and capture_service is not None:
         screen_server = LocalScreenServer(
             capture_service,
             screen_token=screen_token,
