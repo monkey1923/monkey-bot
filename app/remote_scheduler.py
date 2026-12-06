@@ -53,7 +53,7 @@ class RemoteScheduler:
             raise RemoteSchedulerError("Coordinator returned invalid JSON") from exc
 
     def register_host(self, capacity: HostCapacity) -> None:
-        self._request("POST", "/api/runtime/hosts", {
+        self._request("POST", f"/api/runtime/hosts/{capacity.host_id}/register", {
             "host_id": capacity.host_id, "platform": capacity.platform,
             "cpu_slots": capacity.cpu_slots, "memory_mb": capacity.memory_mb,
             "storage_mb": capacity.storage_mb, "max_instances": capacity.max_instances,
