@@ -62,6 +62,20 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             adapter.start("nest-1")
             popen.assert_not_called()
 
+    def test_is_booted_performs_single_nonblocking_probe(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            self.assertTrue(adapter.is_booted("nest-1"))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
     def test_wait_until_booted_checks_sys_boot_completed(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
