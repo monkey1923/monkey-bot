@@ -21,15 +21,17 @@ Create a dedicated service account and directories, then install the unit:
 sudo useradd --system --create-home --home-dir /var/lib/monkey-bot --shell /usr/sbin/nologin monkeybot
 sudo usermod -aG kvm monkeybot
 sudo install -d -o root -g monkeybot -m 0750 /etc/monkey-bot
-sudo install -d -o monkeybot -g monkeybot -m 0750 /var/lib/monkey-bot
+sudo install -d -o monkeybot -g monkeybot -m 0750 /var/lib/monkey-bot /var/lib/monkey-bot/avd
 sudo install -m 0644 deploy/systemd/monkey-bot-host-agent.service /etc/systemd/system/monkey-bot-host-agent.service
 ```
 
 Copy and edit `config/host-agent.example.json` to
 `/etc/monkey-bot/host-agent.json`. Set a unique `host_id`, the actual SDK
 and AVD paths, and the coordinator URL when using a central API. Point
-`scheduler_db` and `avd_registry_db` into `/var/lib/monkey-bot`. Ensure the
-service account can read the SDK/AVD data and write the configured databases.
+`scheduler_db` and `avd_registry_db` into `/var/lib/monkey-bot`, and set
+`avd_home` to `/var/lib/monkey-bot/avd` so emulator guest data remains writable
+under the service's filesystem restrictions. Ensure the service account can
+read the SDK and write the configured AVD/database paths.
 
 ## Secret handling
 
