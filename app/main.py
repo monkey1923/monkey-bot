@@ -16,6 +16,7 @@ from sqlite3 import IntegrityError
 from .database import connect, initialize_database, database_path
 from .instance_scheduler import HostCapacity, InstanceScheduler
 from .maintenance import reconcile_stale_instances
+from .screen_relay import ScreenRelay
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
@@ -24,6 +25,10 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
     if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/register':
         return True
     if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
+        return True
+    if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/screen-requests/next':
+        return True
+    if request.method == 'POST' and path.startswith(f'/api/runtime/hosts/{host_id}/screen-requests/') and path.endswith(('/complete', '/fail')):
         return True
     if request.method == 'POST' and path == '/api/runtime/schedule':
         return request.query_params.get('host_id') == host_id
@@ -66,10 +71,11 @@ async def require_api_token(request: Request, call_next):
     return await call_next(request)
 
 scheduler: InstanceScheduler | None = None
+screen_relay: ScreenRelay | None = None
 
 @app.on_event('startup')
 def startup():
-    global scheduler
+    global scheduler, screen_relay
     initialize_database()
     scheduler_path = Path(os.getenv(
         'MONKEY_BOT_SCHEDULER_DB',
@@ -77,6 +83,8 @@ def startup():
     )).expanduser()
     scheduler_path.parent.mkdir(parents=True, exist_ok=True)
     scheduler = InstanceScheduler(scheduler_path, active_limit=160)
+    relay_path = Path(os.getenv('MONKEY_BOT_SCREEN_RELAY_DB', str(database_path().with_name('screen-relay.sqlite3')))).expanduser()
+    screen_relay = ScreenRelay(relay_path)
 
 def get_scheduler() -> InstanceScheduler:
     if scheduler is None:
@@ -560,6 +568,81 @@ def release_runtime_instance(request: Request, instance_id: str, error: str | No
     if not get_scheduler().release(instance_id, lease_token, error, getattr(request.state, 'runtime_host_id', None)):
         raise HTTPException(409, 'Lease is invalid or instance is not active')
     return {'instance_id': instance_id, 'state': 'queued' if error else 'stopped'}
+
+
+
+class ScreenRequestCreate(BaseModel):
+    host_id: str = Field(min_length=1, max_length=120)
+    instance_id: str = Field(min_length=1, max_length=160)
+    ttl_seconds: int = Field(default=30, ge=1, le=120)
+
+
+class ScreenRequestComplete(BaseModel):
+    png_base64: str = Field(min_length=1, max_length=16 * 1024 * 1024)
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+    captured_at: str = Field(min_length=1, max_length=64)
+
+
+class ScreenRequestFailure(BaseModel):
+    error: str = Field(default='capture failed', max_length=200)
+
+
+def get_screen_relay() -> ScreenRelay:
+    if screen_relay is None:
+        raise HTTPException(503, 'Screen relay has not initialized')
+    return screen_relay
+
+
+@app.post('/api/runtime/screens', status_code=status.HTTP_202_ACCEPTED)
+def create_screen_request(payload: ScreenRequestCreate):
+    return get_screen_relay().create(payload.host_id, payload.instance_id, payload.ttl_seconds)
+
+
+@app.get('/api/runtime/screens/{request_id}')
+def get_screen_request(request_id: str):
+    result = get_screen_relay().get(request_id)
+    if result is None:
+        raise HTTPException(404, 'Screen request not found')
+    if result.get('state') == 'completed' and result.get('png') is not None:
+        import base64
+        result['png_base64'] = base64.b64encode(result.pop('png')).decode('ascii')
+    return result
+
+
+@app.get('/api/runtime/hosts/{host_id}/screen-requests/next')
+def claim_host_screen_request(request: Request, host_id: str):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    return {'request': get_screen_relay().claim_next(host_id)}
+
+
+@app.post('/api/runtime/hosts/{host_id}/screen-requests/{request_id}/complete')
+def complete_host_screen_request(request: Request, host_id: str, request_id: str,
+                                  payload: ScreenRequestComplete):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    import base64
+    try:
+        png = base64.b64decode(payload.png_base64, validate=True)
+        saved = get_screen_relay().complete(
+            host_id, request_id, png, payload.width, payload.height, payload.captured_at
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, 'Invalid screenshot result') from exc
+    if not saved:
+        raise HTTPException(409, 'Request is expired or not owned by this host')
+    return {'request_id': request_id, 'state': 'completed'}
+
+
+@app.post('/api/runtime/hosts/{host_id}/screen-requests/{request_id}/fail')
+def fail_host_screen_request(request: Request, host_id: str, request_id: str,
+                             payload: ScreenRequestFailure):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    if not get_screen_relay().fail(host_id, request_id, payload.error):
+        raise HTTPException(409, 'Request is expired or not owned by this host')
+    return {'request_id': request_id, 'state': 'failed'}
 
 
 @app.post('/api/runtime/maintenance/orphans/{instance_id}/recover')
