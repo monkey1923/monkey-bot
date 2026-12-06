@@ -97,6 +97,14 @@ class NotificationOutboxTests(unittest.TestCase):
         self.assertEqual(summary["unread"], 1)
         self.assertEqual(summary["pending"], 2)
 
+    def test_empty_summary_returns_zero_counts(self):
+        summary = self.client.get("/api/notifications/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json(), {
+            "total": 0, "unread": 0, "pending": 0,
+            "delivered": 0, "failed": 0,
+        })
+
     def test_missing_notification_read_returns_404(self):
         self.assertEqual(
             self.client.post("/api/notifications/not-real/read").status_code,
