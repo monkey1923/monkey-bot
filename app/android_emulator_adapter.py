@@ -153,6 +153,24 @@ class AndroidEmulatorAdapter:
                 except ProcessLookupError:
                     pass
         self._processes.pop(instance_id, None)
+    def is_booted(self, instance_id: str) -> bool:
+        """Perform one non-blocking boot-complete probe for the worker loop."""
+        if not self.adb_path or not Path(self.adb_path).is_file():
+            raise RuntimeError("ADB executable is unavailable; cannot verify Android boot")
+        if self.serial_for_instance is None:
+            raise RuntimeError("No ADB serial mapping is configured for this instance")
+        serial = self.serial_for_instance(instance_id)
+        if not serial or not serial.startswith("emulator-"):
+            raise ValueError("ADB serial must be an emulator-<port> identifier")
+        try:
+            result = subprocess.run(
+                [self.adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0 and result.stdout.strip() == "1"
+
     def wait_until_booted(self, instance_id: str, timeout: float = 180,
                           poll_interval: float = 3) -> bool:
         """Wait for Android's boot-complete property through its configured ADB serial."""
