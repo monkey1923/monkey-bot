@@ -24,10 +24,11 @@ host cycle. The host refuses to capture unless the requested guest has an
 acknowledged active lease owned by that worker. The launcher creates the
 capture service automatically when coordinator_url is configured.
 
-The dashboard image viewer and a user-facing UI to create/poll requests are
-still not connected. This is an API/host transport milestone, not a finished
-screen-viewing experience. The existing local screen endpoint remains
-localhost-only and unchanged.
+The Control Center now provides a one-time screenshot preview and a running-
+nest discovery endpoint. The dashboard can list guests only when their lease is
+running/unexpired and their host heartbeat is recent; selecting a guest fills
+its assigned host automatically. It still does not provide continuous video.
+The existing local screen endpoint remains localhost-only and unchanged.
 
 
 ## Dashboard preview
@@ -41,3 +42,14 @@ This is a still-image preview, not a live video stream. The dashboard does not
 discover host/profile pairings automatically yet; the operator must know the
 host ID and exact instance ID. A host that is offline, has no active lease for
 that profile, or cannot reach the coordinator will not produce an image.
+
+
+## Running guest discovery
+
+Admin dashboard clients can call GET /api/runtime/active-instances. The
+response includes only guests in the running state with an unexpired lease on
+an enabled host whose heartbeat is within the scheduler's heartbeat timeout.
+It returns instance ID, platform, host ID, remaining lease seconds, and host
+heartbeat age. It intentionally excludes queued/starting/orphaned guests and
+guests on stale hosts. This is discovery metadata only; it does not start,
+stop, or control a guest.
