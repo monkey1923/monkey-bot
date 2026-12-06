@@ -42,6 +42,26 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertEqual(command[:3], [str(self.binary), "-avd", "Test_Device"])
         self.assertTrue(self.adapter.is_process_running("nest-1"))
 
+    def test_detects_existing_avd_after_agent_restart_and_avoids_duplicate(self):
+        proc_root = Path(self.tempdir.name) / "proc"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+        )
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+        )
+        self.assertTrue(adapter.is_process_running("nest-1"))
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+             patch("app.android_emulator_adapter.subprocess.Popen") as popen:
+            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            adapter.start("nest-1")
+            popen.assert_not_called()
+
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_refuses_when_emulator_binary_is_missing(self, run):
         self.adapter.emulator_path = ""
