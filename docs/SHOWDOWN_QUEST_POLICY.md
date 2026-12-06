@@ -32,3 +32,19 @@ is zero, or generalize one example to other point values. The caller must pass
 a verified, current quest observation and matching live inventory/availability
 data. Screen recognition and calibration are separate prerequisites before
 any game action can be enabled.
+
+
+## Fresh-inventory integration
+
+`app.showdown_preflight.plan_showdown_preflight` wraps the policy with a
+per-nest Bag observation gate. It requires the observation to belong to the
+same nest, come from a recognized Bag screen, contain no OCR/catalog warnings,
+and be timezone-aware and no older than 30 seconds by default. The
+quest-specific available amount must be supplied from a verified live
+observation; it is never inferred from an unrelated Bag item or from missing
+data.
+
+This integration returns a decision only. It does not insert a task into the
+multi-nest queue or trigger a game action. A positive Showdown decision is
+still subject to verified quest-card recognition and any separate action
+safety gates.
