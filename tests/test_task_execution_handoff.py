@@ -56,6 +56,24 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(self.queue.snapshot()["completed"], 1)
 
+
+    def test_verified_action_with_failed_queue_completion_is_flagged_for_review(self):
+        runner = FakeRunner(ActionResult("task-1", "verified", "nest.home",
+                                         "nest.home", "ok"))
+        original = self.queue.mark_completed
+        self.queue.mark_completed = lambda task_id: False
+        try:
+            result = self.handoff(runner).execute_one(
+                self.candidate, self.observation, self.action,
+            )
+        finally:
+            self.queue.mark_completed = original
+        self.assertEqual(result.status, "needs_review")
+        row = self.queue.list_tasks()[0]
+        self.assertEqual(row["state"], "dispatched")
+        self.assertEqual(row["status"], "needs_review")
+        self.assertEqual(self.queue.snapshot()["needs_review"], 1)
+
     def test_postcondition_failure_stays_dispatched_without_retry(self):
         runner = FakeRunner(ActionResult("task-1", "postcondition_failed",
                                          "nest.home", "unknown", "inspect"))
