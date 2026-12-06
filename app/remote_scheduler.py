@@ -85,6 +85,26 @@ class RemoteScheduler:
                       extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
+
+    def next_screen_request(self, host_id: str):
+        result = self._request("GET", f"/api/runtime/hosts/{host_id}/screen-requests/next")
+        return result.get("request")
+
+    def complete_screen_request(self, host_id: str, request_id: str, png: bytes,
+                                width: int, height: int, captured_at: str) -> bool:
+        import base64
+        self._request("POST",
+            f"/api/runtime/hosts/{host_id}/screen-requests/{request_id}/complete",
+            {"png_base64": base64.b64encode(png).decode("ascii"),
+             "width": width, "height": height, "captured_at": captured_at})
+        return True
+
+    def fail_screen_request(self, host_id: str, request_id: str, error: str) -> bool:
+        self._request("POST",
+            f"/api/runtime/hosts/{host_id}/screen-requests/{request_id}/fail",
+            {"error": (error or "capture failed")[:200]})
+        return True
+
     def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
         query = urlencode({"error": error}) if error else ""
         suffix = f"?{query}" if query else ""
