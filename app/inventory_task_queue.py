@@ -219,7 +219,7 @@ class NestTaskQueue:
             else:
                 rows = db.execute("""
                     SELECT task_id, instance_id, task_type, priority, state,
-                           created_at, updated_at, resolution_note
+                           review_required, created_at, updated_at, resolution_note
                     FROM nest_tasks WHERE state=?
                     ORDER BY priority DESC, created_at, task_id LIMIT ?
                 """, (state, limit)).fetchall()
@@ -230,5 +230,11 @@ class NestTaskQueue:
             counts = {row["state"]: row["amount"] for row in db.execute(
                 "SELECT state, COUNT(*) amount FROM nest_tasks GROUP BY state"
             )}
-        return {state: counts.get(state, 0) for state in
-                ("queued", "dispatched", "completed", "blocked", "cancelled")}
+        result = {state: counts.get(state, 0) for state in
+                  ("queued", "dispatched", "completed", "blocked", "cancelled")}
+        with self._connect() as db:
+            result["needs_review"] = db.execute(
+                "SELECT COUNT(*) FROM nest_tasks WHERE state='dispatched' AND review_required=1"
+            ).fetchone()[0]
+        result["active_dispatched"] = result["dispatched"] - result["needs_review"]
+        return result
