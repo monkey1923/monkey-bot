@@ -515,6 +515,33 @@ def instance_recovery_history(instance_id: str):
     }
 
 
+@app.get('/api/recovery/attention')
+def recovery_attention_queue():
+    """List provider-backed instances whose recovery needs operator attention."""
+    with connect() as db:
+        rows = db.execute(
+            """SELECT r.id AS request_id,r.instance_id,i.name AS instance_name,
+                      p.provider_name,p.provider_state,r.status,r.reason,
+                      r.attempt_count,r.last_attempt_at,r.last_error,r.requested_at
+               FROM recovery_requests r
+               JOIN android_instances i ON i.id=r.instance_id
+               JOIN provider_resources p ON p.instance_id=r.instance_id
+               WHERE r.last_error IS NOT NULL
+                  OR (r.status='approved' AND r.attempt_count>=3)
+               ORDER BY
+                 CASE WHEN r.status='approved' AND r.attempt_count>=3 THEN 0 ELSE 1 END,
+                 COALESCE(r.last_attempt_at,r.requested_at) DESC"""
+        ).fetchall()
+    items = [dict(row) for row in rows]
+    for item in items:
+        item['attention_reasons'] = []
+        if item['last_error']:
+            item['attention_reasons'].append('recovery_failed')
+        if item['status'] == 'approved' and item['attempt_count'] >= 3:
+            item['attention_reasons'].append('retry_limit_reached')
+    return {'count': len(items), 'items': items}
+
+
 @app.get('/api/recovery/summary')
 def recovery_history_summary():
     """Return aggregate recovery outcomes for the operations dashboard."""
