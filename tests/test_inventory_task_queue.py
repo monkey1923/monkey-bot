@@ -125,6 +125,14 @@ class NestTaskQueueTests(unittest.TestCase):
         self.assertTrue(self.queue.mark_needs_review("active"))
         self.assertTrue(self.queue.resolve_for_review("active", "confirmed_not_executed", "Confirmed no action took effect"))
 
+    def test_active_dispatched_task_is_not_review_until_flagged(self):
+        self.add("active", "nest-a", 10)
+        self.assertTrue(self.queue.mark_dispatched("active"))
+        self.assertFalse(self.queue.resolve_for_review("active", "confirmed_not_executed", "Confirmed no action took effect"))
+        self.assertTrue(self.queue.mark_needs_review("active"))
+        self.assertEqual(self.queue.snapshot()["active_dispatched"], 0)
+        self.assertEqual(self.queue.snapshot()["needs_review"], 1)
+
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
         self.assertTrue(self.queue.cancel("task"))
