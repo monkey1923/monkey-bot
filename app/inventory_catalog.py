@@ -107,7 +107,9 @@ def choose_resource_items(resource: str, deficit: int, available: dict[str, int]
         if units:
             plan.append((rule.label, units))
             remaining -= units * int(rule.amount)
-    return plan
+    # Never return a partial plan: callers must not spend packs unless the
+    # measured inventory can cover the complete deficit.
+    return plan if remaining == 0 else []
 
 
 def may_auto_use(label: str, *, task_enabled: bool = False, resource_deficit: int = 0) -> bool:
