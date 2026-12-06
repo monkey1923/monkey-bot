@@ -5,9 +5,11 @@ import argparse
 import json
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from app.android_emulator_adapter import AndroidEmulatorAdapter
+from app.avd_registry import AvdRegistry
 from app.host_agent import HostAgent
 from app.host_capabilities import probe_host
 from app.host_capacity import capacity_from_probe
@@ -17,12 +19,13 @@ from app.runtime_worker import RuntimeWorker
 
 def load_config(path: str) -> dict:
     config = json.loads(Path(path).read_text(encoding="utf-8"))
-    required = ("host_id", "scheduler_db", "avd_for_instance")
+    required = ("host_id", "scheduler_db")
     missing = [key for key in required if not config.get(key)]
     if missing:
         raise ValueError("Missing configuration fields: " + ", ".join(missing))
-    if not isinstance(config["avd_for_instance"], dict):
-        raise ValueError("avd_for_instance must be a JSON object")
+    mapping = config.get("avd_for_instance", {})
+    if not isinstance(mapping, dict):
+        raise ValueError("avd_for_instance must be a JSON object when supplied")
     return config
 
 
@@ -43,9 +46,14 @@ def main() -> int:
     if args.check:
         return 0 if report.get("emulator_path") and report.get("avds") else 2
 
-    mapping = config["avd_for_instance"]
+    host_id = str(config["host_id"])
+    runtime_platform = str(config.get("platform", "android"))
     adapter = AndroidEmulatorAdapter(
-        lambda instance_id: mapping.get(instance_id, ""),
+        lambda instance_id: avd_registry.assign(
+            instance_id,
+            adapter_status["avds"],
+            config.get("avd_for_instance", {}).get(instance_id),
+        ),
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
     )
@@ -54,14 +62,17 @@ def main() -> int:
         print(f"Android runtime is not ready: {adapter_status.get('reason')}", file=sys.stderr)
         return 2
 
-    host_id = str(config["host_id"])
-    runtime_platform = str(config.get("platform", "android"))
+    registry_path = config.get(
+        "avd_registry_db", str(Path(config["scheduler_db"]).with_name("avd-registry.sqlite3"))
+    )
+    avd_registry = AvdRegistry(registry_path)
     scheduler = InstanceScheduler(
         config["scheduler_db"],
         active_limit=int(config.get("active_limit", 160)),
         lease_seconds=int(config.get("lease_seconds", 90)),
         heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
     )
+
     def capacity_provider():
         fresh_report = probe_host(
             workspace=workspace,
@@ -69,19 +80,34 @@ def main() -> int:
             memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
             disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
         )
-        return capacity_from_probe(host_id, runtime_platform, fresh_report)
+        capacity = capacity_from_probe(host_id, runtime_platform, fresh_report)
+        # Each existing AVD is a single writable guest profile. Never schedule
+        # more guests than this host has distinct AVDs provisioned for it.
+        avd_count = len(fresh_report.get("avds", []))
+        ceiling = min(capacity.max_instances, avd_count)
+        return replace(
+            capacity,
+            max_instances=ceiling,
+            memory_mb=min(capacity.memory_mb, ceiling * int(float(config.get("memory_per_guest_gb", 1.5)) * 1024)),
+            storage_mb=min(capacity.storage_mb, ceiling * int(float(config.get("disk_per_guest_gb", 4.0)) * 1024)),
+        )
 
     worker = RuntimeWorker(scheduler, adapter, host_id, runtime_platform)
     agent = HostAgent(worker, capacity_provider, float(config.get("poll_seconds", 5)))
+
     def request_stop(_signum, _frame):
         agent.stop()
+
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
     try:
         agent.run_forever()
     finally:
         stopped = worker.stop_all()
-        print(json.dumps({"shutdown_stopped_instances": stopped}), flush=True)
+        print(json.dumps({
+            "shutdown_stopped_instances": stopped,
+            "avd_assignments": avd_registry.snapshot(),
+        }), flush=True)
     return 0
 
 
