@@ -104,9 +104,12 @@ class RuleScreenRecognizer:
                 continue
             if rule.any_terms and not any(self._contains(text, term) for term in rule.any_terms):
                 continue
-            positives = rule.all_terms + rule.any_terms
-            matched = tuple(term for term in positives if self._contains(text, term))
-            confidence = len(matched) / len(positives) if positives else 0.0
+            matched_all = tuple(term for term in rule.all_terms if self._contains(text, term))
+            matched_any = next((term for term in rule.any_terms
+                                if self._contains(text, term)), None)
+            matched = matched_all + ((matched_any,) if matched_any else ())
+            required = len(rule.all_terms) + (1 if rule.any_terms else 0)
+            confidence = len(matched) / required if required else 0.0
             if confidence >= self.minimum_confidence:
                 return ScreenMatch(rule.screen_id, confidence, matched)
         return None
