@@ -16,6 +16,8 @@ from app.avd_provisioner import AvdProvisioner
 from app.avd_registry import AvdRegistry
 from app.emulator_port_registry import EmulatorPortRegistry
 from app.host_agent import HostAgent
+from app.android_device import AndroidDeviceController
+from app.local_screen_api import LocalScreenServer
 from app.host_capabilities import probe_host
 from app.host_capacity import capacity_from_probe
 from app.instance_scheduler import InstanceScheduler
@@ -179,6 +181,25 @@ def main() -> int:
     worker = RuntimeWorker(scheduler, adapter, host_id, runtime_platform)
     agent = HostAgent(worker, capacity_provider, float(config.get("poll_seconds", 5)))
 
+    # Optional localhost-only, read-only screenshot endpoint. Disabled unless
+    # a separate local screen token is configured.
+    screen_server = None
+    screen_token = os.environ.get("MONKEY_BOT_LOCAL_SCREEN_TOKEN", "")
+    if screen_token:
+        device_controller = AndroidDeviceController(
+            serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id)}",
+            adb_path=config.get("adb_path") or report.get("adb_path"),
+        )
+        from app.screen_capture_service import ScreenCaptureService
+        capture_service = ScreenCaptureService(worker.android_session(device_controller))
+        screen_server = LocalScreenServer(
+            capture_service,
+            screen_token=screen_token,
+            host=str(config.get("screen_api_host", "127.0.0.1")),
+            port=int(config.get("screen_api_port", 8765)),
+        )
+        screen_server.start()
+
     def request_stop(_signum, _frame):
         agent.stop()
 
@@ -187,6 +208,8 @@ def main() -> int:
     try:
         agent.run_forever()
     finally:
+        if screen_server is not None:
+            screen_server.stop()
         stopped = worker.stop_all()
         print(json.dumps({
             "shutdown_stopped_instances": stopped,
