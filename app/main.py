@@ -17,6 +17,7 @@ from .database import connect, initialize_database, database_path
 from .instance_scheduler import HostCapacity, InstanceScheduler
 from .maintenance import reconcile_stale_instances
 from .screen_relay import ScreenRelay
+from .inventory_task_queue import NestTaskQueue
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
@@ -72,10 +73,11 @@ async def require_api_token(request: Request, call_next):
 
 scheduler: InstanceScheduler | None = None
 screen_relay: ScreenRelay | None = None
+nest_task_queue: NestTaskQueue | None = None
 
 @app.on_event('startup')
 def startup():
-    global scheduler, screen_relay
+    global scheduler, screen_relay, nest_task_queue
     initialize_database()
     scheduler_path = Path(os.getenv(
         'MONKEY_BOT_SCHEDULER_DB',
@@ -85,6 +87,9 @@ def startup():
     scheduler = InstanceScheduler(scheduler_path, active_limit=160)
     relay_path = Path(os.getenv('MONKEY_BOT_SCREEN_RELAY_DB', str(database_path().with_name('screen-relay.sqlite3')))).expanduser()
     screen_relay = ScreenRelay(relay_path)
+    queue_path = Path(os.getenv('MONKEY_BOT_NEST_TASK_QUEUE_DB', str(database_path().with_name('nest-task-queue.sqlite3')))).expanduser()
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    nest_task_queue = NestTaskQueue(queue_path)
 
 def get_scheduler() -> InstanceScheduler:
     if scheduler is None:
@@ -506,6 +511,19 @@ def revoke_runtime_host_credential(host_id: str):
 def runtime_scheduler_snapshot():
     """Expose queued/starting/running counts and registered runtime hosts."""
     return get_scheduler().snapshot()
+
+
+@app.get('/api/tasks/queue')
+def task_queue_status(state: str | None = None, limit: int = 100):
+    """Return bounded operator-facing nest task status without inventory payloads."""
+    if limit < 1 or limit > 500:
+        raise HTTPException(422, 'limit must be between 1 and 500')
+    if state is not None and state not in {'queued', 'dispatched', 'completed', 'blocked', 'cancelled'}:
+        raise HTTPException(422, 'Unsupported task state')
+    if nest_task_queue is None:
+        raise HTTPException(503, 'Nest task queue has not initialized')
+    return {'counts': nest_task_queue.snapshot(),
+            'tasks': nest_task_queue.list_tasks(state=state, limit=limit)}
 
 
 @app.get('/api/runtime/active-instances')
