@@ -48,3 +48,19 @@ This integration returns a decision only. It does not insert a task into the
 multi-nest queue or trigger a game action. A positive Showdown decision is
 still subject to verified quest-card recognition and any separate action
 safety gates.
+
+
+## Quest-card OCR recognition boundary
+
+`app.showdown_quest_reader.parse_showdown_quest_cards` currently accepts only
+blank-line-separated card blocks with explicit `Quest:`, `Points:`, and
+`Type:` labels (and optional `Required:` / `Available:` values). Any
+unrecognized line, missing field, or duplicate field marks that card
+`needs_review`. It does not guess card boundaries, point values, quest kinds,
+or amounts from ordinary free-form OCR.
+
+This is a deliberately strict parser contract for tests and future calibrated
+screen captures, not a claim that the current live Ant Legion Showdown screen
+uses these labels. Actual game screenshots and representative OCR captures
+are still needed before building a production screen recognizer or enabling
+quest acceptance. No quest action is wired to this parser.
