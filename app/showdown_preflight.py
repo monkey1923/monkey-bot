@@ -68,3 +68,70 @@ def plan_showdown_preflight(
 
     decision = evaluate_showdown_quest(replace(quest, observed_amount=observed_amount))
     return ShowdownPreflight(instance_id, decision, ())
+
+
+@dataclass(frozen=True)
+class ShowdownCardPreflight:
+    """Read-only per-card result retaining OCR recognition warnings."""
+
+    instance_id: str
+    card_index: int
+    quest_id: str
+    recognition_status: str
+    recognition_warnings: tuple[str, ...]
+    preflight: ShowdownPreflight | None
+
+    @property
+    def ready(self) -> bool:
+        return (
+            self.recognition_status == "recognized"
+            and self.preflight is not None
+            and self.preflight.ready
+        )
+
+
+def plan_showdown_cards(
+    instance_id: str,
+    ocr_text: str,
+    observation: InventoryObservation,
+    *,
+    now: datetime | None = None,
+    max_age_seconds: int = 30,
+) -> tuple[ShowdownCardPreflight, ...]:
+    """Parse OCR cards and preflight each one against the same nest's fresh Bag.
+
+    Recognition failures are blocked before policy evaluation. The adapter is
+    read-only: it does not accept quests, enqueue tasks, or execute actions.
+    Card IDs are local OCR ordinals, not claimed game/server identifiers.
+    """
+    from .showdown_quest_reader import parse_showdown_quest_cards
+
+    results: list[ShowdownCardPreflight] = []
+    for index, card in enumerate(parse_showdown_quest_cards(ocr_text), start=1):
+        if card.recognition_status != "recognized":
+            results.append(ShowdownCardPreflight(
+                instance_id=instance_id,
+                card_index=index,
+                quest_id=card.quest.quest_id,
+                recognition_status=card.recognition_status,
+                recognition_warnings=card.warnings,
+                preflight=None,
+            ))
+            continue
+        result = plan_showdown_preflight(
+            instance_id,
+            card.quest,
+            observation,
+            observed_amount=card.quest.observed_amount,
+            now=now,
+            max_age_seconds=max_age_seconds,
+        )
+        results.append(ShowdownCardPreflight(
+            instance_id=instance_id,
+            card_index=index,
+            quest_id=card.quest.quest_id,
+            recognition_status=card.recognition_status,
+            recognition_warnings=card.warnings,
+            preflight=result,
+        ))
+    return tuple(results)
