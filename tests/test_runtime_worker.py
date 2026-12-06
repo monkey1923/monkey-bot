@@ -82,9 +82,10 @@ class RuntimeWorkerTests(unittest.TestCase):
 
         adapter = ProbeErrorAdapter()
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
-        with self.assertRaisesRegex(RuntimeError, "adb unavailable"):
-            worker.run_once()
-        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
+        result = worker.run_once()
+        self.assertEqual(result["state"], "boot_probe_failed")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
     def test_launch_failure_returns_profile_to_queue(self):
         adapter = FakeAdapter(fail=True)
