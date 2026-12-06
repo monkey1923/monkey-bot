@@ -521,6 +521,16 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(summary.json()["failed"], 1)
         self.assertEqual(summary.json()["exhausted"], 1)
         self.assertEqual(summary.json()["attempts"], 3)
+        attention = self.client.get("/api/recovery/attention")
+        self.assertEqual(attention.status_code, 200)
+        self.assertEqual(attention.json()["count"], 1)
+        flagged = attention.json()["items"][0]
+        self.assertEqual(flagged["instance_name"], "retry-ceiling")
+        self.assertEqual(
+            flagged["attention_reasons"],
+            ["recovery_failed", "retry_limit_reached"],
+        )
+        self.assertEqual(flagged["provider_name"], "failing-recovery-host")
         history = self.client.get(
             f"/api/instances/{profile['id']}/recovery-history"
         )
