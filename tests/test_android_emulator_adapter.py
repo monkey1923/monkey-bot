@@ -47,7 +47,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         (process_dir / "cmdline").write_bytes(
-            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
         )
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
@@ -56,9 +56,9 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
         )
         self.assertTrue(adapter.is_process_running("nest-1"))
-        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
-            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             adapter.start("nest-1")
             popen.assert_not_called()
 
