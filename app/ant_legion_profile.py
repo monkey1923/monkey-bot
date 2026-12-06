@@ -18,8 +18,8 @@ def build_ant_legion_recognizer() -> RuleScreenRecognizer:
             ),
             ScreenRule(
                 screen_id="ant_legion_nest_home",
-                all_terms=("Quests", "Bag", "Alliance", "More"),
-                any_terms=("Build", "Research", "Queen"),
+                all_terms=("Quests", "Bag", "Alliance", "More", "Queen"),
+                any_terms=("Build", "Research"),
                 priority=10,
             ),
         ],
