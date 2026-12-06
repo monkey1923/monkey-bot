@@ -70,6 +70,35 @@ class NestTaskQueueTests(unittest.TestCase):
         self.assertTrue(self.queue.mark_completed("task-a"))
         self.assertTrue(self.queue.mark_dispatched("task-b"))
 
+
+    def test_manual_review_requires_explicit_resolution_before_nest_unlocks(self):
+        self.add("uncertain-a", "nest-a", 10)
+        self.add("waiting-a", "nest-a", 9)
+        self.assertTrue(self.queue.mark_dispatched("uncertain-a"))
+        self.assertFalse(self.queue.mark_dispatched("waiting-a"))
+        with self.assertRaises(ValueError):
+            self.queue.resolve_for_review("uncertain-a", "retry", "try again")
+        with self.assertRaises(ValueError):
+            self.queue.resolve_for_review("uncertain-a", "confirmed_not_executed", "no")
+        self.assertFalse(self.queue.mark_dispatched("waiting-a"))
+        self.assertTrue(self.queue.resolve_for_review(
+            "uncertain-a", "verified_complete", "Manually checked game state"
+        ))
+        self.assertFalse(self.queue.resolve_for_review(
+            "uncertain-a", "verified_complete", "Already resolved manually"
+        ))
+        self.assertTrue(self.queue.mark_dispatched("waiting-a"))
+        self.assertEqual(self.queue.snapshot()["completed"], 1)
+
+    def test_confirmed_not_executed_resolution_cancels_task(self):
+        self.add("uncertain", "nest-a", 10)
+        self.assertTrue(self.queue.mark_dispatched("uncertain"))
+        self.assertTrue(self.queue.resolve_for_review(
+            "uncertain", "confirmed_not_executed",
+            "Confirmed no action reached the game",
+        ))
+        self.assertEqual(self.queue.snapshot()["cancelled"], 1)
+
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
         self.assertTrue(self.queue.cancel("task"))
