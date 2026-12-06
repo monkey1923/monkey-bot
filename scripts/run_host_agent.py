@@ -14,6 +14,7 @@ from pathlib import Path
 from app.android_emulator_adapter import AndroidEmulatorAdapter
 from app.avd_provisioner import AvdProvisioner
 from app.avd_registry import AvdRegistry
+from app.emulator_port_registry import EmulatorPortRegistry
 from app.host_agent import HostAgent
 from app.host_capabilities import probe_host
 from app.host_capacity import capacity_from_probe
@@ -66,6 +67,14 @@ def main() -> int:
         "avd_registry_db", str(Path(config["scheduler_db"]).with_name("avd-registry.sqlite3"))
     )
     avd_registry = AvdRegistry(registry_path)
+    port_registry_path = config.get(
+        "emulator_port_registry_db", str(Path(config["scheduler_db"]).with_name("emulator-ports.sqlite3"))
+    )
+    port_registry = EmulatorPortRegistry(
+        port_registry_path,
+        first_port=int(config.get("emulator_first_console_port", 5554)),
+        last_port=int(config.get("emulator_last_console_port", 65534)),
+    )
     avd_names = list(report.get("avds", []))
 
     # Optional provisioning is opt-in. It uses an already-installed system image
@@ -123,7 +132,10 @@ def main() -> int:
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
         adb_path=config.get("adb_path") or report.get("adb_path"),
-        serial_for_instance=lambda instance_id: config.get("adb_serial_for_instance", {}).get(instance_id, ""),
+        serial_for_instance=lambda instance_id: config.get("adb_serial_for_instance", {}).get(instance_id, "") or port_registry.serial(instance_id),
+        port_for_instance=lambda instance_id: port_registry.assign(
+            instance_id, config.get("emulator_console_port_for_instance", {}).get(instance_id),
+        ),
     )
     actual_status = adapter.check()
     if not actual_status.get("available"):
@@ -178,6 +190,7 @@ def main() -> int:
         print(json.dumps({
             "shutdown_stopped_instances": stopped,
             "avd_assignments": avd_registry.snapshot(),
+            "emulator_port_assignments": port_registry.snapshot(),
         }), flush=True)
     return 0
 
