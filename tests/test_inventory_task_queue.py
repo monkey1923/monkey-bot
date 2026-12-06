@@ -56,6 +56,20 @@ class NestTaskQueueTests(unittest.TestCase):
         self.assertTrue(self.queue.mark_completed("task"))
         self.assertEqual(self.queue.snapshot()["completed"], 1)
 
+
+    def test_only_one_task_per_nest_can_be_dispatched_at_once(self):
+        self.add("task-a", "nest-a", 10)
+        self.add("task-b", "nest-a", 9)
+        self.add("other-nest", "nest-b", 8)
+        # Competing workers may both have read candidates, but the atomic
+        # state transition admits only one task for a given nest.
+        self.assertTrue(self.queue.mark_dispatched("task-a"))
+        self.assertFalse(self.queue.mark_dispatched("task-b"))
+        self.assertTrue(self.queue.mark_dispatched("other-nest"))
+        self.assertEqual(self.queue.snapshot()["dispatched"], 2)
+        self.assertTrue(self.queue.mark_completed("task-a"))
+        self.assertTrue(self.queue.mark_dispatched("task-b"))
+
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
         self.assertTrue(self.queue.cancel("task"))
