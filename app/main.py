@@ -21,12 +21,8 @@ app = FastAPI(title='Monkey Bot API', version='0.4.0')
 
 async def _host_token_can_access(request: Request, host_id: str) -> bool:
     path = request.url.path
-    if request.method == 'POST' and path == '/api/runtime/hosts':
-        try:
-            payload = json.loads((await request.body()).decode('utf-8'))
-            return payload.get('host_id') == host_id
-        except Exception:
-            return False
+    if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/register':
+        return True
     if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
         return True
     if request.method == 'POST' and path == '/api/runtime/schedule':
@@ -509,6 +505,15 @@ def register_runtime_host(payload: RuntimeHostRegister):
     """Register measured host capacity; registration does not launch guests."""
     get_scheduler().register_host(HostCapacity(**payload.model_dump()))
     return {'host_id': payload.host_id, 'registered': True}
+
+
+@app.post('/api/runtime/hosts/{host_id}/register', status_code=status.HTTP_201_CREATED)
+def register_runtime_host_scoped(host_id: str, payload: RuntimeHostRegister):
+    """Register capacity through a host-scoped credential, bound to its own ID."""
+    if payload.host_id != host_id:
+        raise HTTPException(403, 'Host credential cannot register a different host')
+    get_scheduler().register_host(HostCapacity(**payload.model_dump()))
+    return {'host_id': host_id, 'registered': True}
 
 
 @app.post('/api/runtime/hosts/{host_id}/heartbeat')
