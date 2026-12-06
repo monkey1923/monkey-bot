@@ -5,7 +5,7 @@ import secrets
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Request, status, Header
 from fastapi.responses import JSONResponse
 import hmac
 import os
@@ -484,14 +484,14 @@ def schedule_runtime_instances(limit: int = 1, host_id: str | None = None):
 
 
 @app.post('/api/runtime/instances/{instance_id}/started')
-def acknowledge_runtime_instance_started(instance_id: str, lease_token: str):
+def acknowledge_runtime_instance_started(instance_id: str, lease_token: str = Header(..., alias='X-Monkey-Lease')):
     if not get_scheduler().acknowledge_started(instance_id, lease_token):
         raise HTTPException(409, 'Lease is invalid, expired, or no longer starting')
     return {'instance_id': instance_id, 'state': 'running'}
 
 
 @app.post('/api/runtime/instances/{instance_id}/heartbeat')
-def runtime_instance_heartbeat(instance_id: str, lease_token: str):
+def runtime_instance_heartbeat(instance_id: str, lease_token: str = Header(..., alias='X-Monkey-Lease')):
     """Renew a guest lease so a healthy running emulator is not duplicated."""
     if not get_scheduler().renew_lease(instance_id, lease_token):
         raise HTTPException(409, 'Lease is invalid or expired')
@@ -499,7 +499,8 @@ def runtime_instance_heartbeat(instance_id: str, lease_token: str):
 
 
 @app.post('/api/runtime/instances/{instance_id}/release')
-def release_runtime_instance(instance_id: str, lease_token: str, error: str | None = None):
+def release_runtime_instance(instance_id: str, error: str | None = None,
+                              lease_token: str = Header(..., alias='X-Monkey-Lease')):
     if not get_scheduler().release(instance_id, lease_token, error):
         raise HTTPException(409, 'Lease is invalid or instance is not active')
     return {'instance_id': instance_id, 'state': 'queued' if error else 'stopped'}
