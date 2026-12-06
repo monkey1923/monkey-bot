@@ -56,6 +56,27 @@ class RemoteSchedulerTests(unittest.TestCase):
         self.assertIn("error=runtime+exited", request.full_url)
         self.assertNotIn("lease_token", request.full_url)
 
+
+    def test_claims_screen_request_for_host(self):
+        self.client.next_screen_request("host-a")
+        request, _ = self.calls[-1]
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.full_url, "https://bot.example/api/runtime/hosts/host-a/screen-requests/next")
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_completes_screen_request_with_base64_payload(self):
+        self.client.complete_screen_request("host-a", "req-1", b"png-bytes", 1080, 2400, "2026-12-06T12:00:00+00:00")
+        request, _ = self.calls[-1]
+        body = json.loads(request.data)
+        self.assertEqual(body["png_base64"], "cG5nLWJ5dGVz")
+        self.assertEqual(body["width"], 1080)
+        self.assertEqual(request.get_method(), "POST")
+
+    def test_fails_screen_request_with_bounded_error(self):
+        self.client.fail_screen_request("host-a", "req-1", "capture failed")
+        request, _ = self.calls[-1]
+        self.assertEqual(json.loads(request.data)["error"], "capture failed")
+
     def test_requires_https_or_http_and_token(self):
         with self.assertRaises(ValueError):
             RemoteScheduler("file:///tmp", "secret")
