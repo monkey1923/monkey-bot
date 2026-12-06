@@ -170,7 +170,7 @@ class AndroidEmulatorAdapter:
         elif self.port_for_instance is not None:
             serial = f"emulator-{self.port_for_instance(instance_id)}"
         else:
-            raise RuntimeError("No ADB serial or console-port mapping is configured for this instance")
+            raise RuntimeError("No ADB serial mapping or console-port mapping is configured for this instance")
         if not serial or not serial.startswith("emulator-"):
             raise ValueError("ADB serial must be an emulator-<port> identifier")
         try:
