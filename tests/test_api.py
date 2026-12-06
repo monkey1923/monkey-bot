@@ -89,7 +89,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(host.post(path+'/started', headers=lease_headers).status_code, 200)
         # Let the lease expire, then let the admin maintenance operation mark it orphaned.
         scheduler = get_scheduler()
-        scheduler.clock = lambda: time.time() + scheduler.lease_seconds + 1
+        scheduler.clock = lambda: assignment['lease_expires'] + 1
         self.client.post('/api/runtime/maintenance/reap-expired')
         self.assertEqual(host.post('/api/runtime/maintenance/orphans/orphan-api-test/recover',
                                    params={'host_id':'former-host','host_confirmed_stopped':'true'}).status_code, 401)
