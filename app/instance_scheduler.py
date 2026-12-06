@@ -149,7 +149,7 @@ class InstanceScheduler:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             active = db.execute(
-                "SELECT COUNT(*) FROM instance_profiles WHERE state IN (?, ?, ?)",
+                "SELECT COUNT(*) FROM instance_profiles WHERE state IN (?, ?, ?, ?)",
                 ACTIVE_STATES,
             ).fetchone()[0]
             global_slots = max(0, self.active_limit - active)
@@ -178,7 +178,7 @@ class InstanceScheduler:
                            COALESCE(SUM(storage_mb),0) storage,
                            COUNT(*) amount
                     FROM instance_profiles WHERE host_id=?
-                      AND state IN (?, ?, ?)
+                      AND state IN (?, ?, ?, ?)
                 """, (host["host_id"], *ACTIVE_STATES)).fetchone()
                 room = min(host["max_instances"] - used["amount"],
                            min(limit, global_slots) - len(assignments))
