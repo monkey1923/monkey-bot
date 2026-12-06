@@ -86,6 +86,20 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertFalse(self.scheduler.renew_lease(
             "nest-expired", assignment["lease_token"]
         ))
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        # Expired running work remains reserved; a second host cannot claim it.
+        self.scheduler.register_host(
+            HostCapacity("host-3", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-next", "android", 1, 512, 100)
+        self.assertEqual(self.scheduler.schedule(host_id="host-3")[0]["instance_id"], "nest-next")
+        # Only the original lease holder can release the orphan after stopping it.
+        self.assertTrue(self.scheduler.release(
+            "nest-expired", assignment["lease_token"], "old host confirmed stopped"
+        ))
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
