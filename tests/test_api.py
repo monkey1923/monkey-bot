@@ -33,6 +33,33 @@ class RegistryTests(unittest.TestCase):
         response = TestClient(app, headers={'Authorization': 'Bearer wrong'}).get('/api/accounts')
         self.assertEqual(response.status_code, 401)
 
+    def test_runtime_host_token_is_scoped_to_its_host(self):
+        issued = self.client.post('/api/runtime/hosts/host-a/credential')
+        self.assertEqual(issued.status_code, 200)
+        token = issued.json()['host_token']
+        host = TestClient(app, headers={'Authorization': 'Bearer ' + token})
+        body = {'host_id':'host-a','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/register', json=body).status_code, 201)
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 200)
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/heartbeat').status_code, 401)
+        self.assertEqual(host.get('/api/accounts').status_code, 401)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
+
+    def test_runtime_host_token_cannot_register_another_host(self):
+        token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
+        host = TestClient(app, headers={'Authorization':'Bearer '+token})
+        body = {'host_id':'host-b','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/register', json=body).status_code, 401)
+
+    def test_runtime_host_credential_can_be_revoked(self):
+        token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
+        self.assertEqual(self.client.delete('/api/runtime/hosts/host-a/credential').status_code, 200)
+        host = TestClient(app, headers={'Authorization':'Bearer '+token})
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 401)
+
     def test_health(self):
         response = self.client.get('/health')
         self.assertEqual(response.status_code, 200)
