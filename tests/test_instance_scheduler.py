@@ -101,6 +101,19 @@ class InstanceSchedulerTests(unittest.TestCase):
         ))
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_lease_lifecycle_is_bound_to_assigned_host(self):
+        self.scheduler.register_host(HostCapacity("owner", "android", 8, 8192, 10000, 4))
+        self.scheduler.register_host(HostCapacity("other", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-owned", "android")
+        assignment = self.scheduler.schedule(host_id="owner")[0]
+        token = assignment["lease_token"]
+        self.assertFalse(self.scheduler.acknowledge_started("nest-owned", token, host_id="other"))
+        self.assertTrue(self.scheduler.acknowledge_started("nest-owned", token, host_id="owner"))
+        self.assertFalse(self.scheduler.renew_lease("nest-owned", token, host_id="other"))
+        self.assertFalse(self.scheduler.release("nest-owned", token, "wrong host", host_id="other"))
+        self.assertTrue(self.scheduler.renew_lease("nest-owned", token, host_id="owner"))
+        self.assertTrue(self.scheduler.release("nest-owned", token, host_id="owner"))
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
