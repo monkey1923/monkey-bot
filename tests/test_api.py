@@ -73,6 +73,36 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(other.post(path + '/release', headers=lease_headers).status_code, 409)
         self.assertEqual(owner.post(path + '/release', headers=lease_headers).status_code, 200)
 
+    def test_orphan_recovery_is_admin_only_and_requires_stop_confirmation(self):
+        issued = self.client.post('/api/runtime/hosts/former-host/credential')
+        host = TestClient(app, headers={'Authorization':'Bearer '+issued.json()['host_token']})
+        body = {'host_id':'former-host','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/former-host/register', json=body).status_code, 201)
+        self.client.post('/api/runtime/instances/queue', json={
+            'instance_id':'orphan-api-test','platform':'android','cpu_slots':1,
+            'memory_mb':512,'storage_mb':10
+        })
+        assignment = host.post('/api/runtime/schedule', params={'host_id':'former-host'}).json()['assignments'][0]
+        lease_headers = {'X-Monkey-Lease':assignment['lease_token']}
+        path = '/api/runtime/instances/orphan-api-test'
+        self.assertEqual(host.post(path+'/started', headers=lease_headers).status_code, 200)
+        # Let the lease expire, then let the admin maintenance operation mark it orphaned.
+        scheduler = get_scheduler()
+        scheduler.clock = lambda: time.time() + scheduler.lease_seconds + 1
+        self.client.post('/api/runtime/maintenance/reap-expired')
+        self.assertEqual(host.post('/api/runtime/maintenance/orphans/orphan-api-test/recover',
+                                   params={'host_id':'former-host','host_confirmed_stopped':'true'}).status_code, 401)
+        missing_confirmation = self.client.post(
+            '/api/runtime/maintenance/orphans/orphan-api-test/recover',
+            params={'host_id':'former-host'})
+        self.assertEqual(missing_confirmation.status_code, 422)
+        recovered = self.client.post(
+            '/api/runtime/maintenance/orphans/orphan-api-test/recover',
+            params={'host_id':'former-host','host_confirmed_stopped':'true'})
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()['state'], 'queued')
+
     def test_runtime_host_token_cannot_register_another_host(self):
         token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
         host = TestClient(app, headers={'Authorization':'Bearer '+token})
