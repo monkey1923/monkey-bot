@@ -42,6 +42,25 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertEqual(command[:3], [str(self.binary), "-avd", "Test_Device"])
         self.assertTrue(self.adapter.is_process_running("nest-1"))
 
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_uses_reserved_console_port(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            port_for_instance=lambda instance_id: 5570,
+        )
+        adapter.start("nest-1")
+        command = popen.call_args.args[0]
+        self.assertIn(["-port", "5570"][0], command)
+        self.assertEqual(command[command.index("-port") + 1], "5570")
+
     def test_detects_existing_avd_after_agent_restart_and_avoids_duplicate(self):
         proc_root = Path(self.tempdir.name) / "proc"
         process_dir = proc_root / "4321"
