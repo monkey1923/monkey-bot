@@ -114,6 +114,28 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertTrue(self.scheduler.renew_lease("nest-owned", token, host_id="owner"))
         self.assertTrue(self.scheduler.release("nest-owned", token, host_id="owner"))
 
+    def test_orphan_recovery_requires_explicit_stop_confirmation_and_matching_host(self):
+        self.scheduler.register_host(HostCapacity("former-host", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-orphan", "android")
+        assignment = self.scheduler.schedule(host_id="former-host")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-orphan", assignment["lease_token"], host_id="former-host"
+        ))
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        with self.assertRaises(ValueError):
+            self.scheduler.recover_orphaned("nest-orphan", "former-host", False)
+        self.assertFalse(self.scheduler.recover_orphaned(
+            "nest-orphan", "different-host", True
+        ))
+        self.assertEqual(self.scheduler.snapshot()["states"]["orphaned"], 1)
+        self.assertTrue(self.scheduler.recover_orphaned(
+            "nest-orphan", "former-host", True
+        ))
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["queued"], 1)
+        self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
