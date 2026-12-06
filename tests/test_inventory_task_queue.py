@@ -38,6 +38,33 @@ class NestTaskQueueTests(unittest.TestCase):
         })
         self.assertEqual([c.task.task_id for c in candidates], ["high", "low"])
 
+
+    def test_candidate_batch_contains_at_most_one_ready_task_per_nest(self):
+        self.add("nest-a-high", "nest-a", 20)
+        self.add("nest-a-low", "nest-a", 10)
+        self.add("nest-b", "nest-b", 15)
+        observations = {
+            "nest-a": inventory("nest-a", "Food x1,000 5"),
+            "nest-b": inventory("nest-b", "Food x1,000 5"),
+        }
+        candidates = self.queue.candidates(observations, limit=10)
+        self.assertEqual(
+            [(c.task.task_id, c.task.instance_id) for c in candidates],
+            [("nest-a-high", "nest-a"), ("nest-b", "nest-b")],
+        )
+
+    def test_candidates_skip_nests_with_active_or_review_tasks(self):
+        self.add("active", "nest-a", 20)
+        self.add("waiting", "nest-a", 10)
+        self.add("other", "nest-b", 5)
+        self.assertTrue(self.queue.mark_dispatched("active"))
+        self.assertTrue(self.queue.mark_needs_review("active"))
+        candidates = self.queue.candidates({
+            "nest-a": inventory("nest-a", "Food x1,000 5"),
+            "nest-b": inventory("nest-b", "Food x1,000 5"),
+        })
+        self.assertEqual([c.task.task_id for c in candidates], ["other"])
+
     def test_insufficient_or_uncertain_inventory_never_dispatches(self):
         self.add("short", "nest-a", 10, 2000)
         self.add("uncertain", "nest-b", 9, 1000)
