@@ -71,7 +71,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             serial_for_instance=lambda instance_id: "emulator-5554",
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
             self.assertTrue(adapter.is_booted("nest-1"))
             run.assert_called_once()
             self.assertEqual(run.call_args.kwargs["timeout"], 5)
