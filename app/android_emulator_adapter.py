@@ -165,11 +165,12 @@ class AndroidEmulatorAdapter:
         """Perform one non-blocking boot-complete probe for the worker loop."""
         if not self.adb_path or not Path(self.adb_path).is_file():
             raise RuntimeError("ADB executable is unavailable; cannot verify Android boot")
-        if self.serial_for_instance is None:
-            raise RuntimeError("No ADB serial mapping is configured for this instance")
-        serial = self.serial_for_instance(instance_id) if self.serial_for_instance else (
-            f"emulator-{self.port_for_instance(instance_id)}" if self.port_for_instance else ""
-        )
+        if self.serial_for_instance is not None:
+            serial = self.serial_for_instance(instance_id)
+        elif self.port_for_instance is not None:
+            serial = f"emulator-{self.port_for_instance(instance_id)}"
+        else:
+            raise RuntimeError("No ADB serial or console-port mapping is configured for this instance")
         if not serial or not serial.startswith("emulator-"):
             raise ValueError("ADB serial must be an emulator-<port> identifier")
         try:
@@ -188,9 +189,12 @@ class AndroidEmulatorAdapter:
             raise ValueError("timeout and poll_interval must be positive")
         if not self.adb_path or not Path(self.adb_path).is_file():
             raise RuntimeError("ADB executable is unavailable; cannot verify Android boot")
-        if self.serial_for_instance is None:
-            raise RuntimeError("No ADB serial mapping is configured for this instance")
-        serial = self.serial_for_instance(instance_id)
+        if self.serial_for_instance is not None:
+            serial = self.serial_for_instance(instance_id)
+        elif self.port_for_instance is not None:
+            serial = f"emulator-{self.port_for_instance(instance_id)}"
+        else:
+            raise RuntimeError("No ADB serial or console-port mapping is configured for this instance")
         if not serial or not serial.startswith("emulator-"):
             raise ValueError("ADB serial must be an emulator-<port> identifier")
         deadline = time.monotonic() + timeout
