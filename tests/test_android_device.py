@@ -38,7 +38,7 @@ class AndroidDeviceControllerTests(unittest.TestCase):
         self.assertEqual(self.device.screenshot("nest-1"), png)
 
     def test_rejects_missing_or_invalid_serial(self):
-        device = AndroidDeviceController(lambda instance: "")
+        device = AndroidDeviceController(lambda instance: "", self.adb)
         with self.assertRaises(ValueError): device.tap("nest-1", 1, 2)
 
 if __name__ == "__main__":
