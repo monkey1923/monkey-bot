@@ -35,6 +35,9 @@ class RuntimeWorker:
             return {"state": "skipped", "instance_id": instance_id}
         try:
             self.adapter.start(instance_id)
+            wait_until_booted = getattr(self.adapter, "wait_until_booted", None)
+            if callable(wait_until_booted) and not wait_until_booted(instance_id):
+                raise RuntimeError("Android did not report boot complete before timeout")
         except Exception as exc:
             self.scheduler.release(instance_id, token, f"launch failed: {type(exc).__name__}", host_id=self.host_id)
             return {"state": "launch_failed", "instance_id": instance_id}
