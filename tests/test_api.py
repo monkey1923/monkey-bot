@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
 from app.main import app
+import app.main as main_module
 
 class RegistryTests(unittest.TestCase):
     def setUp(self):
@@ -32,6 +33,89 @@ class RegistryTests(unittest.TestCase):
     def test_api_rejects_wrong_token(self):
         response = TestClient(app, headers={'Authorization': 'Bearer wrong'}).get('/api/accounts')
         self.assertEqual(response.status_code, 401)
+
+    def test_runtime_host_token_is_scoped_to_its_host(self):
+        issued = self.client.post('/api/runtime/hosts/host-a/credential')
+        self.assertEqual(issued.status_code, 200)
+        token = issued.json()['host_token']
+        host = TestClient(app, headers={'Authorization': 'Bearer ' + token})
+        body = {'host_id':'host-a','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/register', json=body).status_code, 201)
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 200)
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/heartbeat').status_code, 401)
+        self.assertEqual(host.get('/api/accounts').status_code, 401)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
+
+    def test_runtime_host_cannot_use_another_hosts_lease(self):
+        tokens = {}
+        for host_id in ('host-a', 'host-b'):
+            issued = self.client.post('/api/runtime/hosts/' + host_id + '/credential')
+            tokens[host_id] = issued.json()['host_token']
+            host = TestClient(app, headers={'Authorization': 'Bearer ' + tokens[host_id]})
+            body = {'host_id':host_id,'platform':'android','cpu_slots':4,
+                    'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+            self.assertEqual(host.post('/api/runtime/hosts/' + host_id + '/register',
+                                       json=body).status_code, 201)
+        self.assertEqual(self.client.post('/api/runtime/instances/queue', json={
+            'instance_id':'lease-owner-test','platform':'android','cpu_slots':1,
+            'memory_mb':1024,'storage_mb':100
+        }).status_code, 202)
+        owner = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-a']})
+        other = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-b']})
+        assignment = owner.post('/api/runtime/schedule', params={'host_id':'host-a'}).json()['assignments'][0]
+        lease_headers = {'X-Monkey-Lease': assignment['lease_token']}
+        path = '/api/runtime/instances/lease-owner-test'
+        self.assertEqual(other.post(path + '/started', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/started', headers=lease_headers).status_code, 200)
+        self.assertEqual(other.post(path + '/heartbeat', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/heartbeat', headers=lease_headers).status_code, 200)
+        self.assertEqual(other.post(path + '/release', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/release', headers=lease_headers).status_code, 200)
+
+    def test_orphan_recovery_is_admin_only_and_requires_stop_confirmation(self):
+        issued = self.client.post('/api/runtime/hosts/former-host/credential')
+        host = TestClient(app, headers={'Authorization':'Bearer '+issued.json()['host_token']})
+        body = {'host_id':'former-host','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/former-host/register', json=body).status_code, 201)
+        self.client.post('/api/runtime/instances/queue', json={
+            'instance_id':'orphan-api-test','platform':'android','cpu_slots':1,
+            'memory_mb':512,'storage_mb':10
+        })
+        assignment = host.post('/api/runtime/schedule', params={'host_id':'former-host'}).json()['assignments'][0]
+        lease_headers = {'X-Monkey-Lease':assignment['lease_token']}
+        path = '/api/runtime/instances/orphan-api-test'
+        self.assertEqual(host.post(path+'/started', headers=lease_headers).status_code, 200)
+        # Let the lease expire, then let the admin maintenance operation mark it orphaned.
+        scheduler = main_module.scheduler
+        scheduler.clock = lambda: assignment['lease_expires'] + 1
+        self.client.post('/api/runtime/maintenance/reap-expired')
+        self.assertEqual(host.post('/api/runtime/maintenance/orphans/orphan-api-test/recover',
+                                   params={'host_id':'former-host','host_confirmed_stopped':'true'}).status_code, 401)
+        missing_confirmation = self.client.post(
+            '/api/runtime/maintenance/orphans/orphan-api-test/recover',
+            params={'host_id':'former-host'})
+        self.assertEqual(missing_confirmation.status_code, 422)
+        recovered = self.client.post(
+            '/api/runtime/maintenance/orphans/orphan-api-test/recover',
+            params={'host_id':'former-host','host_confirmed_stopped':'true'})
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()['state'], 'queued')
+
+    def test_runtime_host_token_cannot_register_another_host(self):
+        token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
+        host = TestClient(app, headers={'Authorization':'Bearer '+token})
+        body = {'host_id':'host-b','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/register', json=body).status_code, 401)
+
+    def test_runtime_host_credential_can_be_revoked(self):
+        token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
+        self.assertEqual(self.client.delete('/api/runtime/hosts/host-a/credential').status_code, 200)
+        host = TestClient(app, headers={'Authorization':'Bearer '+token})
+        self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 401)
 
     def test_health(self):
         response = self.client.get('/health')

@@ -1,0 +1,94 @@
+"""Persistent, exclusive mapping between Monkey Bot instances and existing AVDs.
+
+This registry never creates or clones virtual devices. A physical AVD can be
+reserved by only one instance at a time, preventing two guests from booting the
+same writable AVD directory concurrently.
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+
+class AvdRegistry:
+    def __init__(self, database: str | Path, clock=time.time) -> None:
+        self.database = str(database)
+        self.clock = clock
+        with self._connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS instance_avd_assignments (
+                    instance_id TEXT PRIMARY KEY,
+                    avd_name TEXT NOT NULL UNIQUE,
+                    assigned_at REAL NOT NULL
+                )
+            """)
+
+    def _connect(self):
+        db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout = 15000")
+        return db
+
+    def assign(self, instance_id: str, available_avds: list[str],
+               preferred_avd: str | None = None) -> str:
+        if not instance_id or not instance_id.strip():
+            raise ValueError("instance_id is required")
+        avds = list(dict.fromkeys(name.strip() for name in available_avds if name.strip()))
+        if not avds:
+            raise RuntimeError("No existing AVDs are available for assignment")
+        if preferred_avd and preferred_avd not in avds:
+            raise ValueError(f"Preferred AVD is not installed: {preferred_avd}")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(
+                "SELECT avd_name FROM instance_avd_assignments WHERE instance_id=?",
+                (instance_id,),
+            ).fetchone()
+            if current:
+                if current["avd_name"] not in avds:
+                    db.rollback()
+                    raise RuntimeError("Previously assigned AVD is no longer installed")
+                if preferred_avd and current["avd_name"] != preferred_avd:
+                    db.rollback()
+                    raise RuntimeError("Instance already has a different persistent AVD assignment")
+                db.commit()
+                return str(current["avd_name"])
+            candidates = [preferred_avd] if preferred_avd else avds
+            for avd_name in candidates:
+                try:
+                    db.execute(
+                        "INSERT INTO instance_avd_assignments(instance_id,avd_name,assigned_at) VALUES(?,?,?)",
+                        (instance_id, avd_name, self.clock()),
+                    )
+                    db.commit()
+                    return avd_name
+                except sqlite3.IntegrityError:
+                    if preferred_avd:
+                        db.rollback()
+                        raise RuntimeError(f"AVD is already assigned: {preferred_avd}")
+            db.rollback()
+            raise RuntimeError("No unassigned AVDs remain on this host")
+
+    def get(self, instance_id: str) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT avd_name FROM instance_avd_assignments WHERE instance_id=?",
+                (instance_id,),
+            ).fetchone()
+            return str(row["avd_name"]) if row else None
+
+    def release(self, instance_id: str) -> bool:
+        with self._connect() as db:
+            changed = db.execute(
+                "DELETE FROM instance_avd_assignments WHERE instance_id=?",
+                (instance_id,),
+            )
+            return changed.rowcount == 1
+
+    def snapshot(self) -> list[dict[str, object]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT instance_id,avd_name,assigned_at FROM instance_avd_assignments ORDER BY instance_id"
+            ).fetchall()
+            return [dict(row) for row in rows]

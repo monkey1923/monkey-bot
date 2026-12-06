@@ -1,0 +1,176 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from app.android_emulator_adapter import AndroidEmulatorAdapter
+
+
+class AndroidEmulatorAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        root = Path(self.tempdir.name)
+        self.binary = root / "emulator"
+        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.avd_home = root / "avd"
+        self.avd_home.mkdir()
+        self.adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+        )
+
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_check_lists_configured_avds(self, run):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        result = self.adapter.check()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["avds"], ["Test_Device"])
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_uses_argument_list_and_existing_avd(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+
+        self.adapter.start("nest-1")
+
+        command = popen.call_args.args[0]
+        self.assertEqual(command[:3], [str(self.binary), "-avd", "Test_Device"])
+        self.assertTrue(self.adapter.is_process_running("nest-1"))
+
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_uses_reserved_console_port(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            port_for_instance=lambda instance_id: 5570,
+        )
+        adapter.start("nest-1")
+        command = popen.call_args.args[0]
+        self.assertIn(["-port", "5570"][0], command)
+        self.assertEqual(command[command.index("-port") + 1], "5570")
+
+    def test_detects_existing_avd_after_agent_restart_and_avoids_duplicate(self):
+        proc_root = Path(self.tempdir.name) / "proc"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
+        )
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+        )
+        self.assertTrue(adapter.is_process_running("nest-1"))
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \
+             patch("app.android_emulator_adapter.subprocess.Popen") as popen:
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+            adapter.start("nest-1")
+            popen.assert_not_called()
+
+    def test_is_booted_performs_single_nonblocking_probe(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            self.assertTrue(adapter.is_booted("nest-1"))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
+    def test_wait_until_booted_checks_sys_boot_completed(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
+            self.assertEqual(run.call_args.args[0], [
+                str(adb), "-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"
+            ])
+
+
+    def test_is_booted_derives_serial_from_reserved_console_port(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            port_for_instance=lambda instance_id: 5570,
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            self.assertTrue(adapter.is_booted("nest-1"))
+            self.assertEqual(run.call_args.args[0][2], "emulator-5570")
+
+    def test_wait_until_booted_derives_serial_from_reserved_console_port(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            port_for_instance=lambda instance_id: 5570,
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
+            self.assertEqual(run.call_args.args[0][2], "emulator-5570")
+
+    def test_wait_until_booted_fails_closed_without_serial_mapping(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+        )
+        with self.assertRaisesRegex(RuntimeError, "serial mapping"):
+            adapter.wait_until_booted("nest-1", timeout=1)
+
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_refuses_when_emulator_binary_is_missing(self, run):
+        self.adapter.emulator_path = ""
+        with self.assertRaises(RuntimeError):
+            self.adapter.start("nest-1")
+        run.assert_not_called()
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_stop_terminates_process(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        self.adapter.start("nest-1")
+
+        self.adapter.stop("nest-1")
+
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=10)
+        self.assertFalse(self.adapter.is_process_running("nest-1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

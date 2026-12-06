@@ -1,0 +1,174 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.host_agent import HostAgent
+from app.instance_scheduler import HostCapacity, InstanceScheduler
+from app.runtime_worker import RuntimeWorker
+
+
+class FakeAdapter:
+    def __init__(self):
+        self.running = set()
+        self.stopped = []
+
+    def start(self, instance_id):
+        self.running.add(instance_id)
+
+    def stop(self, instance_id):
+        self.running.discard(instance_id)
+        self.stopped.append(instance_id)
+
+    def is_process_running(self, instance_id):
+        return instance_id in self.running
+
+
+class HostAgentTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.scheduler = InstanceScheduler(
+            Path(self.tempdir.name) / "agent.sqlite3", active_limit=160, lease_seconds=30
+        )
+        self.scheduler.enqueue("nest-1", "android", 1, 512, 100)
+        self.capacity = HostCapacity("host-1", "android", 8, 8192, 10000, 4)
+        self.adapter = FakeAdapter()
+        self.worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        self.agent = HostAgent(self.worker, lambda: self.capacity, poll_seconds=0.1)
+
+    def test_agent_registers_host_and_dispatches_one_guest(self):
+        result = self.agent.run_once()
+        self.assertEqual(result["dispatch"]["state"], "running")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["hosts"][0]["host_id"], "host-1")
+        self.assertEqual(snapshot["states"]["running"], 1)
+
+
+    def test_agent_processes_one_screenshot_for_active_guest(self):
+        class FakeCapture:
+            def __init__(self):
+                self.instances = []
+            def capture(self, instance_id):
+                self.instances.append(instance_id)
+                class Capture:
+                    png = b"png"
+                    width = 100
+                    height = 200
+                    captured_at = "2026-12-06T12:00:00+00:00"
+                return Capture()
+
+        self.agent.run_once()
+        captured = FakeCapture()
+        requests = [{"request_id": "request-1", "instance_id": "nest-1"}]
+        completed = []
+        failed = []
+        self.scheduler.next_screen_request = lambda host_id: requests.pop(0) if requests else None
+        self.scheduler.complete_screen_request = lambda *args: completed.append(args) or True
+        self.scheduler.fail_screen_request = lambda *args: failed.append(args) or True
+        self.agent.screen_capture_service = captured
+        result = self.agent.process_screen_request()
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(captured.instances, ["nest-1"])
+        self.assertEqual(completed[0][0:2], ("host-1", "request-1"))
+        self.assertEqual(failed, [])
+
+    def test_agent_refuses_screenshot_for_guest_without_active_lease(self):
+        class FakeCapture:
+            def capture(self, instance_id):
+                raise AssertionError("capture must not be attempted")
+        requests = [{"request_id": "request-2", "instance_id": "not-running"}]
+        failed = []
+        self.scheduler.next_screen_request = lambda host_id: requests.pop(0) if requests else None
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: failed.append(args) or True
+        self.agent.screen_capture_service = FakeCapture()
+        result = self.agent.process_screen_request()
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(failed[0][0:2], ("host-1", "request-2"))
+
+
+    def test_screenshot_poll_failure_does_not_block_dispatch_or_next_tick(self):
+        self.agent.screen_capture_service = object()
+        calls = []
+        self.scheduler.next_screen_request = lambda host_id: (_ for _ in ()).throw(
+            RuntimeError("screen endpoint unavailable")
+        )
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: True
+        result = self.agent.run_once()
+        self.assertEqual(result["screen"]["state"], "error")
+        self.assertEqual(result["dispatch"]["state"], "running")
+        # The failed screen poll is rate-limited; the scheduler tick still runs.
+        result = self.agent.run_once()
+        self.assertEqual(result["screen"]["state"], "deferred")
+        self.assertEqual(result["renewals"][0]["state"], "renewed")
+
+    def test_screenshot_poll_is_deferred_when_not_due(self):
+        self.agent.screen_capture_service = object()
+        polls = []
+        self.scheduler.next_screen_request = lambda host_id: polls.append(host_id) or None
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: True
+        first = self.agent.run_once()
+        second = self.agent.run_once()
+        self.assertEqual(first["screen"]["state"], "idle")
+        self.assertEqual(second["screen"]["state"], "deferred")
+        self.assertEqual(polls, ["host-1"])
+
+    def test_agent_rejects_capacity_for_another_host(self):
+        self.agent.capacity_provider = lambda: HostCapacity(
+            "wrong-host", "android", 8, 8192, 10000, 4
+        )
+        with self.assertRaises(ValueError):
+            self.agent.run_once()
+
+    def test_worker_renews_active_guest_lease(self):
+        self.agent.run_once()
+        self.assertEqual(self.worker.maintain_running()[0]["state"], "renewed")
+
+    def test_worker_releases_guest_if_process_exits(self):
+        self.agent.run_once()
+        self.adapter.running.clear()
+        self.assertEqual(self.worker.maintain_running()[0]["state"], "process_exited")
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_shutdown_stops_guest_and_releases_capacity(self):
+        self.agent.run_once()
+        self.assertEqual(self.worker.stop_all(), ["nest-1"])
+        self.assertEqual(self.adapter.stopped, ["nest-1"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["stopped"], 1)
+
+    def test_run_forever_retries_errors_with_bounded_exponential_backoff(self):
+        delays = []
+        errors = []
+        class StopAfterThreeWaits:
+            def __init__(self):
+                self.calls = 0
+            def clear(self):
+                self.calls = 0
+            def is_set(self):
+                return self.calls >= 3
+            def set(self):
+                self.calls = 3
+            def wait(self, delay):
+                delays.append(delay)
+                self.calls += 1
+                return False
+
+        self.agent._stop = StopAfterThreeWaits()
+        outcomes = iter([RuntimeError("coordinator offline"), RuntimeError("still offline"), None])
+        def attempt():
+            outcome = next(outcomes)
+            if outcome:
+                raise outcome
+            self.agent.stop()
+        self.agent.run_once = attempt
+        self.agent.max_backoff_seconds = 0.4
+        self.agent.on_error = lambda exc, delay: errors.append((str(exc), delay))
+        self.agent.run_forever()
+        self.assertEqual(delays, [0.1, 0.2, 0.1])
+        self.assertEqual([item[0] for item in errors], ["coordinator offline", "still offline"])
+
+
+if __name__ == "__main__":
+    unittest.main()

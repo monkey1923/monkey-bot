@@ -8,14 +8,14 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
 header{padding:28px max(22px,calc((100% - 1100px)/2));border-bottom:1px solid var(--line);background:#151d13}
 h1{margin:0;font-size:27px}header p{color:var(--muted);margin:6px 0 0}.wrap{max-width:1100px;margin:28px auto;padding:0 20px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.panel,.stat{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.fleet-stats{grid-template-columns:repeat(4,1fr);margin:12px 0}.panel,.stat{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px}
 .stat small{color:var(--muted)}.stat strong{display:block;font-size:30px;margin-top:6px;color:var(--green)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}h2{font-size:18px;margin:0 0 14px}
 form{display:grid;gap:10px}input,select,button{font:inherit;border-radius:8px;padding:10px 12px;border:1px solid var(--line);background:#111910;color:var(--text)}
 button{background:var(--green);color:#17200f;border:0;font-weight:700;cursor:pointer}button:hover{filter:brightness(1.08)}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 7px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--muted)}
 .table-wrap{overflow-x:auto}.wide{grid-column:1/-1}.muted{color:var(--muted)}#message{margin:14px 0;color:var(--yellow);min-height:20px}dialog{max-width:min(560px,calc(100% - 32px));width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:13px;padding:22px}dialog::backdrop{background:#000b}dialog input{width:100%;margin:12px 0}dialog .actions{display:flex;gap:10px;flex-wrap:wrap}button.secondary{background:#34432f;color:var(--text)}
-@media(max-width:700px){.stats,.grid{grid-template-columns:1fr}.wide{grid-column:auto}}
+@media(max-width:700px){.stats,.grid,.fleet-stats{grid-template-columns:1fr}.wide{grid-column:auto}}
 </style></head>
 <body>
 <header><h1>🐒 Monkey Bot</h1><p>Control Center · Accounts, instances, and activity</p></header>
@@ -25,7 +25,12 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 7px
 <div class="stat"><small>Android instances</small><strong id="instance-count">—</strong></div>
 <div class="stat"><small>Active assignments</small><strong id="assignment-count">—</strong></div>
 </section>
+<section class="panel wide" style="margin-top:16px"><h2>🐒 Runtime fleet · 500 profile capacity</h2><p class="muted">Registered profiles are separate from live emulator capacity. The global active ceiling is currently 160.</p><div class="stats fleet-stats"><div class="stat"><small>Registered profiles</small><strong id="fleet-total">—</strong></div><div class="stat"><small>Active guests</small><strong id="fleet-active">—</strong></div><div class="stat"><small>Queued profiles</small><strong id="fleet-queued">—</strong></div><div class="stat"><small>Available active slots</small><strong id="fleet-slots">—</strong></div></div><p class="muted" id="fleet-health" style="margin-top:14px">Fleet status has not loaded.</p><div class="table-wrap"><table><thead><tr><th>Host</th><th>Platform</th><th>Health</th><th>Heartbeat age</th><th>Instance limit</th><th>Resources (CPU / RAM / disk)</th></tr></thead><tbody id="fleet-hosts"><tr><td colspan="6" class="muted">No host data yet</td></tr></tbody></table></div><button type="button" class="secondary" id="refresh-fleet" style="margin-top:12px">Refresh fleet status</button><span class="muted" id="fleet-refreshed" style="margin-left:10px">Not refreshed</span></section>
+<section class="panel wide" style="margin-top:16px"><h2>📋 Nest task queue</h2><p class="muted">Live task status across nests. Dispatched tasks may be in progress or held for manual review; this view does not start or retry game actions.</p><div class="stats fleet-stats"><div class="stat"><small>Queued</small><strong id="task-queued">—</strong></div><div class="stat"><small>Active</small><strong id="task-active">—</strong></div><div class="stat"><small>Needs review</small><strong id="task-review">—</strong></div><div class="stat"><small>Completed</small><strong id="task-completed">—</strong></div><div class="stat"><small>Blocked / cancelled</small><strong id="task-other">—</strong></div></div><div class="actions" style="display:flex;gap:10px;flex-wrap:wrap;margin:12px 0"><select id="task-state-filter"><option value="">All statuses</option><option value="queued">Queued</option><option value="dispatched">Active</option><option value="needs_review">Needs review</option><option value="completed">Completed</option><option value="blocked">Blocked</option><option value="cancelled">Cancelled</option></select><button type="button" class="secondary" id="refresh-task-queue">Refresh task queue</button><span id="task-queue-refreshed" class="muted">Not refreshed</span></div><div class="table-wrap"><table><thead><tr><th>Nest</th><th>Task</th><th>Priority</th><th>Status</th><th>Updated</th><th>Resolution note</th></tr></thead><tbody id="task-queue-rows"><tr><td colspan="6" class="muted">Queue not loaded</td></tr></tbody></table></div><p class="muted" id="task-queue-note"></p></section>\n<section class="panel wide" style="margin-top:16px"><h2>⚠️ Orphaned runtime guests</h2><p class="muted">These guests lost their lease while running. They remain reserved to prevent duplicate launches. Recover only after confirming the old host has stopped the emulator.</p><div class="table-wrap"><table><thead><tr><th>Profile</th><th>Former host</th><th>Platform</th><th>Last status</th><th>Action</th></tr></thead><tbody id="orphaned-guests"><tr><td colspan="5" class="muted">No orphaned guests</td></tr></tbody></table></div></section>
 <div class="panel" style="margin:16px 0"><h2>Dashboard access</h2><form id="token-form"><input id="api-token" type="password" autocomplete="off" placeholder="API access token" required><button type="submit">Unlock dashboard</button></form><p class="muted">Token is kept only in this browser tab and cleared when the tab session ends.</p></div>
+<section class="panel wide" style="margin-top:16px"><h2>🔐 Enroll a runtime host</h2><p class="muted">Issue a separate credential for each trusted Linux runtime computer. The token is shown once; copy it into that host's protected environment file as MONKEY_BOT_HOST_TOKEN.</p><form id="host-credential-form"><input id="host-credential-id" name="host_id" placeholder="Unique host ID (e.g. chromebook-main)" required maxlength="80" pattern="[A-Za-z0-9._-]+"><div class="actions"><button type="submit">Issue / rotate host token</button><button type="button" id="revoke-host-token" class="secondary">Revoke host token</button></div></form><p id="host-credential-status" class="muted" role="status"></p></section>
+<dialog id="host-token-dialog"><h2>One-time host credential</h2><p class="muted">Copy this token now and store it in the host's protected environment file. It cannot be displayed again. Issuing another token invalidates the previous one.</p><input id="host-token-value" type="password" readonly autocomplete="off"><div class="actions"><button type="button" id="copy-host-token">Copy token</button><button type="button" id="close-host-token-dialog" class="secondary">Close</button></div><p id="host-token-copy-status" class="muted" role="status"></p></dialog>
+<section class="panel wide" style="margin-top:16px"><h2>📺 Remote nest screen</h2><p class="muted">Request a one-time screenshot from a running nest. The host must own an active lease. This is not continuous video yet.</p><form id="screen-request-form"><select id="screen-instance-id" required><option value="">Load running nests first</option></select><input id="screen-host-id" placeholder="Selected runtime host" required maxlength="120" readonly><div class="actions"><button type="button" class="secondary" id="load-running-nests">Find running nests</button><button type="submit">Capture once</button><button type="button" id="start-screen-refresh">Start auto-refresh</button><button type="button" class="secondary" id="stop-screen-refresh" disabled>Stop</button></div></form><p class="muted">Auto-refresh requests one screenshot at a time, then waits 12 seconds before the next request. Stop it before switching nests.</p><p id="screen-status" class="muted" role="status">No screenshot requested.</p><img id="screen-image" alt="Requested nest screenshot" hidden style="display:none;max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;margin-top:12px"><p id="screen-meta" class="muted"></p></section>
 <div id="message" role="status"></div>
 <dialog id="heartbeat-dialog"><h2>Instance heartbeat token</h2><p class="muted">Copy this token now. It is shown only once and is not saved in the dashboard. Rotating it invalidates the previous token.</p><input id="heartbeat-token-value" type="password" readonly autocomplete="off"><div class="actions"><button type="button" id="copy-heartbeat-token">Copy token</button><button type="button" class="secondary" id="close-heartbeat-dialog">Close</button></div><p id="heartbeat-copy-status" class="muted" role="status"></p></dialog>
 <section class="grid">
@@ -67,7 +72,109 @@ $('token-form').addEventListener('submit',async e=>{e.preventDefault();apiToken=
 async function api(path,options={}){const r=await fetch(path,{...options,headers:{'Content-Type':'application/json','Authorization':'Bearer '+apiToken,...(options.headers||{})}});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.detail||'Request failed');return data}
 function formData(form){return Object.fromEntries(new FormData(form).entries())}
 function rows(target,items,render,cols=3){$(target).innerHTML=items.length?items.map(render).join(''):'<tr><td colspan="'+cols+'" class="muted">Nothing here yet</td></tr>'}
+async function refreshFleet(){
+ const data=await api('/api/runtime/scheduler');
+ $('fleet-total').textContent=data.total_profiles??0;
+ $('fleet-active').textContent=(data.active_profiles??0)+' / '+data.active_limit;
+ $('fleet-queued').textContent=data.queued_profiles??0;
+ $('fleet-slots').textContent=data.available_active_slots??0;
+ $('fleet-health').textContent=(data.online_hosts??0)+' online hosts · '+(data.offline_hosts??0)+' offline hosts · '+(data.orphaned_profiles??0)+' orphaned profiles awaiting safe recovery';
+ rows('fleet-hosts',data.hosts||[],h=>'<tr><td>'+esc(h.host_id)+'</td><td>'+esc(h.platform)+'</td><td>'+esc(h.health)+'</td><td>'+esc(h.heartbeat_age_seconds+'s')+'</td><td>'+esc(h.max_instances)+'</td><td>'+esc(h.cpu_slots+' CPU / '+h.memory_mb+' MB / '+h.storage_mb+' MB')+'</td></tr>',6);
+ rows('orphaned-guests',data.orphaned_instances||[],v=>'<tr><td>'+esc(v.instance_id)+'</td><td>'+esc(v.host_id||'unknown')+'</td><td>'+esc(v.platform)+'</td><td>'+esc(v.last_error||'—')+'</td><td><button type="button" data-recover-orphan="'+esc(v.instance_id)+'" data-former-host="'+esc(v.host_id||'')+'">Recover…</button></td></tr>',5);
+ $('fleet-refreshed').textContent='Updated '+new Date().toLocaleTimeString();
+}
+$('orphaned-guests').addEventListener('click',async e=>{const button=e.target.closest('[data-recover-orphan]');if(!button)return;const instanceId=button.dataset.recoverOrphan;const hostId=button.dataset.formerHost;if(!hostId)return message('Former host ID is missing; cannot safely recover.');if(!confirm('Recover '+instanceId+' from '+hostId+'? Confirm ONLY if you have verified the old host has stopped this emulator.'))return;try{await api('/api/runtime/maintenance/orphans/'+encodeURIComponent(instanceId)+'/recover?host_id='+encodeURIComponent(hostId)+'&host_confirmed_stopped=true',{method:'POST'});message(instanceId+' returned to the queue.');await refreshFleet()}catch(err){message('Recovery failed: '+err.message)}});
+$('refresh-fleet').addEventListener('click',()=>refreshFleet().catch(err=>message('Fleet refresh failed: '+err.message)));
+
+
+$('load-running-nests').addEventListener('click',async()=>{
+ const select=$('screen-instance-id'),host=$('screen-host-id'),status=$('screen-status');
+ select.innerHTML='<option value="">Loading running nests…</option>';host.value='';
+ try{
+  const data=await api('/api/runtime/active-instances');
+  const instances=data.instances||[];
+  select.innerHTML=instances.length?'<option value="">Choose a running nest</option>'+instances.map(v=>'<option value="'+esc(v.instance_id)+'" data-host="'+esc(v.host_id)+'">'+esc(v.instance_id)+' · '+esc(v.host_id)+' · '+esc(v.platform)+'</option>').join(''):'<option value="">No running nests found</option>';
+  status.textContent=instances.length+' running nest(s) found on recently connected hosts.';
+ }catch(err){select.innerHTML='<option value="">Could not load nests</option>';status.textContent='Discovery failed: '+err.message;}
+});
+$('screen-instance-id').addEventListener('change',()=>{
+ const option=$('screen-instance-id').selectedOptions[0];
+ $('screen-host-id').value=option?.dataset.host||'';
+});
+
+
+let screenRefreshRunning=false;
+const screenDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function captureNestScreen(){
+ const hostId=$('screen-host-id').value.trim(),instanceId=$('screen-instance-id').value.trim();
+ if(!hostId||!instanceId)throw new Error('Choose a running nest first.');
+ const status=$('screen-status'),img=$('screen-image'),meta=$('screen-meta');
+ status.textContent='Requesting screenshot for '+instanceId+'…';
+ const created=await api('/api/runtime/screens',{method:'POST',body:JSON.stringify({host_id:hostId,instance_id:instanceId,ttl_seconds:45})});
+ const requestId=created.request_id;
+ if(!requestId)throw new Error('Coordinator did not return a request ID.');
+ const deadline=Date.now()+45000;
+ while(Date.now()<deadline){
+  await screenDelay(1500);
+  const result=await api('/api/runtime/screens/'+encodeURIComponent(requestId));
+  if(result.state==='completed'&&result.png_base64){
+   img.src='data:image/png;base64,'+result.png_base64;img.hidden=false;img.style.display='block';
+   status.textContent='Latest screenshot received.';meta.textContent=instanceId+' · '+(result.width||'?')+' × '+(result.height||'?')+' · '+(result.captured_at||'');
+   return true;
+  }
+  if(['failed','expired'].includes(result.state)){
+   status.textContent='Screenshot '+result.state+': '+(result.error||'No image returned.');
+   return false;
+  }
+  status.textContent='Waiting for host… ('+result.state+')';
+ }
+ status.textContent='Screenshot timed out; will retry while auto-refresh is running.';
+ return false;
+}
+$('screen-request-form').addEventListener('submit',async e=>{
+ e.preventDefault();
+ try{await captureNestScreen();}catch(err){$('screen-status').textContent='Capture failed: '+err.message;}
+});
+$('start-screen-refresh').addEventListener('click',async()=>{
+ if(screenRefreshRunning)return;
+ if(!$('screen-instance-id').value||!$('screen-host-id').value)return $('screen-status').textContent='Find and select a running nest first.';
+ screenRefreshRunning=true;$('start-screen-refresh').disabled=true;$('stop-screen-refresh').disabled=false;
+ $('screen-status').textContent='Auto-refresh started.';
+ try{
+  while(screenRefreshRunning){
+   try{await captureNestScreen();}catch(err){$('screen-status').textContent='Capture error: '+err.message;}
+   if(screenRefreshRunning)await screenDelay(12000);
+  }
+ }finally{
+  screenRefreshRunning=false;$('start-screen-refresh').disabled=false;$('stop-screen-refresh').disabled=true;
+  $('screen-status').textContent+=' Auto-refresh stopped.';
+ }
+});
+$('stop-screen-refresh').addEventListener('click',()=>{
+ screenRefreshRunning=false;$('stop-screen-refresh').disabled=true;
+ $('screen-status').textContent='Stopping after the current request…';
+});
+$('screen-instance-id').addEventListener('change',()=>{
+ if(screenRefreshRunning){screenRefreshRunning=false;$('screen-status').textContent='Nest changed; stopping auto-refresh.';}
+});
+
+
+async function refreshTaskQueue(){
+ const state=$('task-state-filter').value;
+ const params=new URLSearchParams({limit:'200'});if(state)params.set('state',state);
+ const data=await api('/api/tasks/queue?'+params.toString()),counts=data.counts||{};
+ $('task-queued').textContent=counts.queued??0;$('task-active').textContent=counts.active_dispatched??counts.dispatched??0;$('task-review').textContent=counts.needs_review??0;
+ $('task-completed').textContent=counts.completed??0;$('task-other').textContent=(counts.blocked??0)+' / '+(counts.cancelled??0);
+ rows('task-queue-rows',data.tasks||[],v=>'<tr><td>'+esc(v.instance_id)+'</td><td>'+esc(v.task_type)+'</td><td>'+esc(v.priority)+'</td><td>'+esc(v.status.replaceAll('_',' '))+'</td><td>'+esc(new Date(v.updated_at*1000).toLocaleString())+'</td><td>'+esc(v.resolution_note||'—')+'</td></tr>',6);
+ $('task-queue-refreshed').textContent='Updated '+new Date().toLocaleTimeString();
+ $('task-queue-note').textContent=(data.tasks||[]).length===200?'Showing first 200 rows; filter by status to narrow the list.':'Showing '+(data.tasks||[]).length+' task(s).';
+}
+$('refresh-task-queue').addEventListener('click',()=>refreshTaskQueue().catch(err=>message('Task queue refresh failed: '+err.message)));
+$('task-state-filter').addEventListener('change',()=>refreshTaskQueue().catch(err=>message('Task queue refresh failed: '+err.message)));
+
 async function refresh(){const selectedSummaryAccount=$('summary-account').value;const selectedSummaryType=$('summary-type').value;const [a,i,x,history,log,health]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/assignments'),api('/api/assignments/history?limit=100'),api('/api/activity?limit=50'),api('/api/instances/health')]);
+await refreshFleet();
+await refreshTaskQueue();
 $('account-count').textContent=a.length;$('instance-count').textContent=i.length;$('assignment-count').textContent=x.length;
 $('health-overview').textContent=health.total+' instances · '+Object.entries(health.counts).map(([k,v])=>v+' '+k.replaceAll('_',' ')).join(' · ');
 rows('instance-health',health.instances,v=>'<tr><td>'+esc(v.name)+'</td><td>'+esc(v.health.replaceAll('_',' '))+'</td><td>'+esc(v.runtime_health.replaceAll('_',' '))+'</td><td>'+esc(v.age_seconds===null?'—':v.age_seconds+'s')+'</td><td>'+esc(v.diagnosis)+'</td></tr>',5);
@@ -92,7 +199,7 @@ async function refreshConnectionStatus(){
 }
 $('refresh-health').addEventListener('click',()=>refreshConnectionStatus().catch(err=>message('Connection refresh failed: '+err.message)));
 function startHealthRefresh(){if(healthRefreshTimer)clearInterval(healthRefreshTimer);if(apiToken&&!document.hidden)healthRefreshTimer=setInterval(()=>refreshConnectionStatus().catch(err=>message('Connection refresh failed: '+err.message)),60000)}
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(healthRefreshTimer)clearInterval(healthRefreshTimer);healthRefreshTimer=null}else if(apiToken){refreshConnectionStatus().catch(err=>message('Connection refresh failed: '+err.message));startHealthRefresh()}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(healthRefreshTimer)clearInterval(healthRefreshTimer);healthRefreshTimer=null}else if(apiToken){refreshConnectionStatus().catch(err=>message('Connection refresh failed: '+err.message));refreshFleet().catch(err=>message('Fleet refresh failed: '+err.message));startHealthRefresh()}});
 $('accounts').addEventListener('click',async e=>{const button=e.target.closest('[data-save-status]');if(!button)return;const id=button.dataset.saveStatus;const select=$('accounts').querySelector('[data-account-status="'+CSS.escape(id)+'"]');try{await api('/api/accounts/'+encodeURIComponent(id)+'/status',{method:'PATCH',body:JSON.stringify({status:select.value})});message('Account status updated.');await refresh()}catch(err){message(err.message)}});
 $('reconcile-instances').addEventListener('click',async()=>{try{const result=await api('/api/instances/health/reconcile?stale_after_seconds=300',{method:'POST'});message(result.count+' stale instance(s) marked offline.');await refresh()}catch(err){message(err.message)}});
 $('instances').addEventListener('click',async e=>{const tokenButton=e.target.closest('[data-heartbeat-token]');if(tokenButton){const id=tokenButton.dataset.heartbeatToken;if(!confirm('Generate a new token? Any previous token for this instance will stop working.'))return;try{const result=await api('/api/instances/'+encodeURIComponent(id)+'/heartbeat-token',{method:'POST'});$('heartbeat-token-value').value=result.heartbeat_token;$('heartbeat-copy-status').textContent='';$('heartbeat-dialog').showModal()}catch(err){message(err.message)}return}const button=e.target.closest('[data-save-instance-status]');if(!button)return;const id=button.dataset.saveInstanceStatus;const select=$('instances').querySelector('[data-instance-status="'+CSS.escape(id)+'"]');try{await api('/api/instances/'+encodeURIComponent(id)+'/status',{method:'PATCH',body:JSON.stringify({status:select.value})});message('Android instance status updated.');await refresh()}catch(err){message(err.message)}});
@@ -102,6 +209,12 @@ $('close-heartbeat-dialog').addEventListener('click',()=>{$('heartbeat-dialog').
 $('heartbeat-dialog').addEventListener('close',clearHeartbeatToken);
 $('assignments').addEventListener('click',async e=>{const button=e.target.closest('[data-release]');if(!button)return;if(!confirm('Release this account from its Android instance?'))return;try{await api('/api/assignments/'+encodeURIComponent(button.dataset.release)+'/release',{method:'POST'});message('Assignment released.');await refresh()}catch(err){message(err.message)}});
 $('summary-filter').addEventListener('submit',async e=>{e.preventDefault();try{await refresh()}catch(err){message(err.message)}});
+$('host-credential-form').addEventListener('submit',async e=>{e.preventDefault();const id=$('host-credential-id').value.trim();if(!id)return;try{const result=await api('/api/runtime/hosts/'+encodeURIComponent(id)+'/credential',{method:'POST'});$('host-token-value').value=result.host_token;$('host-token-copy-status').textContent='';$('host-token-dialog').showModal();$('host-credential-status').textContent='Credential issued for '+id+'. The previous token, if any, is now invalid.'}catch(err){$('host-credential-status').textContent=err.message}});
+$('revoke-host-token').addEventListener('click',async()=>{const id=$('host-credential-id').value.trim();if(!id)return message('Enter the host ID to revoke.');if(!confirm('Revoke the credential for '+id+'? That host will lose coordinator access.'))return;try{await api('/api/runtime/hosts/'+encodeURIComponent(id)+'/credential',{method:'DELETE'});$('host-credential-status').textContent='Credential revoked for '+id+'.';message('Host credential revoked.')}catch(err){$('host-credential-status').textContent=err.message}});
+$('copy-host-token').addEventListener('click',async()=>{const field=$('host-token-value');try{await navigator.clipboard.writeText(field.value);$('host-token-copy-status').textContent='Copied. Store it securely as MONKEY_BOT_HOST_TOKEN on that host.'}catch(err){field.type='text';field.select();$('host-token-copy-status').textContent='Clipboard unavailable. Select and copy the token manually.'}});
+function clearHostToken(){$('host-token-value').value='';$('host-token-value').type='password';$('host-token-copy-status').textContent=''}
+$('close-host-token-dialog').addEventListener('click',()=>{$('host-token-dialog').close();clearHostToken()});
+$('host-token-dialog').addEventListener('close',clearHostToken);
 function message(text){$('message').textContent=text}
 $('account-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/accounts',{method:'POST',body:JSON.stringify(formData(e.target))});e.target.reset();message('Account saved.');await refresh()}catch(err){message(err.message)}});
 $('instance-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/instances',{method:'POST',body:JSON.stringify(formData(e.target))});e.target.reset();message('Instance registered.');await refresh()}catch(err){message(err.message)}});

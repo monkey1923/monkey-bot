@@ -1,0 +1,196 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.instance_scheduler import HostCapacity, InstanceScheduler
+
+
+class FakeClock:
+    def __init__(self):
+        self.value = 1_800_000_000.0
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class InstanceSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.clock = FakeClock()
+        self.database = Path(self.tempdir.name) / "scheduler.sqlite3"
+        self.scheduler = InstanceScheduler(
+            self.database, active_limit=160, lease_seconds=30,
+            heartbeat_timeout=60, clock=self.clock,
+        )
+
+    def test_500_profiles_are_queued_but_only_160_are_assigned(self):
+        self.scheduler.register_host(
+            HostCapacity("linux-1", "android", 1000, 1_000_000, 1_000_000, 500)
+        )
+        for index in range(500):
+            self.scheduler.enqueue(f"nest-{index:03}", "android", 1, 256, 100)
+
+        assignments = self.scheduler.schedule(limit=500)
+        self.assertEqual(len(assignments), 160)
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["starting"], 160)
+        self.assertEqual(snapshot["states"]["queued"], 340)
+
+    def test_expired_lease_returns_instance_to_queue(self):
+        self.scheduler.register_host(
+            HostCapacity("phone-1", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-a", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        self.assertFalse(
+            self.scheduler.acknowledge_started(
+                assignment["instance_id"], assignment["lease_token"]
+            )
+        )
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_running_instance_renews_lease_and_is_not_requeued(self):
+        self.scheduler.register_host(
+            HostCapacity("host-1", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-live", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-live", assignment["lease_token"]
+        ))
+        self.clock.advance(20)
+        self.assertTrue(self.scheduler.renew_lease(
+            "nest-live", assignment["lease_token"]
+        ))
+        self.clock.advance(20)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 0)
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
+    def test_running_lease_cannot_be_renewed_after_expiration(self):
+        self.scheduler.register_host(
+            HostCapacity("host-2", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-expired", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-expired", assignment["lease_token"]
+        ))
+        self.clock.advance(31)
+        self.assertFalse(self.scheduler.renew_lease(
+            "nest-expired", assignment["lease_token"]
+        ))
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        # Expired running work remains reserved; a second host cannot claim it.
+        self.scheduler.register_host(
+            HostCapacity("host-3", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-next", "android", 1, 512, 100)
+        self.assertEqual(self.scheduler.schedule(host_id="host-3")[0]["instance_id"], "nest-next")
+        # Only the original lease holder can release the orphan after stopping it.
+        self.assertTrue(self.scheduler.release(
+            "nest-expired", assignment["lease_token"], "old host confirmed stopped"
+        ))
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_lease_lifecycle_is_bound_to_assigned_host(self):
+        self.scheduler.register_host(HostCapacity("owner", "android", 8, 8192, 10000, 4))
+        self.scheduler.register_host(HostCapacity("other", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-owned", "android")
+        assignment = self.scheduler.schedule(host_id="owner")[0]
+        token = assignment["lease_token"]
+        self.assertFalse(self.scheduler.acknowledge_started("nest-owned", token, host_id="other"))
+        self.assertTrue(self.scheduler.acknowledge_started("nest-owned", token, host_id="owner"))
+        self.assertFalse(self.scheduler.renew_lease("nest-owned", token, host_id="other"))
+        self.assertFalse(self.scheduler.release("nest-owned", token, "wrong host", host_id="other"))
+        self.assertTrue(self.scheduler.renew_lease("nest-owned", token, host_id="owner"))
+        self.assertTrue(self.scheduler.release("nest-owned", token, host_id="owner"))
+
+    def test_orphan_recovery_requires_explicit_stop_confirmation_and_matching_host(self):
+        self.scheduler.register_host(HostCapacity("former-host", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-orphan", "android")
+        assignment = self.scheduler.schedule(host_id="former-host")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-orphan", assignment["lease_token"], host_id="former-host"
+        ))
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        with self.assertRaises(ValueError):
+            self.scheduler.recover_orphaned("nest-orphan", "former-host", False)
+        self.assertFalse(self.scheduler.recover_orphaned(
+            "nest-orphan", "different-host", True
+        ))
+        orphan_snapshot = self.scheduler.snapshot()
+        self.assertEqual(orphan_snapshot["states"]["orphaned"], 1)
+        self.assertEqual(orphan_snapshot["orphaned_instances"][0]["instance_id"], "nest-orphan")
+        self.assertEqual(orphan_snapshot["orphaned_instances"][0]["host_id"], "former-host")
+        self.assertTrue(self.scheduler.recover_orphaned(
+            "nest-orphan", "former-host", True
+        ))
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["queued"], 1)
+        self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
+
+    def test_stale_host_is_not_scheduled(self):
+        self.scheduler.register_host(
+            HostCapacity("old-host", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-a", "android")
+        self.clock.advance(61)
+        self.assertEqual(self.scheduler.schedule(), [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_snapshot_reports_fleet_capacity_and_host_health(self):
+        self.scheduler.register_host(
+            HostCapacity("host-live", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.register_host(
+            HostCapacity("host-stale", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-a", "android")
+        self.scheduler.enqueue("nest-b", "android")
+        self.scheduler.schedule(limit=1, host_id="host-live")
+        self.clock.advance(61)
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["total_profiles"], 2)
+        self.assertEqual(snapshot["active_profiles"], 1)
+        self.assertEqual(snapshot["queued_profiles"], 1)
+        self.assertEqual(snapshot["available_active_slots"], 159)
+        self.assertEqual(snapshot["online_hosts"], 0)
+        self.assertEqual(snapshot["offline_hosts"], 2)
+        self.assertEqual(snapshot["hosts"][0]["health"], "offline")
+
+    def test_active_instances_lists_only_running_valid_leases_on_fresh_hosts(self):
+        self.scheduler.register_host(HostCapacity("host-a", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-running", "android")
+        self.scheduler.enqueue("nest-starting", "android")
+        assignments = self.scheduler.schedule(limit=2, host_id="host-a")
+        running = next(item for item in assignments if item["instance_id"] == "nest-running")
+        starting = next(item for item in assignments if item["instance_id"] == "nest-starting")
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-running", running["lease_token"], host_id="host-a"
+        ))
+        active = self.scheduler.active_instances()
+        self.assertEqual([item["instance_id"] for item in active], ["nest-running"])
+        self.assertEqual(active[0]["host_id"], "host-a")
+        self.clock.advance(61)
+        self.assertEqual(self.scheduler.active_instances(), [])
+
+    def test_scheduler_state_survives_reopen(self):
+        self.scheduler.enqueue("nest-a", "android")
+        reopened = InstanceScheduler(
+            self.database, active_limit=160, clock=self.clock
+        )
+        self.assertEqual(reopened.snapshot()["states"]["queued"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

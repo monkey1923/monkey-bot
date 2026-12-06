@@ -1,0 +1,27 @@
+{
+  "host_id": "replace-with-unique-host-id",
+  "platform": "android",
+  "scheduler_db": "./data/instance-scheduler.sqlite3",
+  "workspace": ".",
+  "sdk_root": null,
+  "avd_home": null,
+  "adb_path": null,
+  "active_limit": 160,
+  "lease_seconds": 90,
+  "heartbeat_timeout": 60,
+  "poll_seconds": 5,
+  "memory_per_guest_gb": 1.5,
+  "disk_per_guest_gb": 4,
+  "avd_for_instance": {
+    "example-instance-id": "Existing_AVD_Name"
+  },
+  "adb_serial_for_instance": {
+    "example-instance-id": "emulator-5554"
+  },
+  "avd_registry_db": "./data/avd-registry.sqlite3",
+  "avd_pool_size": 0,
+  "avd_name_prefix": "monkeybot",
+  "system_image_package": null,
+  "device_id": null,
+  "coordinator_url": null
+}

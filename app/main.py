@@ -1,21 +1,42 @@
 """Monkey Bot API for account registry and activity logging."""
 from datetime import datetime, timezone
 import hashlib
+import json
 import secrets
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Request, status, Header
 from fastapi.responses import JSONResponse
 import hmac
 import os
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
-from .database import connect, initialize_database
+from .database import connect, initialize_database, database_path
+from .instance_scheduler import HostCapacity, InstanceScheduler
 from .maintenance import reconcile_stale_instances
+from .screen_relay import ScreenRelay
+from .inventory_task_queue import NestTaskQueue
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
+
+async def _host_token_can_access(request: Request, host_id: str) -> bool:
+    path = request.url.path
+    if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/register':
+        return True
+    if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
+        return True
+    if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/screen-requests/next':
+        return True
+    if request.method == 'POST' and path.startswith(f'/api/runtime/hosts/{host_id}/screen-requests/') and path.endswith(('/complete', '/fail')):
+        return True
+    if request.method == 'POST' and path == '/api/runtime/schedule':
+        return request.query_params.get('host_id') == host_id
+    if request.method == 'POST' and path.startswith('/api/runtime/instances/'):
+        return path.endswith(('/started', '/heartbeat', '/release'))
+    return False
+
 
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
@@ -38,12 +59,42 @@ async def require_api_token(request: Request, call_next):
         supplied = request.headers.get('authorization', '')
         expected = f'Bearer {configured_token}'
         if not hmac.compare_digest(supplied, expected):
-            return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
+            host_token = supplied[7:] if supplied.startswith('Bearer ') else ''
+            host_hash = hashlib.sha256(host_token.encode('utf-8')).hexdigest() if host_token else ''
+            with connect() as db:
+                credential = db.execute(
+                    'SELECT host_id FROM runtime_host_credentials WHERE token_hash=? AND revoked_at IS NULL',
+                    (host_hash,)
+                ).fetchone() if host_hash else None
+            if not credential or not await _host_token_can_access(request, credential['host_id']):
+                return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
+            request.state.runtime_host_id = credential['host_id']
     return await call_next(request)
+
+scheduler: InstanceScheduler | None = None
+screen_relay: ScreenRelay | None = None
+nest_task_queue: NestTaskQueue | None = None
 
 @app.on_event('startup')
 def startup():
+    global scheduler, screen_relay, nest_task_queue
     initialize_database()
+    scheduler_path = Path(os.getenv(
+        'MONKEY_BOT_SCHEDULER_DB',
+        str(database_path().with_name('instance-scheduler.sqlite3'))
+    )).expanduser()
+    scheduler_path.parent.mkdir(parents=True, exist_ok=True)
+    scheduler = InstanceScheduler(scheduler_path, active_limit=160)
+    relay_path = Path(os.getenv('MONKEY_BOT_SCREEN_RELAY_DB', str(database_path().with_name('screen-relay.sqlite3')))).expanduser()
+    screen_relay = ScreenRelay(relay_path)
+    queue_path = Path(os.getenv('MONKEY_BOT_NEST_TASK_QUEUE_DB', str(database_path().with_name('nest-task-queue.sqlite3')))).expanduser()
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    nest_task_queue = NestTaskQueue(queue_path)
+
+def get_scheduler() -> InstanceScheduler:
+    if scheduler is None:
+        raise HTTPException(503, 'Runtime scheduler has not initialized')
+    return scheduler
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -413,6 +464,248 @@ def activity_summary(account_id: str | None = None, activity_type: str | None = 
         'total_amount': totals['total_amount'],
         'by_account_and_type': [dict(row) for row in rows],
     }
+
+
+class RuntimeHostRegister(BaseModel):
+    host_id: str = Field(min_length=1, max_length=120)
+    platform: str = Field(min_length=1, max_length=40)
+    cpu_slots: int = Field(ge=0, le=4096)
+    memory_mb: int = Field(ge=0, le=2_000_000)
+    storage_mb: int = Field(ge=0, le=10_000_000)
+    max_instances: int = Field(ge=0, le=500)
+
+
+class RuntimeInstanceEnqueue(BaseModel):
+    instance_id: str = Field(min_length=1, max_length=120)
+    platform: str = Field(min_length=1, max_length=40)
+    cpu_slots: int = Field(default=1, ge=1, le=4096)
+    memory_mb: int = Field(default=1024, ge=1, le=2_000_000)
+    storage_mb: int = Field(default=0, ge=0, le=10_000_000)
+
+
+@app.post('/api/runtime/hosts/{host_id}/credential')
+def issue_runtime_host_credential(host_id: str):
+    """Create or rotate a host-scoped bearer token; raw token is returned once."""
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    with connect() as db:
+        db.execute('''INSERT INTO runtime_host_credentials(host_id,token_hash,created_at,revoked_at)
+            VALUES(?,?,?,NULL)
+            ON CONFLICT(host_id) DO UPDATE SET token_hash=excluded.token_hash,
+            created_at=excluded.created_at, revoked_at=NULL''',
+            (host_id, token_hash, now()))
+    return {'host_id': host_id, 'host_token': token}
+
+
+@app.delete('/api/runtime/hosts/{host_id}/credential')
+def revoke_runtime_host_credential(host_id: str):
+    with connect() as db:
+        cursor = db.execute('UPDATE runtime_host_credentials SET revoked_at=? WHERE host_id=? AND revoked_at IS NULL',
+                            (now(), host_id))
+    if not cursor.rowcount:
+        raise HTTPException(404, 'Active host credential not found')
+    return {'host_id': host_id, 'revoked': True}
+
+
+@app.get('/api/runtime/scheduler')
+def runtime_scheduler_snapshot():
+    """Expose queued/starting/running counts and registered runtime hosts."""
+    return get_scheduler().snapshot()
+
+
+@app.get('/api/tasks/queue')
+def task_queue_status(state: str | None = None, limit: int = 100):
+    """Return bounded operator-facing nest task status without inventory payloads."""
+    if limit < 1 or limit > 500:
+        raise HTTPException(422, 'limit must be between 1 and 500')
+    if state is not None and state not in {'queued', 'dispatched', 'needs_review', 'completed', 'blocked', 'cancelled'}:
+        raise HTTPException(422, 'Unsupported task state')
+    if nest_task_queue is None:
+        raise HTTPException(503, 'Nest task queue has not initialized')
+    return {'counts': nest_task_queue.snapshot(),
+            'tasks': nest_task_queue.list_tasks(state=state, limit=limit)}
+
+
+@app.get('/api/runtime/active-instances')
+def runtime_active_instances():
+    """List running guests with valid leases on recently seen hosts."""
+    return {'instances': get_scheduler().active_instances()}
+
+
+@app.post('/api/runtime/hosts', status_code=status.HTTP_201_CREATED)
+def register_runtime_host(payload: RuntimeHostRegister):
+    """Register measured host capacity; registration does not launch guests."""
+    get_scheduler().register_host(HostCapacity(**payload.model_dump()))
+    return {'host_id': payload.host_id, 'registered': True}
+
+
+@app.post('/api/runtime/hosts/{host_id}/register', status_code=status.HTTP_201_CREATED)
+def register_runtime_host_scoped(host_id: str, payload: RuntimeHostRegister):
+    """Register capacity through a host-scoped credential, bound to its own ID."""
+    if payload.host_id != host_id:
+        raise HTTPException(403, 'Host credential cannot register a different host')
+    get_scheduler().register_host(HostCapacity(**payload.model_dump()))
+    return {'host_id': host_id, 'registered': True}
+
+
+@app.post('/api/runtime/hosts/{host_id}/heartbeat')
+def runtime_host_heartbeat(host_id: str):
+    if not get_scheduler().heartbeat(host_id):
+        raise HTTPException(404, 'Runtime host not found or disabled')
+    return {'host_id': host_id, 'received': True}
+
+
+@app.post('/api/runtime/instances/queue', status_code=status.HTTP_202_ACCEPTED)
+def queue_runtime_instance(payload: RuntimeInstanceEnqueue):
+    """Queue a desired guest profile for a compatible runtime host."""
+    get_scheduler().enqueue(**payload.model_dump())
+    return {'instance_id': payload.instance_id, 'state': 'queued'}
+
+
+@app.post('/api/runtime/schedule')
+def schedule_runtime_instances(limit: int = 1, host_id: str | None = None):
+    if limit < 1 or limit > 160:
+        raise HTTPException(422, 'limit must be between 1 and 160')
+    if host_id is not None and not host_id.strip():
+        raise HTTPException(422, 'host_id cannot be blank')
+    return {'assignments': get_scheduler().schedule(limit=limit, host_id=host_id)}
+
+
+@app.post('/api/runtime/instances/{instance_id}/started')
+def acknowledge_runtime_instance_started(request: Request, instance_id: str, lease_token: str = Header(..., alias='X-Monkey-Lease')):
+    if not get_scheduler().acknowledge_started(instance_id, lease_token, getattr(request.state, 'runtime_host_id', None)):
+        raise HTTPException(409, 'Lease is invalid, expired, or no longer starting')
+    return {'instance_id': instance_id, 'state': 'running'}
+
+
+@app.post('/api/runtime/instances/{instance_id}/heartbeat')
+def runtime_instance_heartbeat(request: Request, instance_id: str, lease_token: str = Header(..., alias='X-Monkey-Lease')):
+    """Renew a guest lease so a healthy running emulator is not duplicated."""
+    if not get_scheduler().renew_lease(instance_id, lease_token, getattr(request.state, 'runtime_host_id', None)):
+        raise HTTPException(409, 'Lease is invalid or expired')
+    return {'instance_id': instance_id, 'lease_renewed': True}
+
+
+@app.post('/api/runtime/instances/{instance_id}/release')
+def release_runtime_instance(request: Request, instance_id: str, error: str | None = None,
+                              lease_token: str = Header(..., alias='X-Monkey-Lease')):
+    if not get_scheduler().release(instance_id, lease_token, error, getattr(request.state, 'runtime_host_id', None)):
+        raise HTTPException(409, 'Lease is invalid or instance is not active')
+    return {'instance_id': instance_id, 'state': 'queued' if error else 'stopped'}
+
+
+
+class ScreenRequestCreate(BaseModel):
+    host_id: str = Field(min_length=1, max_length=120)
+    instance_id: str = Field(min_length=1, max_length=160)
+    ttl_seconds: int = Field(default=30, ge=1, le=120)
+
+
+class ScreenRequestComplete(BaseModel):
+    png_base64: str = Field(min_length=1, max_length=16 * 1024 * 1024)
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+    captured_at: str = Field(min_length=1, max_length=64)
+
+
+class ScreenRequestFailure(BaseModel):
+    error: str = Field(default='capture failed', max_length=200)
+
+
+def get_screen_relay() -> ScreenRelay:
+    if screen_relay is None:
+        raise HTTPException(503, 'Screen relay has not initialized')
+    return screen_relay
+
+
+@app.post('/api/runtime/screens', status_code=status.HTTP_202_ACCEPTED)
+def create_screen_request(payload: ScreenRequestCreate):
+    # Only issue captures for a currently leased guest on the requested host.
+    # This prevents stale dashboard selections from filling the relay queue.
+    active = get_scheduler().active_instances()
+    match = next((item for item in active
+                  if item.get('instance_id') == payload.instance_id
+                  and item.get('host_id') == payload.host_id), None)
+    if match is None:
+        raise HTTPException(
+            409,
+            'Screenshot target is not currently running on that healthy host; refresh running-nest discovery'
+        )
+    try:
+        return get_screen_relay().create(
+            payload.host_id, payload.instance_id, payload.ttl_seconds
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        code = 429 if 'queue is full' in detail else 422
+        raise HTTPException(code, detail) from exc
+
+
+@app.get('/api/runtime/screens/{request_id}')
+def get_screen_request(request_id: str):
+    result = get_screen_relay().get(request_id)
+    if result is None:
+        raise HTTPException(404, 'Screen request not found')
+    if result.get('state') == 'completed' and result.get('png') is not None:
+        import base64
+        result['png_base64'] = base64.b64encode(result.pop('png')).decode('ascii')
+    return result
+
+
+@app.get('/api/runtime/hosts/{host_id}/screen-requests/next')
+def claim_host_screen_request(request: Request, host_id: str):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    return {'request': get_screen_relay().claim_next(host_id)}
+
+
+@app.post('/api/runtime/hosts/{host_id}/screen-requests/{request_id}/complete')
+def complete_host_screen_request(request: Request, host_id: str, request_id: str,
+                                  payload: ScreenRequestComplete):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    import base64
+    try:
+        png = base64.b64decode(payload.png_base64, validate=True)
+        saved = get_screen_relay().complete(
+            host_id, request_id, png, payload.width, payload.height, payload.captured_at
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, 'Invalid screenshot result') from exc
+    if not saved:
+        raise HTTPException(409, 'Request is expired or not owned by this host')
+    return {'request_id': request_id, 'state': 'completed'}
+
+
+@app.post('/api/runtime/hosts/{host_id}/screen-requests/{request_id}/fail')
+def fail_host_screen_request(request: Request, host_id: str, request_id: str,
+                             payload: ScreenRequestFailure):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential does not match request host')
+    if not get_screen_relay().fail(host_id, request_id, payload.error):
+        raise HTTPException(409, 'Request is expired or not owned by this host')
+    return {'request_id': request_id, 'state': 'failed'}
+
+
+@app.post('/api/runtime/maintenance/orphans/{instance_id}/recover')
+def recover_orphaned_runtime_instance(instance_id: str, host_id: str,
+                                      host_confirmed_stopped: bool = False):
+    """Admin-only recovery; never requeue a possibly live guest automatically."""
+    try:
+        recovered = get_scheduler().recover_orphaned(
+            instance_id, host_id, host_confirmed_stopped
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not recovered:
+        raise HTTPException(409, 'Orphan not found or former host does not match')
+    return {'instance_id': instance_id, 'state': 'queued', 'recovered_from_host': host_id}
+
+
+@app.post('/api/runtime/maintenance/reap-expired')
+def reap_expired_runtime_leases():
+    return {'requeued': get_scheduler().reap_expired_leases()}
+
 
 # Keep the dashboard mount last so it cannot shadow API routes.
 app.mount('/', StaticFiles(directory=Path(__file__).parent / 'static', html=True), name='dashboard')

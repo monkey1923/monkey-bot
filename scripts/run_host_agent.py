@@ -1,0 +1,230 @@
+"""Run a configured Linux Android host agent."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import shutil
+import sys
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+from app.android_emulator_adapter import AndroidEmulatorAdapter
+from app.avd_provisioner import AvdProvisioner
+from app.avd_registry import AvdRegistry
+from app.emulator_port_registry import EmulatorPortRegistry
+from app.host_agent import HostAgent
+from app.android_device import AndroidDeviceController
+from app.local_screen_api import LocalScreenServer
+from app.host_capabilities import probe_host
+from app.host_capacity import capacity_from_probe
+from app.instance_scheduler import InstanceScheduler
+from app.runtime_worker import RuntimeWorker
+from app.remote_scheduler import RemoteScheduler
+
+
+def load_config(path: str) -> dict:
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    required = ("host_id", "scheduler_db")
+    missing = [key for key in required if not config.get(key)]
+    if missing:
+        raise ValueError("Missing configuration fields: " + ", ".join(missing))
+    mapping = config.get("avd_for_instance", {})
+    if not isinstance(mapping, dict):
+        raise ValueError("avd_for_instance must be a JSON object when supplied")
+    return config
+
+
+def find_avdmanager(sdk_root: str | Path | None) -> str | None:
+    sdk = Path(sdk_root or Path.home() / "Android" / "Sdk").expanduser()
+    candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager",
+        sdk / "tools" / "bin" / "avdmanager",
+    ]
+    return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="config/host-agent.example.json")
+    parser.add_argument("--check", action="store_true", help="print preflight report and exit")
+    args = parser.parse_args()
+    config = load_config(args.config)
+    workspace = config.get("workspace", ".")
+    report = probe_host(
+        workspace=workspace,
+        sdk_root=config.get("sdk_root"),
+        memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+        disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+    )
+    print(json.dumps(report, indent=2), flush=True)
+    if args.check:
+        return 0 if report.get("emulator_path") and report.get("avds") else 2
+
+    host_id = str(config["host_id"])
+    runtime_platform = str(config.get("platform", "android"))
+    registry_path = config.get(
+        "avd_registry_db", str(Path(config["scheduler_db"]).with_name("avd-registry.sqlite3"))
+    )
+    avd_registry = AvdRegistry(registry_path)
+    port_registry_path = config.get(
+        "emulator_port_registry_db", str(Path(config["scheduler_db"]).with_name("emulator-ports.sqlite3"))
+    )
+    port_registry = EmulatorPortRegistry(
+        port_registry_path,
+        first_port=int(config.get("emulator_first_console_port", 5554)),
+        last_port=int(config.get("emulator_last_console_port", 65534)),
+    )
+    avd_names = list(report.get("avds", []))
+
+    # Optional provisioning is opt-in. It uses an already-installed system image
+    # and creates only bot-prefixed AVDs; it never downloads SDK packages.
+    target_pool = int(config.get("avd_pool_size", 0))
+    if target_pool < 0:
+        raise ValueError("avd_pool_size cannot be negative")
+    if target_pool > len(avd_names):
+        disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
+        if target_pool > disk_bound:
+            print(
+                f"Requested AVD pool ({target_pool}) exceeds the current free-disk planning bound ({disk_bound}).",
+                file=sys.stderr,
+            )
+            return 2
+        avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
+        system_image = config.get("system_image_package")
+        device_id = config.get("device_id")
+        if not avdmanager or not system_image or not device_id:
+            print(
+                "AVD pool expansion requested, but avdmanager, system_image_package, "
+                "and device_id must be configured. Install the system image first.",
+                file=sys.stderr,
+            )
+            return 2
+        provisioner = AvdProvisioner(
+            avdmanager, system_image, device_id,
+            name_prefix=str(config.get("avd_name_prefix", "monkeybot")),
+        )
+        try:
+            provisioner.ensure_pool(target_pool, avd_names)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            print(f"AVD provisioning failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
+        report = probe_host(
+            workspace=workspace, sdk_root=config.get("sdk_root"),
+            memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+            disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+        )
+        avd_names = list(report.get("avds", []))
+
+    adapter_status = {
+        "available": bool(report.get("emulator_path") and avd_names),
+        "avds": avd_names,
+        "reason": "No emulator binary or AVDs available",
+    }
+    if not adapter_status["available"]:
+        print(f"Android runtime is not ready: {adapter_status['reason']}", file=sys.stderr)
+        return 2
+    adapter = AndroidEmulatorAdapter(
+        lambda instance_id: avd_registry.assign(
+            instance_id, adapter_status["avds"],
+            config.get("avd_for_instance", {}).get(instance_id),
+        ),
+        emulator_path=report.get("emulator_path"),
+        avd_home=config.get("avd_home"),
+        adb_path=config.get("adb_path") or report.get("adb_path"),
+        serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id, config.get(
+            "emulator_console_port_for_instance", {}).get(instance_id))}",
+        port_for_instance=lambda instance_id: port_registry.assign(
+            instance_id, config.get("emulator_console_port_for_instance", {}).get(instance_id),
+        ),
+    )
+    actual_status = adapter.check()
+    if not actual_status.get("available"):
+        print(f"Android runtime is not ready: {actual_status.get('reason')}", file=sys.stderr)
+        return 2
+
+    coordinator_url = config.get("coordinator_url")
+    if coordinator_url:
+        api_token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "")
+        if not api_token:
+            print("MONKEY_BOT_HOST_TOKEN is required when coordinator_url is configured. Issue it using the admin-only host credential endpoint.", file=sys.stderr)
+            return 2
+        # Remote hosts share the central API's scheduler database. The local
+        # SQLite path is used only when no coordinator URL is configured.
+        scheduler = RemoteScheduler(coordinator_url, api_token)
+    else:
+        scheduler = InstanceScheduler(
+            config["scheduler_db"],
+            active_limit=int(config.get("active_limit", 160)),
+            lease_seconds=int(config.get("lease_seconds", 90)),
+            heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
+        )
+
+    def capacity_provider():
+        fresh_report = probe_host(
+            workspace=workspace, sdk_root=config.get("sdk_root"),
+            memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+            disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+        )
+        capacity = capacity_from_probe(host_id, runtime_platform, fresh_report)
+        # One writable AVD per guest. Resource estimates remain the tighter bound.
+        ceiling = min(capacity.max_instances, len(fresh_report.get("avds", [])))
+        return replace(
+            capacity,
+            max_instances=ceiling,
+            memory_mb=min(capacity.memory_mb, ceiling * int(float(config.get("memory_per_guest_gb", 1.5)) * 1024)),
+            storage_mb=min(capacity.storage_mb, ceiling * int(float(config.get("disk_per_guest_gb", 4.0)) * 1024)),
+        )
+
+    worker = RuntimeWorker(scheduler, adapter, host_id, runtime_platform)
+
+    # A single lease-guarded capture service feeds the remote relay and, when
+    # separately enabled, the localhost-only preview endpoint.
+    screen_server = None
+    screen_token = os.environ.get("MONKEY_BOT_LOCAL_SCREEN_TOKEN", "")
+    capture_service = None
+    if coordinator_url or screen_token:
+        device_controller = AndroidDeviceController(
+            serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id)}",
+            adb_path=config.get("adb_path") or report.get("adb_path"),
+        )
+        from app.screen_capture_service import ScreenCaptureService
+        capture_service = ScreenCaptureService(worker.android_session(device_controller))
+
+    agent = HostAgent(
+        worker, capacity_provider, float(config.get("poll_seconds", 5)),
+        screen_capture_service=capture_service if coordinator_url else None,
+    )
+
+    if screen_token and capture_service is not None:
+        screen_server = LocalScreenServer(
+            capture_service,
+            screen_token=screen_token,
+            host=str(config.get("screen_api_host", "127.0.0.1")),
+            port=int(config.get("screen_api_port", 8765)),
+        )
+        screen_server.start()
+
+    def request_stop(_signum, _frame):
+        agent.stop()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    try:
+        agent.run_forever()
+    finally:
+        if screen_server is not None:
+            screen_server.stop()
+        stopped = worker.stop_all()
+        print(json.dumps({
+            "shutdown_stopped_instances": stopped,
+            "avd_assignments": avd_registry.snapshot(),
+            "emulator_port_assignments": port_registry.snapshot(),
+        }), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

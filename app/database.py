@@ -10,6 +10,12 @@ DEFAULT_DB_PATH = Path('./data/monkey-bot.sqlite3')
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS runtime_host_credentials (
+ host_id TEXT PRIMARY KEY,
+ token_hash TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ revoked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS accounts (
  id TEXT PRIMARY KEY, label TEXT NOT NULL, game_server TEXT,
  account_reference TEXT, status TEXT NOT NULL DEFAULT 'active'
