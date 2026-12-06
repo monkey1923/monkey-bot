@@ -83,6 +83,10 @@ class TaskExecutionHandoff:
 
         if result.status == "verified":
             completed = self.queue.mark_completed(task.task_id)
+            if not completed:
+                # The screen changed as expected, but persistence did not.
+                # Keep the nest locked until an operator reconciles the record.
+                self.queue.mark_needs_review(task.task_id)
             return HandoffResult(
                 task.task_id, "completed" if completed else "needs_review",
                 result,
