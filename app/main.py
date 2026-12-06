@@ -488,6 +488,14 @@ def acknowledge_runtime_instance_started(instance_id: str, lease_token: str):
     return {'instance_id': instance_id, 'state': 'running'}
 
 
+@app.post('/api/runtime/instances/{instance_id}/heartbeat')
+def runtime_instance_heartbeat(instance_id: str, lease_token: str):
+    """Renew a guest lease so a healthy running emulator is not duplicated."""
+    if not get_scheduler().renew_lease(instance_id, lease_token):
+        raise HTTPException(409, 'Lease is invalid or expired')
+    return {'instance_id': instance_id, 'lease_renewed': True}
+
+
 @app.post('/api/runtime/instances/{instance_id}/release')
 def release_runtime_instance(instance_id: str, lease_token: str, error: str | None = None):
     if not get_scheduler().release(instance_id, lease_token, error):
