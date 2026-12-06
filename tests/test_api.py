@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
 from app.main import app
+import app.main as main_module
 
 class RegistryTests(unittest.TestCase):
     def setUp(self):
@@ -88,7 +89,7 @@ class RegistryTests(unittest.TestCase):
         path = '/api/runtime/instances/orphan-api-test'
         self.assertEqual(host.post(path+'/started', headers=lease_headers).status_code, 200)
         # Let the lease expire, then let the admin maintenance operation mark it orphaned.
-        scheduler = get_scheduler()
+        scheduler = main_module.scheduler
         scheduler.clock = lambda: assignment['lease_expires'] + 1
         self.client.post('/api/runtime/maintenance/reap-expired')
         self.assertEqual(host.post('/api/runtime/maintenance/orphans/orphan-api-test/recover',
