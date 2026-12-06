@@ -312,9 +312,9 @@ class InstanceScheduler:
                 FROM instance_profiles p
                 JOIN runtime_hosts h ON h.host_id=p.host_id
                 WHERE p.state='running' AND p.lease_expires >= ?
-                  AND h.enabled=1
+                  AND h.enabled=1 AND h.last_seen >= ?
                 ORDER BY p.host_id, p.instance_id
-            """, (now,)).fetchall()
+            """, (now, now - self.heartbeat_timeout)).fetchall()
         return [{
             "instance_id": row["instance_id"],
             "platform": row["platform"],
