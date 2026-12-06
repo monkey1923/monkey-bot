@@ -304,6 +304,25 @@ def list_provider_capacity():
         ).fetchone()[0]
     fleet_used = fleet_resources + fleet_reservations
     with connect() as db:
+        fleet_registered = db.execute(
+            "SELECT COUNT(*) FROM android_instances"
+        ).fetchone()[0]
+        fleet_runtime_verified = db.execute(
+            """SELECT COUNT(*) FROM android_instances i
+               JOIN provider_resources p ON p.instance_id=i.id
+               WHERE p.simulated=0 AND i.runtime_verified_at IS NOT NULL
+                 AND i.status IN ('online','offline')
+                 AND lower(p.provider_state) NOT IN ('error','dead','removing')"""
+        ).fetchone()[0]
+        fleet_runtime_online = db.execute(
+            """SELECT COUNT(*) FROM android_instances i
+               JOIN provider_resources p ON p.instance_id=i.id
+               WHERE p.simulated=0 AND i.status='online'
+                 AND i.runtime_seen_at IS NOT NULL
+                 AND i.runtime_verified_at IS NOT NULL
+                 AND lower(p.provider_state)='running'"""
+        ).fetchone()[0]
+    with connect() as db:
         active_emulators = db.execute(
             "SELECT COUNT(*) FROM provider_resources WHERE simulated=0 "
             "AND lower(provider_state)='running'"
@@ -394,6 +413,12 @@ def list_provider_capacity():
     return {
         "hosts": hosts,
         "fleet_target": 500,
+        "fleet_registered": fleet_registered,
+        "fleet_registered_slots_remaining": max(0, 500 - fleet_registered),
+        "fleet_runtime_verified": fleet_runtime_verified,
+        "fleet_rotation_ready": fleet_runtime_verified,
+        "fleet_rotation_ready_slots_remaining": max(0, 160 - fleet_runtime_verified),
+        "fleet_runtime_online_verified": fleet_runtime_online,
         "fleet_provisioned": fleet_resources,
         "fleet_reservations": fleet_reservations,
         "fleet_allocated": fleet_used,
