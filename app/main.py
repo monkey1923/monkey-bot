@@ -508,6 +508,12 @@ def runtime_scheduler_snapshot():
     return get_scheduler().snapshot()
 
 
+@app.get('/api/runtime/active-instances')
+def runtime_active_instances():
+    """List running guests with valid leases on recently seen hosts."""
+    return {'instances': get_scheduler().active_instances()}
+
+
 @app.post('/api/runtime/hosts', status_code=status.HTTP_201_CREATED)
 def register_runtime_host(payload: RuntimeHostRegister):
     """Register measured host capacity; registration does not launch guests."""
