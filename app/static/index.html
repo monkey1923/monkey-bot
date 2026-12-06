@@ -173,7 +173,8 @@ $('refresh-task-queue').addEventListener('click',()=>refreshTaskQueue().catch(er
 $('task-state-filter').addEventListener('change',()=>refreshTaskQueue().catch(err=>message('Task queue refresh failed: '+err.message)));
 
 async function refresh(){const selectedSummaryAccount=$('summary-account').value;const selectedSummaryType=$('summary-type').value;const [a,i,x,history,log,health]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/assignments'),api('/api/assignments/history?limit=100'),api('/api/activity?limit=50'),api('/api/instances/health')]);
-await refreshFleet();\nawait refreshTaskQueue();
+await refreshFleet();
+await refreshTaskQueue();
 $('account-count').textContent=a.length;$('instance-count').textContent=i.length;$('assignment-count').textContent=x.length;
 $('health-overview').textContent=health.total+' instances · '+Object.entries(health.counts).map(([k,v])=>v+' '+k.replaceAll('_',' ')).join(' · ');
 rows('instance-health',health.instances,v=>'<tr><td>'+esc(v.name)+'</td><td>'+esc(v.health.replaceAll('_',' '))+'</td><td>'+esc(v.runtime_health.replaceAll('_',' '))+'</td><td>'+esc(v.age_seconds===null?'—':v.age_seconds+'s')+'</td><td>'+esc(v.diagnosis)+'</td></tr>',5);
