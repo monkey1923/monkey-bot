@@ -326,6 +326,13 @@ class InstanceScheduler:
                     else "offline"
                 )
                 host_items.append(item)
+            orphaned_profiles = [
+                dict(row) for row in db.execute("""
+                    SELECT instance_id, host_id, platform, updated_at, last_error
+                    FROM instance_profiles WHERE state='orphaned'
+                    ORDER BY updated_at, instance_id
+                """).fetchall()
+            ]
             total = sum(counts.values())
             active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
@@ -334,6 +341,7 @@ class InstanceScheduler:
                 "active_profiles": active,
                 "queued_profiles": counts.get("queued", 0),
                 "orphaned_profiles": counts.get("orphaned", 0),
+                "orphaned_instances": orphaned_profiles,
                 "available_active_slots": max(0, self.active_limit - active),
                 "states": counts,
                 "hosts": host_items,
