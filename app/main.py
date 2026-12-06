@@ -12,7 +12,8 @@ import os
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlite3 import IntegrityError
-from .database import connect, initialize_database
+from .database import connect, initialize_database, database_path
+from .instance_scheduler import HostCapacity, InstanceScheduler
 from .maintenance import reconcile_stale_instances
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
@@ -41,9 +42,23 @@ async def require_api_token(request: Request, call_next):
             return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
     return await call_next(request)
 
+scheduler: InstanceScheduler | None = None
+
 @app.on_event('startup')
 def startup():
+    global scheduler
     initialize_database()
+    scheduler_path = Path(os.getenv(
+        'MONKEY_BOT_SCHEDULER_DB',
+        str(database_path().with_name('instance-scheduler.sqlite3'))
+    )).expanduser()
+    scheduler_path.parent.mkdir(parents=True, exist_ok=True)
+    scheduler = InstanceScheduler(scheduler_path, active_limit=160)
+
+def get_scheduler() -> InstanceScheduler:
+    if scheduler is None:
+        raise HTTPException(503, 'Runtime scheduler has not initialized')
+    return scheduler
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -413,6 +428,77 @@ def activity_summary(account_id: str | None = None, activity_type: str | None = 
         'total_amount': totals['total_amount'],
         'by_account_and_type': [dict(row) for row in rows],
     }
+
+
+class RuntimeHostRegister(BaseModel):
+    host_id: str = Field(min_length=1, max_length=120)
+    platform: str = Field(min_length=1, max_length=40)
+    cpu_slots: int = Field(ge=0, le=4096)
+    memory_mb: int = Field(ge=0, le=2_000_000)
+    storage_mb: int = Field(ge=0, le=10_000_000)
+    max_instances: int = Field(ge=0, le=500)
+
+
+class RuntimeInstanceEnqueue(BaseModel):
+    instance_id: str = Field(min_length=1, max_length=120)
+    platform: str = Field(min_length=1, max_length=40)
+    cpu_slots: int = Field(default=1, ge=1, le=4096)
+    memory_mb: int = Field(default=1024, ge=1, le=2_000_000)
+    storage_mb: int = Field(default=0, ge=0, le=10_000_000)
+
+
+@app.get('/api/runtime/scheduler')
+def runtime_scheduler_snapshot():
+    """Expose queued/starting/running counts and registered runtime hosts."""
+    return get_scheduler().snapshot()
+
+
+@app.post('/api/runtime/hosts', status_code=status.HTTP_201_CREATED)
+def register_runtime_host(payload: RuntimeHostRegister):
+    """Register measured host capacity; registration does not launch guests."""
+    get_scheduler().register_host(HostCapacity(**payload.model_dump()))
+    return {'host_id': payload.host_id, 'registered': True}
+
+
+@app.post('/api/runtime/hosts/{host_id}/heartbeat')
+def runtime_host_heartbeat(host_id: str):
+    if not get_scheduler().heartbeat(host_id):
+        raise HTTPException(404, 'Runtime host not found or disabled')
+    return {'host_id': host_id, 'received': True}
+
+
+@app.post('/api/runtime/instances/queue', status_code=status.HTTP_202_ACCEPTED)
+def queue_runtime_instance(payload: RuntimeInstanceEnqueue):
+    """Queue a desired guest profile for a compatible runtime host."""
+    get_scheduler().enqueue(**payload.model_dump())
+    return {'instance_id': payload.instance_id, 'state': 'queued'}
+
+
+@app.post('/api/runtime/schedule')
+def schedule_runtime_instances(limit: int = 1):
+    if limit < 1 or limit > 160:
+        raise HTTPException(422, 'limit must be between 1 and 160')
+    return {'assignments': get_scheduler().schedule(limit=limit)}
+
+
+@app.post('/api/runtime/instances/{instance_id}/started')
+def acknowledge_runtime_instance_started(instance_id: str, lease_token: str):
+    if not get_scheduler().acknowledge_started(instance_id, lease_token):
+        raise HTTPException(409, 'Lease is invalid, expired, or no longer starting')
+    return {'instance_id': instance_id, 'state': 'running'}
+
+
+@app.post('/api/runtime/instances/{instance_id}/release')
+def release_runtime_instance(instance_id: str, lease_token: str, error: str | None = None):
+    if not get_scheduler().release(instance_id, lease_token, error):
+        raise HTTPException(409, 'Lease is invalid or instance is not active')
+    return {'instance_id': instance_id, 'state': 'queued' if error else 'stopped'}
+
+
+@app.post('/api/runtime/maintenance/reap-expired')
+def reap_expired_runtime_leases():
+    return {'requeued': get_scheduler().reap_expired_leases()}
+
 
 # Keep the dashboard mount last so it cannot shadow API routes.
 app.mount('/', StaticFiles(directory=Path(__file__).parent / 'static', html=True), name='dashboard')
