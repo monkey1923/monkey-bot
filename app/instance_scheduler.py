@@ -220,16 +220,16 @@ class InstanceScheduler:
             db.commit()
         return assignments
 
-    def acknowledge_started(self, instance_id: str, lease_token: str) -> bool:
+    def acknowledge_started(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         with self._connect() as db:
             cur = db.execute("""
                 UPDATE instance_profiles SET state='running', updated_at=?
                 WHERE instance_id=? AND state='starting' AND lease_token=?
-                  AND lease_expires >= ?
-            """, (self.clock(), instance_id, lease_token, self.clock()))
+                  AND lease_expires >= ? AND (? IS NULL OR host_id=?)
+            """, (self.clock(), instance_id, lease_token, self.clock(), host_id, host_id))
             return cur.rowcount == 1
 
-    def renew_lease(self, instance_id: str, lease_token: str) -> bool:
+    def renew_lease(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         """Extend a live guest lease after an authenticated runtime heartbeat."""
         now = self.clock()
         with self._connect() as db:
@@ -238,11 +238,12 @@ class InstanceScheduler:
                 SET lease_expires=?, updated_at=?
                 WHERE instance_id=? AND lease_token=?
                   AND state IN ('starting','running')
-                  AND lease_expires >= ?
-            """, (now + self.lease_seconds, now, instance_id, lease_token, now))
+                  AND lease_expires >= ? AND (? IS NULL OR host_id=?)
+            """, (now + self.lease_seconds, now, instance_id, lease_token, now, host_id, host_id))
             return cur.rowcount == 1
 
-    def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
+    def release(self, instance_id: str, lease_token: str, error: str | None = None,
+                host_id: str | None = None) -> bool:
         """Release only the current lease; failed launches return to the queue."""
         state = "queued" if error else "stopped"
         with self._connect() as db:
@@ -252,7 +253,8 @@ class InstanceScheduler:
                     updated_at=?, last_error=?
                 WHERE instance_id=? AND lease_token=?
                   AND state IN ('starting','running','stopping','orphaned')
-            """, (state, self.clock(), error, instance_id, lease_token))
+                  AND (? IS NULL OR host_id=?)
+            """, (state, self.clock(), error, instance_id, lease_token, host_id, host_id))
             return cur.rowcount == 1
 
     def reap_expired_leases(self) -> int:
