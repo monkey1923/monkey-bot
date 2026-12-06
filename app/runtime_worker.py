@@ -33,12 +33,19 @@ class RuntimeWorker:
                 or str(assignment["platform"]) != self.platform):
             self.scheduler.release(instance_id, token, "assignment belongs to another host", host_id=self.host_id)
             return {"state": "skipped", "instance_id": instance_id}
+        started = False
         try:
             self.adapter.start(instance_id)
+            started = True
             wait_until_booted = getattr(self.adapter, "wait_until_booted", None)
             if callable(wait_until_booted) and not wait_until_booted(instance_id):
                 raise RuntimeError("Android did not report boot complete before timeout")
         except Exception as exc:
+            if started:
+                try:
+                    self.adapter.stop(instance_id)
+                except Exception:
+                    pass
             self.scheduler.release(instance_id, token, f"launch failed: {type(exc).__name__}", host_id=self.host_id)
             return {"state": "launch_failed", "instance_id": instance_id}
         if not self.scheduler.acknowledge_started(instance_id, token, host_id=self.host_id):
