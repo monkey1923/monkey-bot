@@ -27,13 +27,15 @@ class RemoteScheduler:
         if not api_token:
             raise ValueError("api_token is required")
 
-    def _request(self, method: str, path: str, payload: dict | None = None):
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 extra_headers: dict | None = None):
         url = self.base_url + path
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = Request(url, data=data, method=method, headers={
             "Authorization": f"Bearer {self.api_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            **(extra_headers or {}),
         })
         try:
             with self.opener(request, timeout=self.timeout) as response:
@@ -74,19 +76,18 @@ class RemoteScheduler:
         return result.get("assignments", [])
 
     def acknowledge_started(self, instance_id: str, lease_token: str) -> bool:
-        query = urlencode({"lease_token": lease_token})
-        self._request("POST", f"/api/runtime/instances/{instance_id}/started?{query}")
+        self._request("POST", f"/api/runtime/instances/{instance_id}/started",
+                      extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
     def renew_lease(self, instance_id: str, lease_token: str) -> bool:
-        query = urlencode({"lease_token": lease_token})
-        self._request("POST", f"/api/runtime/instances/{instance_id}/heartbeat?{query}")
+        self._request("POST", f"/api/runtime/instances/{instance_id}/heartbeat",
+                      extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
     def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
-        params = {"lease_token": lease_token}
-        if error:
-            params["error"] = error
-        query = urlencode(params)
-        self._request("POST", f"/api/runtime/instances/{instance_id}/release?{query}")
+        query = urlencode({"error": error}) if error else ""
+        suffix = f"?{query}" if query else ""
+        self._request("POST", f"/api/runtime/instances/{instance_id}/release{suffix}",
+                      extra_headers={"X-Monkey-Lease": lease_token})
         return True
