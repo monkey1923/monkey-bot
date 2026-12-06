@@ -475,10 +475,12 @@ def queue_runtime_instance(payload: RuntimeInstanceEnqueue):
 
 
 @app.post('/api/runtime/schedule')
-def schedule_runtime_instances(limit: int = 1):
+def schedule_runtime_instances(limit: int = 1, host_id: str | None = None):
     if limit < 1 or limit > 160:
         raise HTTPException(422, 'limit must be between 1 and 160')
-    return {'assignments': get_scheduler().schedule(limit=limit)}
+    if host_id is not None and not host_id.strip():
+        raise HTTPException(422, 'host_id cannot be blank')
+    return {'assignments': get_scheduler().schedule(limit=limit, host_id=host_id)}
 
 
 @app.post('/api/runtime/instances/{instance_id}/started')
