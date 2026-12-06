@@ -62,6 +62,33 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             adapter.start("nest-1")
             popen.assert_not_called()
 
+    def test_wait_until_booted_checks_sys_boot_completed(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
+            self.assertEqual(run.call_args.args[0], [
+                str(adb), "-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"
+            ])
+
+    def test_wait_until_booted_fails_closed_without_serial_mapping(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+        )
+        with self.assertRaisesRegex(RuntimeError, "serial mapping"):
+            adapter.wait_until_booted("nest-1", timeout=1)
+
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_refuses_when_emulator_binary_is_missing(self, run):
         self.adapter.emulator_path = ""
