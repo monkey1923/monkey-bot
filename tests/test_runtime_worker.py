@@ -53,6 +53,18 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.started, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
 
+    def test_worker_does_not_acknowledge_guest_before_android_boots(self):
+        class BootTimeoutAdapter(FakeAdapter):
+            def wait_until_booted(self, instance_id):
+                return False
+
+        adapter = BootTimeoutAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = worker.run_once()
+        self.assertEqual(result["state"], "launch_failed")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_launch_failure_returns_profile_to_queue(self):
         adapter = FakeAdapter(fail=True)
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
