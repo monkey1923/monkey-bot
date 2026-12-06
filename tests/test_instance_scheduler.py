@@ -128,7 +128,10 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertFalse(self.scheduler.recover_orphaned(
             "nest-orphan", "different-host", True
         ))
-        self.assertEqual(self.scheduler.snapshot()["states"]["orphaned"], 1)
+        orphan_snapshot = self.scheduler.snapshot()
+        self.assertEqual(orphan_snapshot["states"]["orphaned"], 1)
+        self.assertEqual(orphan_snapshot["orphaned_instances"][0]["instance_id"], "nest-orphan")
+        self.assertEqual(orphan_snapshot["orphaned_instances"][0]["host_id"], "former-host")
         self.assertTrue(self.scheduler.recover_orphaned(
             "nest-orphan", "former-host", True
         ))
