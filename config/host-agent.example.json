@@ -1,0 +1,17 @@
+{
+  "host_id": "replace-with-unique-host-id",
+  "platform": "android",
+  "scheduler_db": "./data/instance-scheduler.sqlite3",
+  "workspace": ".",
+  "sdk_root": null,
+  "avd_home": null,
+  "active_limit": 160,
+  "lease_seconds": 90,
+  "heartbeat_timeout": 60,
+  "poll_seconds": 5,
+  "memory_per_guest_gb": 1.5,
+  "disk_per_guest_gb": 4.0,
+  "avd_for_instance": {
+    "example-instance-id": "Existing_AVD_Name"
+  }
+}
