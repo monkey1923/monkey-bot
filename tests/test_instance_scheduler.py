@@ -56,6 +56,37 @@ class InstanceSchedulerTests(unittest.TestCase):
         )
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_running_instance_renews_lease_and_is_not_requeued(self):
+        self.scheduler.register_host(
+            HostCapacity("host-1", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-live", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-live", assignment["lease_token"]
+        ))
+        self.clock.advance(20)
+        self.assertTrue(self.scheduler.renew_lease(
+            "nest-live", assignment["lease_token"]
+        ))
+        self.clock.advance(20)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 0)
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
+    def test_running_lease_cannot_be_renewed_after_expiration(self):
+        self.scheduler.register_host(
+            HostCapacity("host-2", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-expired", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-expired", assignment["lease_token"]
+        ))
+        self.clock.advance(31)
+        self.assertFalse(self.scheduler.renew_lease(
+            "nest-expired", assignment["lease_token"]
+        ))
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
