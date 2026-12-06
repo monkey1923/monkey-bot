@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import shutil
 import sys
@@ -18,6 +19,7 @@ from app.host_capabilities import probe_host
 from app.host_capacity import capacity_from_probe
 from app.instance_scheduler import InstanceScheduler
 from app.runtime_worker import RuntimeWorker
+from app.remote_scheduler import RemoteScheduler
 
 
 def load_config(path: str) -> dict:
@@ -126,12 +128,22 @@ def main() -> int:
         print(f"Android runtime is not ready: {actual_status.get('reason')}", file=sys.stderr)
         return 2
 
-    scheduler = InstanceScheduler(
-        config["scheduler_db"],
-        active_limit=int(config.get("active_limit", 160)),
-        lease_seconds=int(config.get("lease_seconds", 90)),
-        heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
-    )
+    coordinator_url = config.get("coordinator_url")
+    if coordinator_url:
+        api_token = os.environ.get("MONKEY_BOT_API_TOKEN", "")
+        if not api_token:
+            print("MONKEY_BOT_API_TOKEN is required when coordinator_url is configured.", file=sys.stderr)
+            return 2
+        # Remote hosts share the central API's scheduler database. The local
+        # SQLite path is used only when no coordinator URL is configured.
+        scheduler = RemoteScheduler(coordinator_url, api_token)
+    else:
+        scheduler = InstanceScheduler(
+            config["scheduler_db"],
+            active_limit=int(config.get("active_limit", 160)),
+            lease_seconds=int(config.get("lease_seconds", 90)),
+            heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
+        )
 
     def capacity_provider():
         fresh_report = probe_host(
