@@ -51,9 +51,13 @@ class NestTaskQueue:
                     state TEXT NOT NULL DEFAULT 'queued'
                         CHECK(state IN ('queued','dispatched','completed','blocked','cancelled')),
                     created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    resolution_note TEXT
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(nest_tasks)")}
+            if "resolution_note" not in columns:
+                db.execute("ALTER TABLE nest_tasks ADD COLUMN resolution_note TEXT")
             db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_nest_tasks_queue
                 ON nest_tasks(state, priority DESC, created_at, task_id)
@@ -155,6 +159,28 @@ class NestTaskQueue:
                 UPDATE nest_tasks SET state='cancelled', updated_at=?
                 WHERE task_id=? AND state IN ('queued','blocked')
             """, (self.clock(), task_id))
+            return cur.rowcount == 1
+
+    def resolve_for_review(
+        self, task_id: str, outcome: str, operator_note: str,
+    ) -> bool:
+        """Unlock a dispatched nest only after an explicit human resolution."""
+        targets = {
+            "verified_complete": "completed",
+            "confirmed_not_executed": "cancelled",
+        }
+        target = targets.get(outcome)
+        if target is None:
+            raise ValueError("outcome must be verified_complete or confirmed_not_executed")
+        note = operator_note.strip()
+        if len(note) < 8:
+            raise ValueError("operator_note must explain the verification (at least 8 characters)")
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE nest_tasks
+                SET state=?, updated_at=?, resolution_note=?
+                WHERE task_id=? AND state='dispatched'
+            """, (target, self.clock(), note[:500], task_id))
             return cur.rowcount == 1
 
     def snapshot(self) -> dict[str, int]:
