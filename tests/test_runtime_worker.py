@@ -87,6 +87,22 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_worker_session_is_available_only_for_acknowledged_guests(self):
+        class Device:
+            def tap(self, *args):
+                self.last = args
+
+        adapter = FakeAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        session = worker.android_session(Device())
+        self.assertFalse(worker.is_active("nest-a"))
+        with self.assertRaisesRegex(RuntimeError, "not an active lease"):
+            session.tap("nest-a", 10, 20)
+        worker.run_once()
+        self.assertTrue(worker.is_active("nest-a"))
+        session.tap("nest-a", 10, 20)
+        self.assertEqual(session.device.last, ("nest-a", 10, 20))
+
     def test_launch_failure_returns_profile_to_queue(self):
         adapter = FakeAdapter(fail=True)
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
