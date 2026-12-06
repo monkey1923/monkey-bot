@@ -12,7 +12,7 @@ from app.provider_api import (
     _is_docker_android_provider, configure_providers_from_environment,
     provider_registry, register_provider,
 )
-from app.providers import ProviderCapabilities, ProviderInstance, SimulatedAndroidProvider
+from app.providers import ProviderCapabilities, ProviderError, ProviderInstance, SimulatedAndroidProvider
 
 
 class ProviderLifecycleApiTests(unittest.TestCase):
@@ -465,6 +465,54 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()), 1)
         self.assertEqual(listed.json()[0]["id"], first.json()["id"])
+
+    def test_failed_recovery_attempts_are_capped_at_three(self):
+        class FailingHost(SimulatedAndroidProvider):
+            name = "failing-recovery-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None, instance_id=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="failing-emulator",
+                    state="stopped", region=region, simulated=False,
+                )
+            def restart(self, external_id):
+                raise ProviderError("temporary provider outage")
+
+        register_provider(FailingHost())
+        profile = self.client.post(
+            "/api/instances", json={"name": "retry-ceiling"}
+        ).json()
+        provisioned = self.client.post(
+            f"/api/instances/{profile['id']}/provision",
+            json={"provider_name": "failing-recovery-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        request = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": profile["id"], "reason": "Repeated runtime failure"},
+        )
+        self.assertEqual(request.status_code, 201)
+        reviewed = self.client.patch(
+            f"/api/recovery/requests/{request.json()['id']}",
+            json={"status": "approved", "reviewed_by": "test operator"},
+        )
+        self.assertEqual(reviewed.status_code, 200)
+
+        for _ in range(3):
+            failed = self.client.post(f"/api/instances/{profile['id']}/recover")
+            self.assertEqual(failed.status_code, 409)
+            self.assertIn("temporary provider outage", failed.json()["detail"])
+
+        limited = self.client.post(f"/api/instances/{profile['id']}/recover")
+        self.assertEqual(limited.status_code, 429)
+        self.assertIn("attempt limit", limited.json()["detail"])
+        with connect() as db:
+            stored = db.execute(
+                "SELECT status,attempt_count FROM recovery_requests WHERE id=?",
+                (request.json()["id"],),
+            ).fetchone()
+        self.assertEqual(stored["status"], "approved")
+        self.assertEqual(stored["attempt_count"], 3)
 
     def test_recover_skips_restart_when_android_is_already_healthy(self):
         class HealthyHost(SimulatedAndroidProvider):
