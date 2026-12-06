@@ -199,7 +199,7 @@ class NestTaskQueue:
         self, state: str | None = None, limit: int = 100,
     ) -> tuple[dict[str, object], ...]:
         """Return bounded task status rows for an operator-facing queue view."""
-        allowed = {"queued", "dispatched", "completed", "blocked", "cancelled"}
+        allowed = {"queued", "dispatched", "needs_review", "completed", "blocked", "cancelled"}
         if state is not None and state not in allowed:
             raise ValueError("unsupported task state")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
@@ -215,6 +215,14 @@ class NestTaskQueue:
                         WHEN 'blocked' THEN 2 WHEN 'completed' THEN 3
                         ELSE 4 END, priority DESC, created_at, task_id
                     LIMIT ?
+                """, (limit,)).fetchall()
+            elif state == "needs_review":
+                rows = db.execute("""
+                    SELECT task_id, instance_id, task_type, priority, state,
+                           review_required, created_at, updated_at, resolution_note
+                    FROM nest_tasks
+                    WHERE state='dispatched' AND review_required=1
+                    ORDER BY priority DESC, created_at, task_id LIMIT ?
                 """, (limit,)).fetchall()
             else:
                 rows = db.execute("""
