@@ -132,7 +132,8 @@ def main() -> int:
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
         adb_path=config.get("adb_path") or report.get("adb_path"),
-        serial_for_instance=lambda instance_id: config.get("adb_serial_for_instance", {}).get(instance_id, "") or port_registry.serial(instance_id),
+        serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id, config.get(
+            "emulator_console_port_for_instance", {}).get(instance_id))}",
         port_for_instance=lambda instance_id: port_registry.assign(
             instance_id, config.get("emulator_console_port_for_instance", {}).get(instance_id),
         ),
