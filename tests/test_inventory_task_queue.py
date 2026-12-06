@@ -1,0 +1,72 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.inventory_observation import InventoryObservation
+from app.inventory_reader import parse_inventory_ocr
+from app.inventory_task_queue import NestTaskQueue
+from app.inventory_task_planner import TaskRequirements
+
+
+def inventory(instance_id, text):
+    return InventoryObservation(
+        instance_id=instance_id, captured_at="2026-12-06T12:00:00+00:00",
+        screen_id="bag.resource_speed", snapshot=parse_inventory_ocr(text),
+    )
+
+
+class NestTaskQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.queue = NestTaskQueue(Path(self.tmp.name) / "tasks.sqlite")
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, task_id, nest, priority, deficit=1000):
+        self.queue.enqueue(
+            task_id, nest, "build", priority,
+            TaskRequirements(task_id, {"food": deficit}),
+        )
+
+    def test_candidates_are_priority_ordered_and_require_matching_nest_inventory(self):
+        self.add("low", "nest-a", 1)
+        self.add("high", "nest-b", 10)
+        self.add("wrong-nest", "nest-c", 20)
+        candidates = self.queue.candidates({
+            "nest-a": inventory("nest-a", "Food x1,000 3"),
+            "nest-b": inventory("nest-b", "Food x1,000 2"),
+        })
+        self.assertEqual([c.task.task_id for c in candidates], ["high", "low"])
+
+    def test_insufficient_or_uncertain_inventory_never_dispatches(self):
+        self.add("short", "nest-a", 10, 2000)
+        self.add("uncertain", "nest-b", 9, 1000)
+        candidates = self.queue.candidates({
+            "nest-a": inventory("nest-a", "Food x1,000 1"),
+            "nest-b": inventory("nest-b", "Food x1,000 2\nUnknown Token x1 3"),
+        })
+        self.assertEqual(candidates, ())
+        self.assertEqual(self.queue.snapshot()["queued"], 2)
+
+    def test_dispatch_and_completion_transitions_are_guarded(self):
+        self.add("task", "nest-a", 5)
+        self.assertFalse(self.queue.mark_completed("task"))
+        self.assertTrue(self.queue.mark_dispatched("task"))
+        self.assertFalse(self.queue.mark_dispatched("task"))
+        self.assertTrue(self.queue.mark_completed("task"))
+        self.assertEqual(self.queue.snapshot()["completed"], 1)
+
+    def test_cancel_only_queued_or_blocked_task(self):
+        self.add("task", "nest-a", 5)
+        self.assertTrue(self.queue.cancel("task"))
+        self.assertFalse(self.queue.cancel("task"))
+        self.assertEqual(self.queue.snapshot()["cancelled"], 1)
+
+    def test_duplicate_task_id_rejected(self):
+        self.add("same", "nest-a", 5)
+        with self.assertRaises(Exception):
+            self.add("same", "nest-b", 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
