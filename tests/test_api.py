@@ -47,6 +47,32 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
 
+    def test_runtime_host_cannot_use_another_hosts_lease(self):
+        tokens = {}
+        for host_id in ('host-a', 'host-b'):
+            issued = self.client.post('/api/runtime/hosts/' + host_id + '/credential')
+            tokens[host_id] = issued.json()['host_token']
+            host = TestClient(app, headers={'Authorization': 'Bearer ' + tokens[host_id]})
+            body = {'host_id':host_id,'platform':'android','cpu_slots':4,
+                    'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+            self.assertEqual(host.post('/api/runtime/hosts/' + host_id + '/register',
+                                       json=body).status_code, 201)
+        self.assertEqual(self.client.post('/api/runtime/instances/queue', json={
+            'instance_id':'lease-owner-test','platform':'android','cpu_slots':1,
+            'memory_mb':1024,'storage_mb':100
+        }).status_code, 202)
+        owner = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-a']})
+        other = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-b']})
+        assignment = owner.post('/api/runtime/schedule', params={'host_id':'host-a'}).json()['assignments'][0]
+        lease_headers = {'X-Monkey-Lease': assignment['lease_token']}
+        path = '/api/runtime/instances/lease-owner-test'
+        self.assertEqual(other.post(path + '/started', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/started', headers=lease_headers).status_code, 200)
+        self.assertEqual(other.post(path + '/heartbeat', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/heartbeat', headers=lease_headers).status_code, 200)
+        self.assertEqual(other.post(path + '/release', headers=lease_headers).status_code, 409)
+        self.assertEqual(owner.post(path + '/release', headers=lease_headers).status_code, 200)
+
     def test_runtime_host_token_cannot_register_another_host(self):
         token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
         host = TestClient(app, headers={'Authorization':'Bearer '+token})
