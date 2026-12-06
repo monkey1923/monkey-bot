@@ -14,7 +14,8 @@ observation for that exact nest and the inventory task preflight succeeds.
 - Dispatch and completion transitions are explicit and state-guarded.
 - The atomic dispatch transition allows at most one in-flight task per nest; separate nests can still dispatch concurrently. A task left dispatched for manual review continues to hold that nest until resolved.
 - The operator API and dashboard distinguish active dispatched work from `needs_review`; the dedicated filter returns only dispatched tasks explicitly flagged for review.
-- `list_tasks()` provides a bounded operator view of task state, nest, type, priority, timestamps, and any manual-resolution note without exposing inventory requirement payloads.\n- The queue does not execute game actions or spend items.
+- `list_tasks()` provides a bounded operator view of task state, nest, type, priority, timestamps, and any manual-resolution note without exposing inventory requirement payloads.
+- The queue does not execute game actions or spend items.
 
 The caller must refresh inventory immediately before dispatch and must separately
 verify the game screen/task state. This first queue version does not yet claim
