@@ -26,7 +26,18 @@ class RuntimeWorker:
     def _finish_startup(self, instance_id: str, token: str) -> dict[str, str]:
         """Check readiness once per tick so startup never blocks lease renewal."""
         is_booted = getattr(self.adapter, "is_booted", None)
-        if callable(is_booted) and not is_booted(instance_id):
+        try:
+            ready = not callable(is_booted) or bool(is_booted(instance_id))
+        except Exception as exc:
+            try:
+                self.adapter.stop(instance_id)
+            finally:
+                self.scheduler.release(instance_id, token,
+                                       f"boot probe failed: {type(exc).__name__}",
+                                       host_id=self.host_id)
+                self._starting_leases.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": "boot_probe_failed"}
+        if not ready:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 return {"instance_id": instance_id, "state": "booting"}
             try:
