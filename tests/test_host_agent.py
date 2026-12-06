@@ -66,6 +66,35 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(self.adapter.stopped, ["nest-1"])
         self.assertEqual(self.scheduler.snapshot()["states"]["stopped"], 1)
 
+    def test_run_forever_retries_errors_with_bounded_exponential_backoff(self):
+        delays = []
+        errors = []
+        class StopAfterThreeWaits:
+            def __init__(self):
+                self.calls = 0
+            def clear(self):
+                self.calls = 0
+            def is_set(self):
+                return self.calls >= 3
+            def wait(self, delay):
+                delays.append(delay)
+                self.calls += 1
+                return False
+
+        self.agent._stop = StopAfterThreeWaits()
+        outcomes = iter([RuntimeError("coordinator offline"), RuntimeError("still offline"), None])
+        def attempt():
+            outcome = next(outcomes)
+            if outcome:
+                raise outcome
+            self.agent.stop()
+        self.agent.run_once = attempt
+        self.agent.max_backoff_seconds = 0.4
+        self.agent.on_error = lambda exc, delay: errors.append((str(exc), delay))
+        self.agent.run_forever()
+        self.assertEqual(delays, [0.1, 0.2, 0.1])
+        self.assertEqual([item[0] for item in errors], ["coordinator offline", "still offline"])
+
 
 if __name__ == "__main__":
     unittest.main()
