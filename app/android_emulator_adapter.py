@@ -95,6 +95,7 @@ class AndroidEmulatorAdapter:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)},
         )
         self._processes[instance_id] = process
 
