@@ -17,3 +17,14 @@ observation for that exact nest and the inventory task preflight succeeds.
 The caller must refresh inventory immediately before dispatch and must separately
 verify the game screen/task state. This first queue version does not yet claim
 fairness across nests, automatic retry, or event-specific Showdown policy.
+
+
+## Resolving a dispatched task that needs review
+
+A dispatched task deliberately holds its nest after an uncertain action. It is
+not automatically retried or expired. An operator can explicitly resolve it
+only after checking the game: use `verified_complete` when the result is
+independently verified, or `confirmed_not_executed` only when it is confirmed
+that no action took effect. A non-empty explanatory operator note is required
+and stored with the task. This releases the nest for later queued work; it does
+not send game input.
