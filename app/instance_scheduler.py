@@ -6,7 +6,6 @@ Only Python's standard library is required.
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 import uuid
@@ -224,6 +223,19 @@ class InstanceScheduler:
             """, (self.clock(), instance_id, lease_token, self.clock()))
             return cur.rowcount == 1
 
+    def renew_lease(self, instance_id: str, lease_token: str) -> bool:
+        """Extend a live guest lease after an authenticated runtime heartbeat."""
+        now = self.clock()
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET lease_expires=?, updated_at=?
+                WHERE instance_id=? AND lease_token=?
+                  AND state IN ('starting','running')
+                  AND lease_expires >= ?
+            """, (now + self.lease_seconds, now, instance_id, lease_token, now))
+            return cur.rowcount == 1
+
     def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
         """Release only the current lease; failed launches return to the queue."""
         state = "queued" if error else "stopped"
@@ -246,7 +258,7 @@ class InstanceScheduler:
                 SET state='queued', host_id=NULL, lease_token=NULL,
                     lease_expires=NULL, updated_at=?,
                     last_error='runtime lease expired'
-                WHERE state IN ('starting','running','stopping')
+                WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
             """, (now, now))
             return cur.rowcount
