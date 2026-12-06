@@ -75,6 +75,7 @@ class TaskExecutionHandoff:
         except Exception as exc:
             # Leave task dispatched: input may have been sent before an
             # exception, so an automatic retry could duplicate a purchase/use.
+            self.queue.mark_needs_review(task.task_id)
             return HandoffResult(
                 task.task_id, "needs_review", None,
                 f"Action raised {type(exc).__name__}; task remains dispatched. Inspect before retry.",
@@ -88,6 +89,7 @@ class TaskExecutionHandoff:
                 "Verified transition recorded." if completed
                 else "Transition verified but queue state changed; inspect manually.",
             )
+        self.queue.mark_needs_review(task.task_id)
         return HandoffResult(
             task.task_id, "needs_review", result,
             "No automatic retry. Task remains dispatched for inspection.",
