@@ -112,25 +112,39 @@ class NestTaskQueue:
     def candidates(
         self, observations: Mapping[str, InventoryObservation], limit: int = 10,
     ) -> tuple[DispatchCandidate, ...]:
-        """Return highest-priority ready tasks; queued rows remain unchanged."""
+        """Return at most one ready task per nest in priority order.
+
+        A nest already running or awaiting review is excluded. Within each
+        eligible nest, the highest-priority task whose inventory preflight
+        succeeds is selected. This prevents one nest's backlog from filling
+        a dispatch batch while other nests wait.
+        """
         if limit < 1:
             return ()
         with self._connect() as db:
             rows = db.execute("""
-                SELECT * FROM nest_tasks WHERE state='queued'
-                ORDER BY priority DESC, created_at, task_id
+                SELECT * FROM nest_tasks AS queued
+                WHERE queued.state='queued'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM nest_tasks AS active
+                      WHERE active.instance_id = queued.instance_id
+                        AND active.state = 'dispatched'
+                  )
+                ORDER BY queued.priority DESC, queued.created_at, queued.task_id
             """).fetchall()
         ready: list[DispatchCandidate] = []
+        selected_nests: set[str] = set()
         for row in rows:
             task = self._decode(row)
-            observation = observations.get(task.instance_id)
-            if observation is None:
+            if task.instance_id in selected_nests:
                 continue
-            if observation.instance_id != task.instance_id:
+            observation = observations.get(task.instance_id)
+            if observation is None or observation.instance_id != task.instance_id:
                 continue
             preflight = plan_task_preflight(observation, task.requirements)
             if preflight.ready:
                 ready.append(DispatchCandidate(task, preflight))
+                selected_nests.add(task.instance_id)
                 if len(ready) >= limit:
                     break
         return tuple(ready)
