@@ -46,7 +46,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_uses_reserved_console_port(self, run, popen):
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
         popen.return_value = process
@@ -83,7 +83,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
@@ -115,27 +115,27 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_is_booted_derives_serial_from_reserved_console_port(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
             port_for_instance=lambda instance_id: 5570,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
             self.assertTrue(adapter.is_booted("nest-1"))
             self.assertEqual(run.call_args.args[0][2], "emulator-5570")
 
     def test_wait_until_booted_derives_serial_from_reserved_console_port(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
             port_for_instance=lambda instance_id: 5570,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
             self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
             self.assertEqual(run.call_args.args[0][2], "emulator-5570")
 
