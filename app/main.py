@@ -1,6 +1,7 @@
 """Monkey Bot API for account registry and activity logging."""
 from datetime import datetime, timezone
 import hashlib
+import json
 import secrets
 from pathlib import Path
 from typing import Literal
@@ -17,6 +18,23 @@ from .instance_scheduler import HostCapacity, InstanceScheduler
 from .maintenance import reconcile_stale_instances
 
 app = FastAPI(title='Monkey Bot API', version='0.4.0')
+
+async def _host_token_can_access(request: Request, host_id: str) -> bool:
+    path = request.url.path
+    if request.method == 'POST' and path == '/api/runtime/hosts':
+        try:
+            payload = json.loads((await request.body()).decode('utf-8'))
+            return payload.get('host_id') == host_id
+        except Exception:
+            return False
+    if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
+        return True
+    if request.method == 'POST' and path == '/api/runtime/schedule':
+        return request.query_params.get('host_id') == host_id
+    if request.method == 'POST' and path.startswith('/api/runtime/instances/'):
+        return path.endswith(('/started', '/heartbeat', '/release'))
+    return False
+
 
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
@@ -39,7 +57,16 @@ async def require_api_token(request: Request, call_next):
         supplied = request.headers.get('authorization', '')
         expected = f'Bearer {configured_token}'
         if not hmac.compare_digest(supplied, expected):
-            return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
+            host_token = supplied[7:] if supplied.startswith('Bearer ') else ''
+            host_hash = hashlib.sha256(host_token.encode('utf-8')).hexdigest() if host_token else ''
+            with connect() as db:
+                credential = db.execute(
+                    'SELECT host_id FROM runtime_host_credentials WHERE token_hash=? AND revoked_at IS NULL',
+                    (host_hash,)
+                ).fetchone() if host_hash else None
+            if not credential or not await _host_token_can_access(request, credential['host_id']):
+                return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
+            request.state.runtime_host_id = credential['host_id']
     return await call_next(request)
 
 scheduler: InstanceScheduler | None = None
@@ -445,6 +472,30 @@ class RuntimeInstanceEnqueue(BaseModel):
     cpu_slots: int = Field(default=1, ge=1, le=4096)
     memory_mb: int = Field(default=1024, ge=1, le=2_000_000)
     storage_mb: int = Field(default=0, ge=0, le=10_000_000)
+
+
+@app.post('/api/runtime/hosts/{host_id}/credential')
+def issue_runtime_host_credential(host_id: str):
+    """Create or rotate a host-scoped bearer token; raw token is returned once."""
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    with connect() as db:
+        db.execute('''INSERT INTO runtime_host_credentials(host_id,token_hash,created_at,revoked_at)
+            VALUES(?,?,?,NULL)
+            ON CONFLICT(host_id) DO UPDATE SET token_hash=excluded.token_hash,
+            created_at=excluded.created_at, revoked_at=NULL''',
+            (host_id, token_hash, now()))
+    return {'host_id': host_id, 'host_token': token}
+
+
+@app.delete('/api/runtime/hosts/{host_id}/credential')
+def revoke_runtime_host_credential(host_id: str):
+    with connect() as db:
+        cursor = db.execute('UPDATE runtime_host_credentials SET revoked_at=? WHERE host_id=? AND revoked_at IS NULL',
+                            (now(), host_id))
+    if not cursor.rowcount:
+        raise HTTPException(404, 'Active host credential not found')
+    return {'host_id': host_id, 'revoked': True}
 
 
 @app.get('/api/runtime/scheduler')
