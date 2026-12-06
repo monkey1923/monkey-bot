@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-ACTIVE_STATES = ("starting", "running", "stopping")
+ACTIVE_STATES = ("starting", "running", "stopping", "orphaned")
 
 
 @dataclass(frozen=True)
@@ -251,7 +251,7 @@ class InstanceScheduler:
                 SET state=?, host_id=NULL, lease_token=NULL, lease_expires=NULL,
                     updated_at=?, last_error=?
                 WHERE instance_id=? AND lease_token=?
-                  AND state IN ('starting','running','stopping')
+                  AND state IN ('starting','running','stopping','orphaned')
             """, (state, self.clock(), error, instance_id, lease_token))
             return cur.rowcount == 1
 
@@ -259,15 +259,25 @@ class InstanceScheduler:
         """Return expired assignments to the queue for safe retry."""
         now = self.clock()
         with self._connect() as db:
-            cur = db.execute("""
+            starting = db.execute("""
                 UPDATE instance_profiles
                 SET state='queued', host_id=NULL, lease_token=NULL,
                     lease_expires=NULL, updated_at=?,
-                    last_error='runtime lease expired'
+                    last_error='startup lease expired before acknowledgement'
                 WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
-            """, (now, now))
-            return cur.rowcount
+            """, (now, now)).rowcount
+            # A running guest with an expired lease is NOT automatically queued:
+            # its old host may still have the emulator alive during a partition.
+            # Keep its resources reserved until that host confirms it stopped.
+            orphaned = db.execute("""
+                UPDATE instance_profiles
+                SET state='orphaned', updated_at=?,
+                    last_error='running lease expired; awaiting host stop confirmation'
+                WHERE state='running'
+                  AND lease_expires IS NOT NULL AND lease_expires < ?
+            """, (now, now)).rowcount
+            return starting + orphaned
 
     def snapshot(self) -> dict[str, Any]:
         with self._connect() as db:
