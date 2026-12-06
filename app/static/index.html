@@ -165,7 +165,7 @@ async function refreshTaskQueue(){
  const data=await api('/api/tasks/queue?'+params.toString()),counts=data.counts||{};
  $('task-queued').textContent=counts.queued??0;$('task-dispatched').textContent=counts.dispatched??0;
  $('task-completed').textContent=counts.completed??0;$('task-other').textContent=(counts.blocked??0)+' / '+(counts.cancelled??0);
- rows('task-queue-rows',data.tasks||[],v=>'<tr><td>'+esc(v.instance_id)+'</td><td>'+esc(v.task_type)+'</td><td>'+esc(v.priority)+'</td><td>'+esc(v.state.replaceAll('_',' '))+'</td><td>'+esc(new Date(v.updated_at*1000).toLocaleString())+'</td><td>'+esc(v.resolution_note||'—')+'</td></tr>',6);
+ rows('task-queue-rows',data.tasks||[],v=>'<tr><td>'+esc(v.instance_id)+'</td><td>'+esc(v.task_type)+'</td><td>'+esc(v.priority)+'</td><td>'+esc(v.status.replaceAll('_',' '))+'</td><td>'+esc(new Date(v.updated_at*1000).toLocaleString())+'</td><td>'+esc(v.resolution_note||'—')+'</td></tr>',6);
  $('task-queue-refreshed').textContent='Updated '+new Date().toLocaleTimeString();
  $('task-queue-note').textContent=(data.tasks||[]).length===200?'Showing first 200 rows; filter by status to narrow the list.':'Showing '+(data.tasks||[]).length+' task(s).';
 }
