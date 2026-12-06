@@ -537,15 +537,31 @@ def start_instance(instance_id: str):
 def recover_android_instance(instance_id: str):
     """Restart a real provider-backed Android container and wait for Android boot."""
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             """SELECT provider_name,external_id,simulated
                FROM provider_resources WHERE instance_id=?""",
             (instance_id,),
         ).fetchone()
-    if not row:
-        raise HTTPException(404, "Provider-backed Android instance not found")
-    if row["simulated"]:
-        raise HTTPException(409, "Simulated instances cannot be recovered as Android devices")
+        if not row:
+            raise HTTPException(404, "Provider-backed Android instance not found")
+        if row["simulated"]:
+            raise HTTPException(409, "Simulated instances cannot be recovered as Android devices")
+        request = db.execute(
+            """SELECT * FROM recovery_requests
+               WHERE instance_id=? AND status='approved'
+               ORDER BY requested_at DESC LIMIT 1""",
+            (instance_id,),
+        ).fetchone()
+        if not request:
+            raise HTTPException(409, "Recovery requires an approved recovery review request")
+        if request["attempt_count"] >= 3:
+            raise HTTPException(429, "Recovery attempt limit reached; create a new reviewed request")
+        db.execute(
+            """UPDATE recovery_requests SET attempt_count=attempt_count+1,last_attempt_at=?
+               WHERE id=? AND status='approved' AND attempt_count<3""",
+            (datetime.now(timezone.utc).isoformat(), request["id"]),
+        )
     provider = provider_registry.get(row["provider_name"])
     recover = getattr(provider, "restart", None)
     if not callable(recover):
@@ -564,6 +580,11 @@ def recover_android_instance(instance_id: str):
                     "message": "Android is already healthy; restart skipped.",
                 }
         instance = recover(row["external_id"])
+        with connect() as db:
+            db.execute(
+                "UPDATE recovery_requests SET status='completed' WHERE id=? AND status='approved'",
+                (request["id"],),
+            )
         return {
             "instance_id": instance_id,
             "provider_state": instance.state,
