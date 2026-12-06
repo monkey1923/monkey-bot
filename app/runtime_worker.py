@@ -12,13 +12,8 @@ class RuntimeAdapter(Protocol):
 
 
 class RuntimeWorker:
-    def __init__(
-        self,
-        scheduler: InstanceScheduler,
-        adapter: RuntimeAdapter,
-        host_id: str,
-        platform: str,
-    ) -> None:
+    def __init__(self, scheduler: InstanceScheduler, adapter: RuntimeAdapter,
+                 host_id: str, platform: str) -> None:
         if not host_id.strip() or not platform.strip():
             raise ValueError("host_id and platform are required")
         self.scheduler = scheduler
@@ -28,11 +23,9 @@ class RuntimeWorker:
         self._running_leases: dict[str, str] = {}
 
     def run_once(self) -> dict[str, object]:
-        """Launch at most one guest assigned to this worker's host."""
         assignments = self.scheduler.schedule(limit=1, host_id=self.host_id)
         if not assignments:
             return {"state": "idle", "host_id": self.host_id}
-
         assignment = assignments[0]
         instance_id = str(assignment["instance_id"])
         token = str(assignment["lease_token"])
@@ -40,25 +33,21 @@ class RuntimeWorker:
                 or str(assignment["platform"]) != self.platform):
             self.scheduler.release(instance_id, token, "assignment belongs to another host")
             return {"state": "skipped", "instance_id": instance_id}
-
         try:
             self.adapter.start(instance_id)
         except Exception as exc:
             self.scheduler.release(instance_id, token, f"launch failed: {type(exc).__name__}")
             return {"state": "launch_failed", "instance_id": instance_id}
-
         if not self.scheduler.acknowledge_started(instance_id, token):
             try:
                 self.adapter.stop(instance_id)
             finally:
                 self.scheduler.release(instance_id, token, "lease expired during launch")
             return {"state": "lease_lost", "instance_id": instance_id}
-
         self._running_leases[instance_id] = token
         return {"state": "running", "instance_id": instance_id, "host_id": self.host_id}
 
     def maintain_running(self) -> list[dict[str, str]]:
-        """Renew active leases; stop guests whose lease is no longer valid."""
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
             is_running = getattr(self.adapter, "is_process_running", None)
@@ -77,3 +66,15 @@ class RuntimeWorker:
                 self._running_leases.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
         return outcomes
+
+    def stop_all(self) -> list[str]:
+        """Stop every guest this worker launched and release its scheduler lease."""
+        stopped = []
+        for instance_id, token in list(self._running_leases.items()):
+            try:
+                self.adapter.stop(instance_id)
+            finally:
+                self.scheduler.release(instance_id, token)
+                self._running_leases.pop(instance_id, None)
+            stopped.append(instance_id)
+        return stopped
