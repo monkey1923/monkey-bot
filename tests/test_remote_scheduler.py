@@ -1,0 +1,53 @@
+import json
+import unittest
+from unittest.mock import Mock
+
+from app.instance_scheduler import HostCapacity
+from app.remote_scheduler import RemoteScheduler, RemoteSchedulerError
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = json.dumps(body).encode()
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def read(self):
+        return self.body
+
+
+class RemoteSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        def opener(request, timeout):
+            self.calls.append((request, timeout))
+            if request.full_url.endswith("/api/runtime/schedule?limit=1&host_id=host-a"):
+                return FakeResponse({"assignments": [{"instance_id": "nest-1"}]})
+            return FakeResponse({"ok": True})
+        self.client = RemoteScheduler("https://bot.example", "secret", opener=opener)
+
+    def test_register_host_sends_capacity_and_bearer_auth(self):
+        self.client.register_host(HostCapacity("host-a", "android", 4, 4096, 8000, 2))
+        request, _ = self.calls[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+        self.assertEqual(json.loads(request.data)["max_instances"], 2)
+
+    def test_schedule_is_scoped_to_host(self):
+        assignments = self.client.schedule(limit=1, host_id="host-a")
+        self.assertEqual(assignments[0]["instance_id"], "nest-1")
+        self.assertIn("host_id=host-a", self.calls[0][0].full_url)
+
+    def test_enqueue_posts_profile(self):
+        self.client.enqueue("nest-1", "android", 1, 1024, 200)
+        self.assertEqual(json.loads(self.calls[0][0].data)["instance_id"], "nest-1")
+
+    def test_requires_https_or_http_and_token(self):
+        with self.assertRaises(ValueError):
+            RemoteScheduler("file:///tmp", "secret")
+        with self.assertRaises(ValueError):
+            RemoteScheduler("https://bot.example", "")
+
+
+if __name__ == "__main__":
+    unittest.main()
