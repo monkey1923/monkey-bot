@@ -1,0 +1,77 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.instance_scheduler import HostCapacity, InstanceScheduler
+
+
+class FakeClock:
+    def __init__(self):
+        self.value = 1_800_000_000.0
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class InstanceSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.clock = FakeClock()
+        self.database = Path(self.tempdir.name) / "scheduler.sqlite3"
+        self.scheduler = InstanceScheduler(
+            self.database, active_limit=160, lease_seconds=30,
+            heartbeat_timeout=60, clock=self.clock,
+        )
+
+    def test_500_profiles_are_queued_but_only_160_are_assigned(self):
+        self.scheduler.register_host(
+            HostCapacity("linux-1", "android", 1000, 1_000_000, 1_000_000, 500)
+        )
+        for index in range(500):
+            self.scheduler.enqueue(f"nest-{index:03}", "android", 1, 256, 100)
+
+        assignments = self.scheduler.schedule(limit=500)
+        self.assertEqual(len(assignments), 160)
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["starting"], 160)
+        self.assertEqual(snapshot["states"]["queued"], 340)
+
+    def test_expired_lease_returns_instance_to_queue(self):
+        self.scheduler.register_host(
+            HostCapacity("phone-1", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-a", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule()[0]
+
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        self.assertFalse(
+            self.scheduler.acknowledge_started(
+                assignment["instance_id"], assignment["lease_token"]
+            )
+        )
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_stale_host_is_not_scheduled(self):
+        self.scheduler.register_host(
+            HostCapacity("old-host", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-a", "android")
+        self.clock.advance(61)
+        self.assertEqual(self.scheduler.schedule(), [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_scheduler_state_survives_reopen(self):
+        self.scheduler.enqueue("nest-a", "android")
+        reopened = InstanceScheduler(
+            self.database, active_limit=160, clock=self.clock
+        )
+        self.assertEqual(reopened.snapshot()["states"]["queued"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
