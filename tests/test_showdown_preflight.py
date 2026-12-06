@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from app.inventory_observation import InventoryObservation
 from app.inventory_reader import parse_inventory_ocr
 from app.showdown_policy import ShowdownQuest
-from app.showdown_preflight import plan_showdown_preflight
+from app.showdown_preflight import plan_showdown_cards, plan_showdown_preflight
 
 
 NOW = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
@@ -58,3 +58,35 @@ class ShowdownPreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_multi_card_adapter_returns_independent_read_only_results(self):
+        text = (
+            "Quest: Snail organs\\nPoints: 120\\nType: snail_organs\\n"
+            "Required: 360,000\\nAvailable: 360,000\\n\\n"
+            "Quest: Mystery task\\nPoints: 140\\nType: unknown"
+        )
+        results = plan_showdown_cards(
+            "nest-1", text, bag(), now=NOW,
+        )
+        self.assertEqual(len(results), 2)
+        self.assertTrue(results[0].ready)
+        self.assertEqual(results[0].preflight.decision.status, "eligible")
+        self.assertFalse(results[1].ready)
+        self.assertEqual(results[1].recognition_status, "needs_review")
+        self.assertIsNone(results[1].preflight)
+
+    def test_card_adapter_blocks_all_cards_when_bag_is_for_wrong_nest(self):
+        text = "Quest: Snail organs\\nPoints: 120\\nType: snail_organs\\nRequired: 360,000\\nAvailable: 360,000"
+        results = plan_showdown_cards(
+            "nest-1", text, bag(instance_id="nest-2"), now=NOW,
+        )
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].ready)
+        self.assertIn("different nest", results[0].preflight.blockers)
+
+    def test_card_adapter_keeps_missing_amount_blocked(self):
+        text = "Quest: Snail organs\\nPoints: 120\\nType: snail_organs\\nRequired: 360,000"
+        results = plan_showdown_cards("nest-1", text, bag(), now=NOW)
+        self.assertFalse(results[0].ready)
+        self.assertEqual(results[0].preflight.decision.status, "blocked")
