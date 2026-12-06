@@ -302,6 +302,27 @@ class InstanceScheduler:
             """, (self.clock(), instance_id, expected_host_id))
             return cur.rowcount == 1
 
+    def active_instances(self) -> list[dict[str, Any]]:
+        """Return currently running, unexpired guests with their assigned host."""
+        now = self.clock()
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT p.instance_id, p.platform, p.host_id,
+                       p.lease_expires, h.last_seen AS host_last_seen
+                FROM instance_profiles p
+                JOIN runtime_hosts h ON h.host_id=p.host_id
+                WHERE p.state='running' AND p.lease_expires >= ?
+                  AND h.enabled=1
+                ORDER BY p.host_id, p.instance_id
+            """, (now,)).fetchall()
+        return [{
+            "instance_id": row["instance_id"],
+            "platform": row["platform"],
+            "host_id": row["host_id"],
+            "lease_expires_in_seconds": max(0, int(row["lease_expires"] - now)),
+            "host_heartbeat_age_seconds": max(0, int(now - row["host_last_seen"])),
+        } for row in rows]
+
     def snapshot(self) -> dict[str, Any]:
         with self._connect() as db:
             counts = {
