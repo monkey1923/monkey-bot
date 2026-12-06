@@ -23,7 +23,7 @@ class AndroidDeviceControllerTests(unittest.TestCase):
     def test_swipe_and_keyevent_use_argument_arrays(self, run):
         run.return_value = MagicMock(returncode=0, stdout="", stderr="")
         self.device.swipe("nest-1", 1, 2, 300, 400, 450)
-        self.assertEqual(run.call_args.args[0][-6:], ["1", "2", "300", "400", "450"][-6:])
+        self.assertEqual(run.call_args.args[0][-5:], ["1", "2", "300", "400", "450"])
         self.device.keyevent("nest-1", "KEYCODE_BACK")
         self.assertEqual(run.call_args.args[0][-1], "KEYCODE_BACK")
 
