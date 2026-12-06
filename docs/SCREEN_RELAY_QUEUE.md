@@ -11,7 +11,20 @@ caller; the module itself does not expose an HTTP route.
 
 ## Current integration status
 
-This is the persistence layer only. The admin request endpoint, host-token
-poll/result endpoints, remote host polling loop, and dashboard image viewer are
-not connected yet. Do not treat a queued request as a completed screenshot.
-The existing local screen endpoint remains localhost-only and unchanged.
+The coordinator API now exposes:
+- Admin: POST /api/runtime/screens to enqueue a request, then GET
+  /api/runtime/screens/{request_id} to read its state/result.
+- Host-scoped token: GET
+  /api/runtime/hosts/{host_id}/screen-requests/next to claim one request.
+- Host-scoped token: POST the matching /complete or /fail endpoint to return
+  the capture outcome.
+
+The remote scheduler client and host agent poll at most one request per normal
+host cycle. The host refuses to capture unless the requested guest has an
+acknowledged active lease owned by that worker. The launcher creates the
+capture service automatically when coordinator_url is configured.
+
+The dashboard image viewer and a user-facing UI to create/poll requests are
+still not connected. This is an API/host transport milestone, not a finished
+screen-viewing experience. The existing local screen endpoint remains
+localhost-only and unchanged.
