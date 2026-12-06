@@ -1,0 +1,26 @@
+[Unit]
+Description=Monkey Bot Android Runtime Host Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=monkeybot
+Group=monkeybot
+SupplementaryGroups=kvm
+WorkingDirectory=/opt/monkey-bot
+EnvironmentFile=/etc/monkey-bot/host-agent.env
+ExecStart=/opt/monkey-bot/.venv/bin/python /opt/monkey-bot/scripts/run_host_agent.py --config /etc/monkey-bot/host-agent.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full
+ReadWritePaths=/var/lib/monkey-bot /opt/monkey-bot/data
+
+[Install]
+WantedBy=multi-user.target
