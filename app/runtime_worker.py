@@ -1,8 +1,4 @@
-"""Runtime worker that dispatches scheduler leases to a platform adapter.
-
-The adapter is responsible for launching a real guest on its host. This module
-never pretends that a queued profile is a running emulator.
-"""
+"""Runtime worker that dispatches scheduler leases to a platform adapter."""
 from __future__ import annotations
 
 from typing import Protocol
@@ -11,11 +7,8 @@ from .instance_scheduler import InstanceScheduler
 
 
 class RuntimeAdapter(Protocol):
-    def start(self, instance_id: str) -> None:
-        """Start the guest or raise an exception if launch fails."""
-
-    def stop(self, instance_id: str) -> None:
-        """Stop a guest that was launched but could not be committed as running."""
+    def start(self, instance_id: str) -> None: ...
+    def stop(self, instance_id: str) -> None: ...
 
 
 class RuntimeWorker:
@@ -32,6 +25,7 @@ class RuntimeWorker:
         self.adapter = adapter
         self.host_id = host_id
         self.platform = platform
+        self._running_leases: dict[str, str] = {}
 
     def run_once(self) -> dict[str, object]:
         """Launch at most one guest assigned to this worker's host."""
@@ -42,12 +36,8 @@ class RuntimeWorker:
         assignment = assignments[0]
         instance_id = str(assignment["instance_id"])
         token = str(assignment["lease_token"])
-        assigned_host = str(assignment["host_id"])
-        assigned_platform = str(assignment["platform"])
-
-        # A shared scheduler may return work for another registered host.
-        # Never launch it locally; return the lease to the queue.
-        if assigned_host != self.host_id or assigned_platform != self.platform:
+        if (str(assignment["host_id"]) != self.host_id
+                or str(assignment["platform"]) != self.platform):
             self.scheduler.release(instance_id, token, "assignment belongs to another host")
             return {"state": "skipped", "instance_id": instance_id}
 
@@ -58,12 +48,32 @@ class RuntimeWorker:
             return {"state": "launch_failed", "instance_id": instance_id}
 
         if not self.scheduler.acknowledge_started(instance_id, token):
-            # The lease expired while launch was in progress. Undo the guest
-            # launch so the scheduler cannot accidentally double-run it.
             try:
                 self.adapter.stop(instance_id)
             finally:
                 self.scheduler.release(instance_id, token, "lease expired during launch")
             return {"state": "lease_lost", "instance_id": instance_id}
 
+        self._running_leases[instance_id] = token
         return {"state": "running", "instance_id": instance_id, "host_id": self.host_id}
+
+    def maintain_running(self) -> list[dict[str, str]]:
+        """Renew active leases; stop guests whose lease is no longer valid."""
+        outcomes = []
+        for instance_id, token in list(self._running_leases.items()):
+            is_running = getattr(self.adapter, "is_process_running", None)
+            if callable(is_running) and not is_running(instance_id):
+                self.scheduler.release(instance_id, token, "runtime process exited")
+                self._running_leases.pop(instance_id, None)
+                outcomes.append({"instance_id": instance_id, "state": "process_exited"})
+                continue
+            if self.scheduler.renew_lease(instance_id, token):
+                outcomes.append({"instance_id": instance_id, "state": "renewed"})
+                continue
+            try:
+                self.adapter.stop(instance_id)
+            finally:
+                self.scheduler.release(instance_id, token, "runtime lease renewal failed")
+                self._running_leases.pop(instance_id, None)
+            outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
+        return outcomes
