@@ -69,7 +69,16 @@ def main() -> int:
     # Optional provisioning is opt-in. It uses an already-installed system image
     # and creates only bot-prefixed AVDs; it never downloads SDK packages.
     target_pool = int(config.get("avd_pool_size", 0))
+    if target_pool < 0:
+        raise ValueError("avd_pool_size cannot be negative")
     if target_pool > len(avd_names):
+        disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
+        if target_pool > disk_bound:
+            print(
+                f"Requested AVD pool ({target_pool}) exceeds the current free-disk planning bound ({disk_bound}).",
+                file=sys.stderr,
+            )
+            return 2
         avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
         system_image = config.get("system_image_package")
         device_id = config.get("device_id")
