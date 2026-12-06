@@ -31,6 +31,7 @@ class RemoteSchedulerTests(unittest.TestCase):
         self.client.register_host(HostCapacity("host-a", "android", 4, 4096, 8000, 2))
         request, _ = self.calls[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+        self.assertEqual(request.full_url, "https://bot.example/api/runtime/hosts/host-a/register")
         self.assertEqual(json.loads(request.data)["max_instances"], 2)
 
     def test_schedule_is_scoped_to_host(self):
