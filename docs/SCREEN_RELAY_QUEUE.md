@@ -64,3 +64,13 @@ queues overlapping captures for the selected nest. **Stop** takes effect after
 the current request finishes or times out. Changing the selected nest stops
 the loop. This is periodic still-image polling, not a continuous video stream;
 actual refresh speed depends on host-agent polling and screenshot capture time.
+
+
+## Capture target validation
+
+The admin screenshot-request endpoint checks the scheduler's current active
+guest list before creating a relay request. The instance must have a running,
+unexpired lease on the exact requested host, and that host must be enabled
+with a fresh heartbeat. Stale dashboard selections are rejected with HTTP 409;
+refresh running-nest discovery before trying again. This check is repeated
+when each request is created, including auto-refresh requests.
