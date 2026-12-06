@@ -118,7 +118,13 @@ def may_auto_use(label: str, *, task_enabled: bool = False, resource_deficit: in
     if rule is None or rule.action in {InventoryAction.NEVER_AUTOUSE, InventoryAction.REVIEW}:
         return False
     if rule.action == InventoryAction.USE_ONLY_WHEN_ENABLED:
-        return task_enabled
+        # Do not treat arbitrary truthy values (for example the string "false")
+        # as operator approval.
+        return task_enabled is True
     if rule.action == InventoryAction.USE_FOR_DEFICIT:
-        return resource_deficit > 0
+        return (
+            isinstance(resource_deficit, int)
+            and not isinstance(resource_deficit, bool)
+            and resource_deficit > 0
+        )
     return False
