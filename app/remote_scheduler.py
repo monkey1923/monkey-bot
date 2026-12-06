@@ -28,7 +28,7 @@ class RemoteScheduler:
             raise ValueError("api_token is required")
 
     def _request(self, method: str, path: str, payload: dict | None = None,
-                 extra_headers: dict | None = None):
+                 extra_headers: dict | None = None, timeout: float | None = None):
         url = self.base_url + path
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = Request(url, data=data, method=method, headers={
@@ -38,7 +38,7 @@ class RemoteScheduler:
             **(extra_headers or {}),
         })
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with self.opener(request, timeout=self.timeout if timeout is None else timeout) as response:
                 raw = response.read()
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
@@ -87,7 +87,7 @@ class RemoteScheduler:
 
 
     def next_screen_request(self, host_id: str):
-        result = self._request("GET", f"/api/runtime/hosts/{host_id}/screen-requests/next")
+        result = self._request("GET", f"/api/runtime/hosts/{host_id}/screen-requests/next", timeout=3.0)
         return result.get("request")
 
     def complete_screen_request(self, host_id: str, request_id: str, png: bytes,
@@ -96,13 +96,13 @@ class RemoteScheduler:
         self._request("POST",
             f"/api/runtime/hosts/{host_id}/screen-requests/{request_id}/complete",
             {"png_base64": base64.b64encode(png).decode("ascii"),
-             "width": width, "height": height, "captured_at": captured_at})
+             "width": width, "height": height, "captured_at": captured_at}, timeout=5.0)
         return True
 
     def fail_screen_request(self, host_id: str, request_id: str, error: str) -> bool:
         self._request("POST",
             f"/api/runtime/hosts/{host_id}/screen-requests/{request_id}/fail",
-            {"error": (error or "capture failed")[:200]})
+            {"error": (error or "capture failed")[:200]}, timeout=3.0)
         return True
 
     def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
