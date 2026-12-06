@@ -518,7 +518,7 @@ def task_queue_status(state: str | None = None, limit: int = 100):
     """Return bounded operator-facing nest task status without inventory payloads."""
     if limit < 1 or limit > 500:
         raise HTTPException(422, 'limit must be between 1 and 500')
-    if state is not None and state not in {'queued', 'dispatched', 'completed', 'blocked', 'cancelled'}:
+    if state is not None and state not in {'queued', 'dispatched', 'needs_review', 'completed', 'blocked', 'cancelled'}:
         raise HTTPException(422, 'Unsupported task state')
     if nest_task_queue is None:
         raise HTTPException(503, 'Nest task queue has not initialized')
