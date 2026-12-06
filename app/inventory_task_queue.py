@@ -52,12 +52,15 @@ class NestTaskQueue:
                         CHECK(state IN ('queued','dispatched','completed','blocked','cancelled')),
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
-                    resolution_note TEXT
+                    resolution_note TEXT,
+                    review_required INTEGER NOT NULL DEFAULT 0
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(nest_tasks)")}
             if "resolution_note" not in columns:
                 db.execute("ALTER TABLE nest_tasks ADD COLUMN resolution_note TEXT")
+            if "review_required" not in columns:
+                db.execute("ALTER TABLE nest_tasks ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0")
             db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_nest_tasks_queue
                 ON nest_tasks(state, priority DESC, created_at, task_id)
@@ -161,6 +164,15 @@ class NestTaskQueue:
             """, (self.clock(), task_id))
             return cur.rowcount == 1
 
+    def mark_needs_review(self, task_id: str) -> bool:
+        """Flag an uncertain dispatched action for explicit operator review."""
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE nest_tasks SET review_required=1, updated_at=?
+                WHERE task_id=? AND state='dispatched' AND review_required=0
+            """, (self.clock(), task_id))
+            return cur.rowcount == 1
+
     def resolve_for_review(
         self, task_id: str, outcome: str, operator_note: str,
     ) -> bool:
@@ -179,7 +191,7 @@ class NestTaskQueue:
             cur = db.execute("""
                 UPDATE nest_tasks
                 SET state=?, updated_at=?, resolution_note=?
-                WHERE task_id=? AND state='dispatched'
+                WHERE task_id=? AND state='dispatched' AND review_required=1
             """, (target, self.clock(), note[:500], task_id))
             return cur.rowcount == 1
 
@@ -196,7 +208,7 @@ class NestTaskQueue:
             if state is None:
                 rows = db.execute("""
                     SELECT task_id, instance_id, task_type, priority, state,
-                           created_at, updated_at, resolution_note
+                           review_required, created_at, updated_at, resolution_note
                     FROM nest_tasks
                     ORDER BY CASE state
                         WHEN 'dispatched' THEN 0 WHEN 'queued' THEN 1
@@ -211,7 +223,7 @@ class NestTaskQueue:
                     FROM nest_tasks WHERE state=?
                     ORDER BY priority DESC, created_at, task_id LIMIT ?
                 """, (state, limit)).fetchall()
-        return tuple(dict(row) for row in rows)
+        return tuple({**dict(row), 'status': ('needs_review' if row['review_required'] else row['state'])} for row in rows)
 
     def snapshot(self) -> dict[str, int]:
         with self._connect() as db:
