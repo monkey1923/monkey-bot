@@ -99,6 +99,16 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertEqual(plans[1].blocked_count, 1)
         self.assertFalse(plans[1].cards[0].ready)
 
+    def test_malformed_nest_is_counted_for_manual_review(self):
+        plans = plan_showdown_fleet({
+            "nest-bad": None,
+            "nest-good": ("", bag(instance_id="nest-good")),
+        }, now=NOW)
+        self.assertEqual(plans[0].instance_id, "nest-bad")
+        self.assertIsNotNone(plans[0].error)
+        self.assertEqual(plans[0].review_count, 1)
+        self.assertEqual(plans[0].ready_count, 0)
+
     def test_card_adapter_keeps_missing_amount_blocked(self):
         text = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
