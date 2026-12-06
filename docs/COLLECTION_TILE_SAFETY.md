@@ -18,3 +18,6 @@ Important limitation: this is the safety gate, not yet the live map reader.
 The game UI/map scanner and authoritative in-flight march detection still need
 to be connected and validated against real gameplay. Until that is done,
 collection dispatch must remain disabled rather than assume a tile is clear.
+
+
+Duplicate tile rows in one OCR capture are treated as `unknown`, including repeated identical rows. A second OCR line must never overwrite an earlier occupied/incoming result with `CLEAR`; ambiguous evidence blocks the march.
