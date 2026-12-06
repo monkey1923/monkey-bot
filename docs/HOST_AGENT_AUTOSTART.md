@@ -88,5 +88,4 @@ service stop it attempts to stop its tracked guests and release their leases.
 - The scheduler supports 500 registered profiles and a 160-active global
   ceiling, but actual guest count is bounded by measured host resources,
   available AVDs, and the coordinator's shared scheduler state.
-- Host credentials are admin-issued; self-service enrollment and a dashboard
-  enrollment wizard are not implemented yet.
+- Host credentials are admin-issued through the Control Center's Enroll a runtime host panel or the credential API. Each host receives its own scoped token.
