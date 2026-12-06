@@ -82,11 +82,11 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertTrue(any("different nest" in reason for reason in results[0].preflight.blockers))
 
     def test_fleet_planner_keeps_nest_observations_isolated(self):
-        good = "\\n".join([
+        good = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
             "Required: 360,000", "Available: 360,000",
         ])
-        short = "\\n".join([
+        short = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
             "Required: 360,000", "Available: 12,000",
         ])
