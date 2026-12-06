@@ -183,6 +183,36 @@ class NestTaskQueue:
             """, (target, self.clock(), note[:500], task_id))
             return cur.rowcount == 1
 
+    def list_tasks(
+        self, state: str | None = None, limit: int = 100,
+    ) -> tuple[dict[str, object], ...]:
+        """Return bounded task status rows for an operator-facing queue view."""
+        allowed = {"queued", "dispatched", "completed", "blocked", "cancelled"}
+        if state is not None and state not in allowed:
+            raise ValueError("unsupported task state")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        with self._connect() as db:
+            if state is None:
+                rows = db.execute("""
+                    SELECT task_id, instance_id, task_type, priority, state,
+                           created_at, updated_at, resolution_note
+                    FROM nest_tasks
+                    ORDER BY CASE state
+                        WHEN 'dispatched' THEN 0 WHEN 'queued' THEN 1
+                        WHEN 'blocked' THEN 2 WHEN 'completed' THEN 3
+                        ELSE 4 END, priority DESC, created_at, task_id
+                    LIMIT ?
+                """, (limit,)).fetchall()
+            else:
+                rows = db.execute("""
+                    SELECT task_id, instance_id, task_type, priority, state,
+                           created_at, updated_at, resolution_note
+                    FROM nest_tasks WHERE state=?
+                    ORDER BY priority DESC, created_at, task_id LIMIT ?
+                """, (state, limit)).fetchall()
+        return tuple(dict(row) for row in rows)
+
     def snapshot(self) -> dict[str, int]:
         with self._connect() as db:
             counts = {row["state"]: row["amount"] for row in db.execute(
