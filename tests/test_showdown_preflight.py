@@ -56,7 +56,7 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertEqual(result.decision.status, "blocked")
 
     def test_multi_card_adapter_returns_independent_read_only_results(self):
-        text = "\\n".join([
+        text = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
             "Required: 360,000", "Available: 360,000", "",
             "Quest: Mystery task", "Points: 140", "Type: unknown",
@@ -70,7 +70,7 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertIsNone(results[1].preflight)
 
     def test_card_adapter_blocks_all_cards_when_bag_is_for_wrong_nest(self):
-        text = "\\n".join([
+        text = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
             "Required: 360,000", "Available: 360,000",
         ])
@@ -82,7 +82,7 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertTrue(any("different nest" in reason for reason in results[0].preflight.blockers))
 
     def test_card_adapter_keeps_missing_amount_blocked(self):
-        text = "\\n".join([
+        text = "\n".join([
             "Quest: Snail organs", "Points: 120", "Type: snail_organs",
             "Required: 360,000",
         ])
