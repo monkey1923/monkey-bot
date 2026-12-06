@@ -130,9 +130,9 @@ def main() -> int:
 
     coordinator_url = config.get("coordinator_url")
     if coordinator_url:
-        api_token = os.environ.get("MONKEY_BOT_API_TOKEN", "")
+        api_token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "")
         if not api_token:
-            print("MONKEY_BOT_API_TOKEN is required when coordinator_url is configured.", file=sys.stderr)
+            print("MONKEY_BOT_HOST_TOKEN is required when coordinator_url is configured. Issue it using the admin-only host credential endpoint.", file=sys.stderr)
             return 2
         # Remote hosts share the central API's scheduler database. The local
         # SQLite path is used only when no coordinator URL is configured.
