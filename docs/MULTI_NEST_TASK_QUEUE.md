@@ -1,0 +1,19 @@
+# Multi-Nest Inventory-Gated Task Queue
+
+`NestTaskQueue` stores desired tasks per nest and exposes priority-ordered
+dispatch candidates only when the caller supplies a verified inventory
+observation for that exact nest and the inventory task preflight succeeds.
+
+## Guarantees
+
+- Higher integer priority sorts first; ties use creation time then task ID.
+- An observation for a different nest is never substituted.
+- Missing observations, insufficient resource packs, OCR warnings, and
+  protected/unknown item requests prevent a task from appearing as a candidate.
+- Candidate evaluation is read-only and leaves tasks queued.
+- Dispatch and completion transitions are explicit and state-guarded.
+- The queue does not execute game actions or spend items.
+
+The caller must refresh inventory immediately before dispatch and must separately
+verify the game screen/task state. This first queue version does not yet claim
+fairness across nests, automatic retry, or event-specific Showdown policy.
