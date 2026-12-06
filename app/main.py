@@ -613,7 +613,14 @@ def create_screen_request(payload: ScreenRequestCreate):
             409,
             'Screenshot target is not currently running on that healthy host; refresh running-nest discovery'
         )
-    return get_screen_relay().create(payload.host_id, payload.instance_id, payload.ttl_seconds)
+    try:
+        return get_screen_relay().create(
+            payload.host_id, payload.instance_id, payload.ttl_seconds
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        code = 429 if 'queue is full' in detail else 422
+        raise HTTPException(code, detail) from exc
 
 
 @app.get('/api/runtime/screens/{request_id}')
