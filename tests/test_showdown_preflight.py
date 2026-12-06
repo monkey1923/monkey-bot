@@ -56,9 +56,6 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertEqual(result.decision.status, "blocked")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def test_multi_card_adapter_returns_independent_read_only_results(self):
         text = (
@@ -90,3 +87,7 @@ if __name__ == "__main__":
         results = plan_showdown_cards("nest-1", text, bag(), now=NOW)
         self.assertFalse(results[0].ready)
         self.assertEqual(results[0].preflight.decision.status, "blocked")
+
+
+if __name__ == "__main__":
+    unittest.main()
