@@ -521,6 +521,17 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(summary.json()["failed"], 1)
         self.assertEqual(summary.json()["exhausted"], 1)
         self.assertEqual(summary.json()["attempts"], 3)
+        history = self.client.get(
+            f"/api/instances/{profile['id']}/recovery-history"
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()["instance_name"], "retry-ceiling")
+        self.assertEqual(history.json()["total_requests"], 1)
+        self.assertEqual(history.json()["failed_requests"], 1)
+        self.assertEqual(history.json()["exhausted_requests"], 1)
+        self.assertEqual(history.json()["history"][0]["attempt_count"], 3)
+        missing = self.client.get("/api/instances/not-a-real-id/recovery-history")
+        self.assertEqual(missing.status_code, 404)
 
     def test_recover_skips_restart_when_android_is_already_healthy(self):
         class HealthyHost(SimulatedAndroidProvider):
