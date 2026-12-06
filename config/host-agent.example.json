@@ -10,8 +10,9 @@
   "heartbeat_timeout": 60,
   "poll_seconds": 5,
   "memory_per_guest_gb": 1.5,
-  "disk_per_guest_gb": 4.0,
+  "disk_per_guest_gb": 4,
   "avd_for_instance": {
     "example-instance-id": "Existing_AVD_Name"
-  }
+  },
+  "avd_registry_db": "./data/avd-registry.sqlite3"
 }
