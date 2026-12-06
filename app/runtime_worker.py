@@ -126,6 +126,15 @@ class RuntimeWorker:
             outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
         return outcomes
 
+    def is_active(self, instance_id: str) -> bool:
+        """Return whether this worker currently owns an acknowledged guest lease."""
+        return instance_id in self._running_leases
+
+    def android_session(self, device_controller):
+        """Create a control facade that rejects input to guests without live leases."""
+        from .android_session import AndroidAutomationSession
+        return AndroidAutomationSession(device_controller, self.is_active)
+
     def stop_all(self) -> list[str]:
         """Stop every guest this worker launched and release its scheduler lease."""
         stopped = []
