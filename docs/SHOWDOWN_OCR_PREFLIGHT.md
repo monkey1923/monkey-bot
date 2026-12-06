@@ -13,6 +13,13 @@ preflight. A wrong-nest, stale, non-Bag, or warning-bearing inventory
 observation blocks the card. A card's `Available:` value is used only as the
 quest-specific observed amount; unrelated Bag counts are never substituted.
 
+`plan_showdown_fleet({instance_id: (ocr_text, bag_observation), ...})` builds
+independent per-nest plans in stable instance-ID order. Each nest uses only its
+own OCR and Bag observation; one malformed entry is reported as an error
+without discarding the other nest plans. Summary counts distinguish ready,
+blocked, and review-needed cards. This remains an in-process planning helper,
+not a live fleet API endpoint.
+
 This is planning output only. It does not accept quests, mutate the task queue,
 spend items, open boxes, send marches, collect rewards, or claim to identify
 actual game-card boundaries. The OCR format is an intermediate contract, not
