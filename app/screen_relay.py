@@ -53,13 +53,31 @@ class ScreenRelay:
         request_id = uuid.uuid4().hex
         now = self.clock()
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Sweep stale work before applying deduplication and queue limits.
+            db.execute("""UPDATE screen_requests SET state='expired',error='request expired'
+                WHERE state IN ('pending','processing') AND expires_at < ?""", (now,))
+            existing = db.execute("""SELECT request_id,state,expires_at FROM screen_requests
+                WHERE host_id=? AND instance_id=? AND state IN ('pending','processing')
+                ORDER BY created_at LIMIT 1""", (host_id, instance_id)).fetchone()
+            if existing is not None:
+                db.commit()
+                return {"request_id": existing["request_id"], "host_id": host_id,
+                        "instance_id": instance_id, "state": existing["state"],
+                        "expires_at": existing["expires_at"], "reused": True}
+            pending_count = db.execute("""SELECT COUNT(*) FROM screen_requests
+                WHERE host_id=? AND state IN ('pending','processing')""", (host_id,)).fetchone()[0]
+            if pending_count >= 20:
+                db.rollback()
+                raise ValueError("host screenshot queue is full (20 active requests)")
             db.execute("""INSERT INTO screen_requests
                 (request_id,host_id,instance_id,state,created_at,expires_at)
                 VALUES(?,?,?,'pending',?,?)""",
                 (request_id, host_id, instance_id, now, now + ttl_seconds))
+            db.commit()
         return {"request_id": request_id, "host_id": host_id,
                 "instance_id": instance_id, "state": "pending",
-                "expires_at": now + ttl_seconds}
+                "expires_at": now + ttl_seconds, "reused": False}
 
     def claim_next(self, host_id: str) -> dict | None:
         now = self.clock()
@@ -104,7 +122,11 @@ class ScreenRelay:
             return cur.rowcount == 1
 
     def get(self, request_id: str) -> dict | None:
+        now = self.clock()
         with self._connect() as db:
+            db.execute("""UPDATE screen_requests SET state='expired',error='request expired'
+                WHERE request_id=? AND state IN ('pending','processing') AND expires_at < ?""",
+                (request_id, now))
             row = db.execute("SELECT * FROM screen_requests WHERE request_id=?",
                              (request_id,)).fetchone()
         if row is None:
