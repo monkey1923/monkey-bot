@@ -14,7 +14,6 @@ def build_ant_legion_recognizer() -> RuleScreenRecognizer:
                 screen_id="ant_legion_alliance_overview",
                 all_terms=("Alliance",),
                 any_terms=("Alliance Territory", "Alliance War", "Alliance Tech"),
-                none_terms=("Alliance Help",),
                 priority=20,
             ),
             ScreenRule(
