@@ -52,15 +52,19 @@ class HostAgentTests(unittest.TestCase):
 
     def test_worker_renews_active_guest_lease(self):
         self.agent.run_once()
-        result = self.worker.maintain_running()
-        self.assertEqual(result[0]["state"], "renewed")
+        self.assertEqual(self.worker.maintain_running()[0]["state"], "renewed")
 
     def test_worker_releases_guest_if_process_exits(self):
         self.agent.run_once()
         self.adapter.running.clear()
-        result = self.worker.maintain_running()
-        self.assertEqual(result[0]["state"], "process_exited")
+        self.assertEqual(self.worker.maintain_running()[0]["state"], "process_exited")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_shutdown_stops_guest_and_releases_capacity(self):
+        self.agent.run_once()
+        self.assertEqual(self.worker.stop_all(), ["nest-1"])
+        self.assertEqual(self.adapter.stopped, ["nest-1"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["stopped"], 1)
 
 
 if __name__ == "__main__":
