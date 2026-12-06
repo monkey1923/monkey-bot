@@ -17,6 +17,18 @@ class InventoryCatalogTests(unittest.TestCase):
         })
         self.assertEqual(plan, [("Food x150,000", 1), ("Food x10,000", 2), ("Food x1,000", 1)])
 
+    def test_insufficient_inventory_returns_no_partial_spend_plan(self):
+        plan = choose_resource_items("food", 111000, {
+            "Food x10,000": 10, "Food x1,000": 10,
+        })
+        self.assertEqual(plan, [])
+
+    def test_exact_resource_deficit_is_fully_covered(self):
+        plan = choose_resource_items("food", 11000, {
+            "Food x10,000": 1, "Food x1,000": 1,
+        })
+        self.assertEqual(plan, [("Food x10,000", 1), ("Food x1,000", 1)])
+
     def test_never_auto_opens_diamond_or_choice_boxes(self):
         for label in ("Diamond Box", "Premium Advance Choice Box", "Optional Army Gene Box",
                       "Advance Choice Box", "Optional Upgrade Box", "Optional Evolving Box"):
