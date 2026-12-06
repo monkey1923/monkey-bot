@@ -85,6 +85,22 @@ def list_notifications(
     return [dict(row) for row in rows]
 
 
+@router.get("/summary")
+def notification_summary():
+    """Return compact queue and unread counts for dashboard badges."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END) AS unread,
+                      SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+                      SUM(CASE WHEN status='delivered' THEN 1 ELSE 0 END) AS delivered,
+                      SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed
+               FROM notification_outbox"""
+        ).fetchone()
+    return {key: int(row[key] or 0)
+            for key in ("total", "unread", "pending", "delivered", "failed")}
+
+
 @router.post("/{notification_id}/read")
 def mark_notification_read(notification_id: str):
     current = _now()

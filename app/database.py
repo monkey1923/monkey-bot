@@ -145,7 +145,8 @@ CREATE TABLE IF NOT EXISTS recovery_requests (
  reviewed_at TEXT,
  reviewed_by TEXT,
  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 3),
- last_attempt_at TEXT
+ last_attempt_at TEXT,
+ last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS recovery_requests_instance_recent
  ON recovery_requests(instance_id, requested_at DESC);
@@ -214,6 +215,9 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
         if 'runtime_verified_at' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_verified_at TEXT')
+        recovery_columns = {row['name'] for row in connection.execute('PRAGMA table_info(recovery_requests)')}
+        if 'last_error' not in recovery_columns:
+            connection.execute('ALTER TABLE recovery_requests ADD COLUMN last_error TEXT')
         queue_columns = {row['name'] for row in connection.execute('PRAGMA table_info(rotation_queue)')}
         if 'lease_expires_at' not in queue_columns:
             connection.execute('ALTER TABLE rotation_queue ADD COLUMN lease_expires_at TEXT')

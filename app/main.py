@@ -483,6 +483,84 @@ def list_recovery_requests(status_filter: str | None = None):
     return [dict(row) for row in rows]
 
 
+@app.get('/api/instances/{instance_id}/recovery-history')
+def instance_recovery_history(instance_id: str):
+    """Return recovery attempts and outcomes for one registered instance."""
+    with connect() as db:
+        instance = db.execute(
+            "SELECT id,name FROM android_instances WHERE id=?",
+            (instance_id,),
+        ).fetchone()
+        if not instance:
+            raise HTTPException(404, 'Android instance not found')
+        rows = db.execute(
+            """SELECT id,reason,status,requested_at,reviewed_at,reviewed_by,
+                      attempt_count,last_attempt_at,last_error
+               FROM recovery_requests
+               WHERE instance_id=?
+               ORDER BY requested_at DESC""",
+            (instance_id,),
+        ).fetchall()
+    history = [dict(row) for row in rows]
+    return {
+        'instance_id': instance['id'],
+        'instance_name': instance['name'],
+        'total_requests': len(history),
+        'failed_requests': sum(1 for item in history if item['last_error']),
+        'exhausted_requests': sum(
+            1 for item in history
+            if item['status'] == 'approved' and item['attempt_count'] >= 3
+        ),
+        'history': history,
+    }
+
+
+@app.get('/api/recovery/attention')
+def recovery_attention_queue():
+    """List provider-backed instances whose recovery needs operator attention."""
+    with connect() as db:
+        rows = db.execute(
+            """SELECT r.id AS request_id,r.instance_id,i.name AS instance_name,
+                      p.provider_name,p.provider_state,r.status,r.reason,
+                      r.attempt_count,r.last_attempt_at,r.last_error,r.requested_at
+               FROM recovery_requests r
+               JOIN android_instances i ON i.id=r.instance_id
+               JOIN provider_resources p ON p.instance_id=r.instance_id
+               WHERE r.last_error IS NOT NULL
+                  OR (r.status='approved' AND r.attempt_count>=3)
+               ORDER BY
+                 CASE WHEN r.status='approved' AND r.attempt_count>=3 THEN 0 ELSE 1 END,
+                 COALESCE(r.last_attempt_at,r.requested_at) DESC"""
+        ).fetchall()
+    items = [dict(row) for row in rows]
+    for item in items:
+        item['attention_reasons'] = []
+        if item['last_error']:
+            item['attention_reasons'].append('recovery_failed')
+        if item['status'] == 'approved' and item['attempt_count'] >= 3:
+            item['attention_reasons'].append('retry_limit_reached')
+    return {'count': len(items), 'items': items}
+
+
+@app.get('/api/recovery/summary')
+def recovery_history_summary():
+    """Return aggregate recovery outcomes for the operations dashboard."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT
+                 COUNT(*) AS total,
+                 SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+                 SUM(CASE WHEN status='approved' THEN 1 ELSE 0 END) AS approved,
+                 SUM(CASE WHEN status='dismissed' THEN 1 ELSE 0 END) AS dismissed,
+                 SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,
+                 SUM(CASE WHEN last_error IS NOT NULL THEN 1 ELSE 0 END) AS failed,
+                 SUM(CASE WHEN status='approved' AND attempt_count>=3 THEN 1 ELSE 0 END) AS exhausted,
+                 COALESCE(SUM(attempt_count),0) AS attempts
+               FROM recovery_requests"""
+        ).fetchone()
+    return {key: (value or 0) for key, value in dict(row).items()}
+
+
 @app.patch('/api/recovery/requests/{request_id}')
 def review_recovery_request(request_id: str, payload: RecoveryReview):
     current = now()

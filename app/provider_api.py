@@ -304,6 +304,25 @@ def list_provider_capacity():
         ).fetchone()[0]
     fleet_used = fleet_resources + fleet_reservations
     with connect() as db:
+        fleet_registered = db.execute(
+            "SELECT COUNT(*) FROM android_instances"
+        ).fetchone()[0]
+        fleet_runtime_verified = db.execute(
+            """SELECT COUNT(*) FROM android_instances i
+               JOIN provider_resources p ON p.instance_id=i.id
+               WHERE p.simulated=0 AND i.runtime_verified_at IS NOT NULL
+                 AND i.status IN ('online','offline')
+                 AND lower(p.provider_state) NOT IN ('error','dead','removing')"""
+        ).fetchone()[0]
+        fleet_runtime_online = db.execute(
+            """SELECT COUNT(*) FROM android_instances i
+               JOIN provider_resources p ON p.instance_id=i.id
+               WHERE p.simulated=0 AND i.status='online'
+                 AND i.runtime_seen_at IS NOT NULL
+                 AND i.runtime_verified_at IS NOT NULL
+                 AND lower(p.provider_state)='running'"""
+        ).fetchone()[0]
+    with connect() as db:
         active_emulators = db.execute(
             "SELECT COUNT(*) FROM provider_resources WHERE simulated=0 "
             "AND lower(provider_state)='running'"
@@ -394,6 +413,12 @@ def list_provider_capacity():
     return {
         "hosts": hosts,
         "fleet_target": 500,
+        "fleet_registered": fleet_registered,
+        "fleet_registered_slots_remaining": max(0, 500 - fleet_registered),
+        "fleet_runtime_verified": fleet_runtime_verified,
+        "fleet_rotation_ready": fleet_runtime_verified,
+        "fleet_rotation_ready_slots_remaining": max(0, 160 - fleet_runtime_verified),
+        "fleet_runtime_online_verified": fleet_runtime_online,
         "fleet_provisioned": fleet_resources,
         "fleet_reservations": fleet_reservations,
         "fleet_allocated": fleet_used,
@@ -512,15 +537,31 @@ def start_instance(instance_id: str):
 def recover_android_instance(instance_id: str):
     """Restart a real provider-backed Android container and wait for Android boot."""
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             """SELECT provider_name,external_id,simulated
                FROM provider_resources WHERE instance_id=?""",
             (instance_id,),
         ).fetchone()
-    if not row:
-        raise HTTPException(404, "Provider-backed Android instance not found")
-    if row["simulated"]:
-        raise HTTPException(409, "Simulated instances cannot be recovered as Android devices")
+        if not row:
+            raise HTTPException(404, "Provider-backed Android instance not found")
+        if row["simulated"]:
+            raise HTTPException(409, "Simulated instances cannot be recovered as Android devices")
+        request = db.execute(
+            """SELECT * FROM recovery_requests
+               WHERE instance_id=? AND status='approved'
+               ORDER BY requested_at DESC LIMIT 1""",
+            (instance_id,),
+        ).fetchone()
+        if not request:
+            raise HTTPException(409, "Recovery requires an approved recovery review request")
+        if request["attempt_count"] >= 3:
+            raise HTTPException(429, "Recovery attempt limit reached; create a new reviewed request")
+        db.execute(
+            """UPDATE recovery_requests SET attempt_count=attempt_count+1,last_attempt_at=?
+               WHERE id=? AND status='approved' AND attempt_count<3""",
+            (datetime.now(timezone.utc).isoformat(), request["id"]),
+        )
     provider = provider_registry.get(row["provider_name"])
     recover = getattr(provider, "restart", None)
     if not callable(recover):
@@ -530,6 +571,11 @@ def recover_android_instance(instance_id: str):
         if callable(status_reader):
             current = status_reader(row["external_id"])
             if current.get("android_boot_completed") is True:
+                with connect() as db:
+                    db.execute(
+                        "UPDATE recovery_requests SET status='completed',last_error=NULL WHERE id=? AND status='approved'",
+                        (request["id"],),
+                    )
                 return {
                     "instance_id": instance_id,
                     "provider_state": "running",
@@ -539,6 +585,11 @@ def recover_android_instance(instance_id: str):
                     "message": "Android is already healthy; restart skipped.",
                 }
         instance = recover(row["external_id"])
+        with connect() as db:
+            db.execute(
+                "UPDATE recovery_requests SET status='completed',last_error=NULL WHERE id=? AND status='approved'",
+                (request["id"],),
+            )
         return {
             "instance_id": instance_id,
             "provider_state": instance.state,
@@ -548,6 +599,12 @@ def recover_android_instance(instance_id: str):
             "message": "Emulator restarted and Android boot was verified.",
         }
     except ProviderError as exc:
+        with connect() as db:
+            db.execute(
+                """UPDATE recovery_requests SET last_error=?
+                   WHERE id=? AND status='approved'""",
+                (f"Provider recovery failed ({type(exc).__name__}).", request["id"]),
+            )
         _raise_provider_http_error(exc)
 
 

@@ -73,6 +73,38 @@ class NotificationOutboxTests(unittest.TestCase):
             "/api/notifications", json={**base, "message": "x" * 2001}
         ).status_code, 422)
 
+    def test_summary_reports_total_unread_and_delivery_states(self):
+        for key in ("summary:one", "summary:two"):
+            response = self.client.post("/api/notifications", json={
+                "event_key": key,
+                "severity": "info",
+                "title": "Summary test",
+                "message": "Queued notification",
+            })
+            self.assertEqual(response.status_code, 201)
+
+        summary = self.client.get("/api/notifications/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json(), {
+            "total": 2, "unread": 2, "pending": 2,
+            "delivered": 0, "failed": 0,
+        })
+
+        items = self.client.get("/api/notifications").json()
+        self.client.post(f"/api/notifications/{items[0]['id']}/read")
+        summary = self.client.get("/api/notifications/summary").json()
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual(summary["unread"], 1)
+        self.assertEqual(summary["pending"], 2)
+
+    def test_empty_summary_returns_zero_counts(self):
+        summary = self.client.get("/api/notifications/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json(), {
+            "total": 0, "unread": 0, "pending": 0,
+            "delivered": 0, "failed": 0,
+        })
+
     def test_missing_notification_read_returns_404(self):
         self.assertEqual(
             self.client.post("/api/notifications/not-real/read").status_code,

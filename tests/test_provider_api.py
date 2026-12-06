@@ -12,7 +12,7 @@ from app.provider_api import (
     _is_docker_android_provider, configure_providers_from_environment,
     provider_registry, register_provider,
 )
-from app.providers import ProviderCapabilities, ProviderInstance, SimulatedAndroidProvider
+from app.providers import ProviderCapabilities, ProviderError, ProviderInstance, SimulatedAndroidProvider
 
 
 class ProviderLifecycleApiTests(unittest.TestCase):
@@ -139,7 +139,19 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["fleet_target"], 500)
+        self.assertEqual(data["fleet_registered"], 0)
+        self.assertEqual(data["fleet_registered_slots_remaining"], 500)
+        self.assertEqual(data["fleet_runtime_verified"], 0)
+        self.assertEqual(data["fleet_rotation_ready"], 0)
+        self.assertEqual(data["fleet_rotation_ready_slots_remaining"], 160)
+        self.assertEqual(data["fleet_runtime_online_verified"], 0)
         self.assertEqual(data["initial_active_rotation_limit"], 160)
+        created = self.client.post("/api/instances", json={"name": "planned-slot"})
+        self.assertEqual(created.status_code, 201)
+        updated = self.client.get("/api/providers/capacity").json()
+        self.assertEqual(updated["fleet_registered"], 1)
+        self.assertEqual(updated["fleet_registered_slots_remaining"], 499)
+        self.assertEqual(updated["fleet_runtime_verified"], 0)
         self.assertEqual(data["hosts"][0]["available_slots"], 6)
         self.assertFalse(data["safe_active_capacity_verified"])
         self.assertIn("measured host capacity", data["capacity_note"])
@@ -409,6 +421,128 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ("real-android-test", b"fake-apk-content"),
         )
 
+    def test_recovery_review_requests_are_idempotent_and_never_restart(self):
+        class RecoverableHost(SimulatedAndroidProvider):
+            name = "recoverable-review-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None, instance_id=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="recoverable-review-emulator",
+                    state="stopped", region=region, simulated=False,
+                )
+            def restart(self, external_id):
+                raise AssertionError("review requests must never restart an instance")
+
+        register_provider(RecoverableHost())
+        instance = self.client.post(
+            "/api/instances", json={"name": "review-only-recovery"}
+        ).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "recoverable-review-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+
+        first = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": instance["id"], "reason": "Runtime heartbeat stopped"},
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertFalse(first.json()["duplicate"])
+        self.assertFalse(first.json()["execution_started"])
+        self.assertEqual(first.json()["status"], "pending")
+
+        duplicate = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": instance["id"], "reason": "Second report"},
+        )
+        self.assertEqual(duplicate.status_code, 201)
+        self.assertTrue(duplicate.json()["duplicate"])
+        self.assertEqual(duplicate.json()["id"], first.json()["id"])
+        self.assertFalse(duplicate.json()["execution_started"])
+
+        listed = self.client.get("/api/recovery/requests?status_filter=pending")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()), 1)
+        self.assertEqual(listed.json()[0]["id"], first.json()["id"])
+
+    def test_failed_recovery_attempts_are_capped_at_three(self):
+        class FailingHost(SimulatedAndroidProvider):
+            name = "failing-recovery-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None, instance_id=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="failing-emulator",
+                    state="stopped", region=region, simulated=False,
+                )
+            def restart(self, external_id):
+                raise ProviderError("temporary provider outage")
+
+        register_provider(FailingHost())
+        profile = self.client.post(
+            "/api/instances", json={"name": "retry-ceiling"}
+        ).json()
+        provisioned = self.client.post(
+            f"/api/instances/{profile['id']}/provision",
+            json={"provider_name": "failing-recovery-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+        request = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": profile["id"], "reason": "Repeated runtime failure"},
+        )
+        self.assertEqual(request.status_code, 201)
+        reviewed = self.client.patch(
+            f"/api/recovery/requests/{request.json()['id']}",
+            json={"status": "approved", "reviewed_by": "test operator"},
+        )
+        self.assertEqual(reviewed.status_code, 200)
+
+        for _ in range(3):
+            failed = self.client.post(f"/api/instances/{profile['id']}/recover")
+            self.assertEqual(failed.status_code, 409)
+            self.assertIn("temporary provider outage", failed.json()["detail"])
+
+        limited = self.client.post(f"/api/instances/{profile['id']}/recover")
+        self.assertEqual(limited.status_code, 429)
+        self.assertIn("attempt limit", limited.json()["detail"])
+        with connect() as db:
+            stored = db.execute(
+                "SELECT status,attempt_count FROM recovery_requests WHERE id=?",
+                (request.json()["id"],),
+            ).fetchone()
+        self.assertEqual(stored["status"], "approved")
+        self.assertEqual(stored["attempt_count"], 3)
+        self.assertEqual(stored["last_error"], "Provider recovery failed (ProviderError).")
+        summary = self.client.get("/api/recovery/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["total"], 1)
+        self.assertEqual(summary.json()["approved"], 1)
+        self.assertEqual(summary.json()["failed"], 1)
+        self.assertEqual(summary.json()["exhausted"], 1)
+        self.assertEqual(summary.json()["attempts"], 3)
+        attention = self.client.get("/api/recovery/attention")
+        self.assertEqual(attention.status_code, 200)
+        self.assertEqual(attention.json()["count"], 1)
+        flagged = attention.json()["items"][0]
+        self.assertEqual(flagged["instance_name"], "retry-ceiling")
+        self.assertEqual(
+            flagged["attention_reasons"],
+            ["recovery_failed", "retry_limit_reached"],
+        )
+        self.assertEqual(flagged["provider_name"], "failing-recovery-host")
+        history = self.client.get(
+            f"/api/instances/{profile['id']}/recovery-history"
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()["instance_name"], "retry-ceiling")
+        self.assertEqual(history.json()["total_requests"], 1)
+        self.assertEqual(history.json()["failed_requests"], 1)
+        self.assertEqual(history.json()["exhausted_requests"], 1)
+        self.assertEqual(history.json()["history"][0]["attempt_count"], 3)
+        missing = self.client.get("/api/instances/not-a-real-id/recovery-history")
+        self.assertEqual(missing.status_code, 404)
+
     def test_recover_skips_restart_when_android_is_already_healthy(self):
         class HealthyHost(SimulatedAndroidProvider):
             name = "healthy-recovery-host"
@@ -429,11 +563,30 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             json={"provider_name": "healthy-recovery-host"},
         )
         self.assertEqual(provisioned.status_code, 200)
+        unreviewed = self.client.post(f"/api/instances/{profile['id']}/recover")
+        self.assertEqual(unreviewed.status_code, 409)
+        request = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": profile["id"], "reason": "Health check recovery test"},
+        )
+        self.assertEqual(request.status_code, 201)
+        approved = self.client.patch(
+            f"/api/recovery/requests/{request.json()['id']}",
+            json={"status": "approved", "reviewed_by": "test operator"},
+        )
+        self.assertEqual(approved.status_code, 200)
         response = self.client.post(f"/api/instances/{profile['id']}/recover")
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["recovery_performed"])
         self.assertTrue(response.json()["android_boot_verified"])
         self.assertIn("already healthy", response.json()["message"])
+        with connect() as db:
+            completed = db.execute(
+                "SELECT status,last_error FROM recovery_requests WHERE id=?",
+                (request.json()["id"],),
+            ).fetchone()
+        self.assertEqual(completed["status"], "completed")
+        self.assertIsNone(completed["last_error"])
 
     def test_verify_android_app_endpoint_reports_package_manager_result(self):
         class VerifyingHost(SimulatedAndroidProvider):
