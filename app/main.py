@@ -483,6 +483,38 @@ def list_recovery_requests(status_filter: str | None = None):
     return [dict(row) for row in rows]
 
 
+@app.get('/api/instances/{instance_id}/recovery-history')
+def instance_recovery_history(instance_id: str):
+    """Return recovery attempts and outcomes for one registered instance."""
+    with connect() as db:
+        instance = db.execute(
+            "SELECT id,name FROM android_instances WHERE id=?",
+            (instance_id,),
+        ).fetchone()
+        if not instance:
+            raise HTTPException(404, 'Android instance not found')
+        rows = db.execute(
+            """SELECT id,reason,status,requested_at,reviewed_at,reviewed_by,
+                      attempt_count,last_attempt_at,last_error
+               FROM recovery_requests
+               WHERE instance_id=?
+               ORDER BY requested_at DESC""",
+            (instance_id,),
+        ).fetchall()
+    history = [dict(row) for row in rows]
+    return {
+        'instance_id': instance['id'],
+        'instance_name': instance['name'],
+        'total_requests': len(history),
+        'failed_requests': sum(1 for item in history if item['last_error']),
+        'exhausted_requests': sum(
+            1 for item in history
+            if item['status'] == 'approved' and item['attempt_count'] >= 3
+        ),
+        'history': history,
+    }
+
+
 @app.get('/api/recovery/summary')
 def recovery_history_summary():
     """Return aggregate recovery outcomes for the operations dashboard."""
