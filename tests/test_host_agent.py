@@ -86,6 +86,35 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(result["state"], "failed")
         self.assertEqual(failed[0][0:2], ("host-1", "request-2"))
 
+
+    def test_screenshot_poll_failure_does_not_block_dispatch_or_next_tick(self):
+        self.agent.screen_capture_service = object()
+        calls = []
+        self.scheduler.next_screen_request = lambda host_id: (_ for _ in ()).throw(
+            RuntimeError("screen endpoint unavailable")
+        )
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: True
+        result = self.agent.run_once()
+        self.assertEqual(result["screen"]["state"], "error")
+        self.assertEqual(result["dispatch"]["state"], "running")
+        # The failed screen poll is rate-limited; the scheduler tick still runs.
+        result = self.agent.run_once()
+        self.assertEqual(result["screen"]["state"], "deferred")
+        self.assertEqual(result["renewals"][0]["state"], "renewed")
+
+    def test_screenshot_poll_is_deferred_when_not_due(self):
+        self.agent.screen_capture_service = object()
+        polls = []
+        self.scheduler.next_screen_request = lambda host_id: polls.append(host_id) or None
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: True
+        first = self.agent.run_once()
+        second = self.agent.run_once()
+        self.assertEqual(first["screen"]["state"], "idle")
+        self.assertEqual(second["screen"]["state"], "deferred")
+        self.assertEqual(polls, ["host-1"])
+
     def test_agent_rejects_capacity_for_another_host(self):
         self.agent.capacity_provider = lambda: HostCapacity(
             "wrong-host", "android", 8, 8192, 10000, 4
