@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -20,12 +22,14 @@ class AndroidEmulatorAdapter:
         emulator_path: str | Path | None = None,
         avd_home: str | Path | None = None,
         extra_args: tuple[str, ...] = ("-no-audio", "-no-boot-anim"),
+        proc_root: str | Path = "/proc",
     ) -> None:
         self.avd_for_instance = avd_for_instance
         discovered = shutil.which("emulator")
         self.emulator_path = str(emulator_path or discovered or "")
         self.avd_home = Path(avd_home or Path.home() / ".android" / "avd").expanduser()
         self.extra_args = tuple(extra_args)
+        self.proc_root = Path(proc_root)
         self._processes: dict[str, subprocess.Popen] = {}
 
     def check(self) -> dict[str, object]:
@@ -71,6 +75,27 @@ class AndroidEmulatorAdapter:
             "avds": avds,
         }
 
+    def _matching_pids(self, avd_name: str) -> list[int]:
+        """Find emulator processes by exact AVD argument after an agent restart."""
+        matches: list[int] = []
+        try:
+            entries = list(self.proc_root.iterdir())
+        except OSError:
+            return matches
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+                argv = [part.decode("utf-8", errors="replace") for part in raw.split(bytes([0])) if part]
+            except OSError:
+                continue
+            if not argv or Path(argv[0]).name not in {"emulator", "emulator64-arm", "emulator64-x86"}:
+                continue
+            if any(argv[index] == "-avd" and argv[index + 1] == avd_name for index in range(len(argv) - 1)):
+                matches.append(int(entry.name))
+        return matches
+
     def start(self, instance_id: str) -> None:
         if not instance_id or not instance_id.strip():
             raise ValueError("instance_id is required")
@@ -83,35 +108,44 @@ class AndroidEmulatorAdapter:
         avd_name = self.avd_for_instance(instance_id)
         if avd_name not in status["avds"]:
             raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
-        command = [
-            self.emulator_path,
-            "-avd",
-            avd_name,
-            *self.extra_args,
-        ]
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)},
-        )
+        if self._matching_pids(avd_name):
+            return
+        command = [self.emulator_path, "-avd", avd_name, *self.extra_args]
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True,
+                                   env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
         self._processes[instance_id] = process
 
     def is_process_running(self, instance_id: str) -> bool:
         process = self._processes.get(instance_id)
-        return process is not None and process.poll() is None
+        if process is not None and process.poll() is None:
+            return True
+        return bool(self._matching_pids(self.avd_for_instance(instance_id)))
 
     def stop(self, instance_id: str) -> None:
         process = self._processes.get(instance_id)
-        if process is None:
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            self._processes.pop(instance_id, None)
             return
-        if process.poll() is None:
-            process.terminate()
+        avd_name = self.avd_for_instance(instance_id)
+        for pid in self._matching_pids(avd_name):
             try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and (self.proc_root / str(pid)).exists():
+                time.sleep(0.1)
+            if (self.proc_root / str(pid)).exists():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         self._processes.pop(instance_id, None)
