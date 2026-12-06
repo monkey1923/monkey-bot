@@ -30,6 +30,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 7px
 <div class="panel" style="margin:16px 0"><h2>Dashboard access</h2><form id="token-form"><input id="api-token" type="password" autocomplete="off" placeholder="API access token" required><button type="submit">Unlock dashboard</button></form><p class="muted">Token is kept only in this browser tab and cleared when the tab session ends.</p></div>
 <section class="panel wide" style="margin-top:16px"><h2>🔐 Enroll a runtime host</h2><p class="muted">Issue a separate credential for each trusted Linux runtime computer. The token is shown once; copy it into that host's protected environment file as MONKEY_BOT_HOST_TOKEN.</p><form id="host-credential-form"><input id="host-credential-id" name="host_id" placeholder="Unique host ID (e.g. chromebook-main)" required maxlength="80" pattern="[A-Za-z0-9._-]+"><div class="actions"><button type="submit">Issue / rotate host token</button><button type="button" id="revoke-host-token" class="secondary">Revoke host token</button></div></form><p id="host-credential-status" class="muted" role="status"></p></section>
 <dialog id="host-token-dialog"><h2>One-time host credential</h2><p class="muted">Copy this token now and store it in the host's protected environment file. It cannot be displayed again. Issuing another token invalidates the previous one.</p><input id="host-token-value" type="password" readonly autocomplete="off"><div class="actions"><button type="button" id="copy-host-token">Copy token</button><button type="button" id="close-host-token-dialog" class="secondary">Close</button></div><p id="host-token-copy-status" class="muted" role="status"></p></dialog>
+<section class="panel wide" style="margin-top:16px"><h2>📺 Remote nest screen</h2><p class="muted">Request a one-time screenshot from a running nest. The host must own an active lease. This is not continuous video yet.</p><form id="screen-request-form"><input id="screen-host-id" placeholder="Runtime host ID" required maxlength="120"><input id="screen-instance-id" placeholder="Nest / instance ID" required maxlength="160"><button type="submit">Capture nest screen</button></form><p id="screen-status" class="muted" role="status">No screenshot requested.</p><img id="screen-image" alt="Requested nest screenshot" hidden style="display:none;max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;margin-top:12px"><p id="screen-meta" class="muted"></p></section>
 <div id="message" role="status"></div>
 <dialog id="heartbeat-dialog"><h2>Instance heartbeat token</h2><p class="muted">Copy this token now. It is shown only once and is not saved in the dashboard. Rotating it invalidates the previous token.</p><input id="heartbeat-token-value" type="password" readonly autocomplete="off"><div class="actions"><button type="button" id="copy-heartbeat-token">Copy token</button><button type="button" class="secondary" id="close-heartbeat-dialog">Close</button></div><p id="heartbeat-copy-status" class="muted" role="status"></p></dialog>
 <section class="grid">
@@ -84,7 +85,32 @@ async function refreshFleet(){
 }
 $('orphaned-guests').addEventListener('click',async e=>{const button=e.target.closest('[data-recover-orphan]');if(!button)return;const instanceId=button.dataset.recoverOrphan;const hostId=button.dataset.formerHost;if(!hostId)return message('Former host ID is missing; cannot safely recover.');if(!confirm('Recover '+instanceId+' from '+hostId+'? Confirm ONLY if you have verified the old host has stopped this emulator.'))return;try{await api('/api/runtime/maintenance/orphans/'+encodeURIComponent(instanceId)+'/recover?host_id='+encodeURIComponent(hostId)+'&host_confirmed_stopped=true',{method:'POST'});message(instanceId+' returned to the queue.');await refreshFleet()}catch(err){message('Recovery failed: '+err.message)}});
 $('refresh-fleet').addEventListener('click',()=>refreshFleet().catch(err=>message('Fleet refresh failed: '+err.message)));
-async function refresh(){const selectedSummaryAccount=$('summary-account').value;const selectedSummaryType=$('summary-type').value;const [a,i,x,history,log,health]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/assignments'),api('/api/assignments/history?limit=100'),api('/api/activity?limit=50'),api('/api/instances/health')]);
+
+$('screen-request-form').addEventListener('submit',async e=>{
+ e.preventDefault();
+ const hostId=$('screen-host-id').value.trim(),instanceId=$('screen-instance-id').value.trim();
+ const status=$('screen-status'),img=$('screen-image'),meta=$('screen-meta');
+ img.hidden=true;img.style.display='none';img.removeAttribute('src');meta.textContent='';
+ status.textContent='Requesting screenshot…';
+ try{
+  const created=await api('/api/runtime/screens',{method:'POST',body:JSON.stringify({host_id:hostId,instance_id:instanceId,ttl_seconds:45})});
+  const requestId=created.request_id;
+  if(!requestId)throw new Error('Coordinator did not return a request ID.');
+  const deadline=Date.now()+45000;
+  while(Date.now()<deadline){
+   await new Promise(resolve=>setTimeout(resolve,1500));
+   const result=await api('/api/runtime/screens/'+encodeURIComponent(requestId));
+   if(result.state==='completed'&&result.png_base64){
+    img.src='data:image/png;base64,'+result.png_base64;img.hidden=false;img.style.display='block';
+    status.textContent='Screenshot received.';meta.textContent=instanceId+' · '+(result.width||'?')+' × '+(result.height||'?')+' · '+(result.captured_at||'');return;
+   }
+   if(['failed','expired'].includes(result.state)){status.textContent='Screenshot '+result.state+': '+(result.error||'No image returned.');return;}
+   status.textContent='Waiting for host… ('+result.state+')';
+  }
+  status.textContent='Still waiting. Refresh or try again; the host may be offline or the request may have expired.';
+ }catch(err){status.textContent='Capture failed: '+err.message;}
+});
+\nasync function refresh(){const selectedSummaryAccount=$('summary-account').value;const selectedSummaryType=$('summary-type').value;const [a,i,x,history,log,health]=await Promise.all([api('/api/accounts'),api('/api/instances'),api('/api/assignments'),api('/api/assignments/history?limit=100'),api('/api/activity?limit=50'),api('/api/instances/health')]);
 await refreshFleet();
 $('account-count').textContent=a.length;$('instance-count').textContent=i.length;$('assignment-count').textContent=x.length;
 $('health-overview').textContent=health.total+' instances · '+Object.entries(health.counts).map(([k,v])=>v+' '+k.replaceAll('_',' ')).join(' · ');
