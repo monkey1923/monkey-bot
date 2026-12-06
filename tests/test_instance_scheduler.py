@@ -168,6 +168,22 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["offline_hosts"], 2)
         self.assertEqual(snapshot["hosts"][0]["health"], "offline")
 
+    def test_active_instances_lists_only_running_valid_leases_on_fresh_hosts(self):
+        self.scheduler.register_host(HostCapacity("host-a", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-running", "android")
+        self.scheduler.enqueue("nest-starting", "android")
+        assignments = self.scheduler.schedule(limit=2, host_id="host-a")
+        running = next(item for item in assignments if item["instance_id"] == "nest-running")
+        starting = next(item for item in assignments if item["instance_id"] == "nest-starting")
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-running", running["lease_token"], host_id="host-a"
+        ))
+        active = self.scheduler.active_instances()
+        self.assertEqual([item["instance_id"] for item in active], ["nest-running"])
+        self.assertEqual(active[0]["host_id"], "host-a")
+        self.clock.advance(61)
+        self.assertEqual(self.scheduler.active_instances(), [])
+
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
         reopened = InstanceScheduler(
