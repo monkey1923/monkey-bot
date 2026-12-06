@@ -39,6 +39,9 @@ class InventoryCatalogTests(unittest.TestCase):
         self.assertTrue(may_auto_use("Building Speed +30%", task_enabled=True))
         self.assertFalse(may_auto_use("8-hour Shield"))
         self.assertTrue(may_auto_use("8-hour Shield", task_enabled=True))
+        self.assertFalse(may_auto_use("8-hour Shield", task_enabled="false"))
+        self.assertFalse(may_auto_use("Food x1,000", resource_deficit=True))
+        self.assertFalse(may_auto_use("Food x1,000", resource_deficit=-1000))
 
     def test_unknown_items_fail_closed(self):
         self.assertIsNone(find_inventory_rule("Mystery Box"))
