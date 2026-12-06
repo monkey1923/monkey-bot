@@ -140,7 +140,7 @@ class InstanceScheduler:
                 ON CONFLICT(instance_id) DO NOTHING
             """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now))
 
-    def schedule(self, limit: int = 1) -> list[dict[str, Any]]:
+    def schedule(self, limit: int = 1, host_id: str | None = None) -> list[dict[str, Any]]:
         """Assign queued profiles to fresh hosts, respecting all capacity limits."""
         if limit < 1:
             return []
@@ -157,11 +157,17 @@ class InstanceScheduler:
                 db.commit()
                 return []
 
-            hosts = db.execute("""
-                SELECT * FROM runtime_hosts
-                WHERE enabled=1 AND last_seen >= ?
-                ORDER BY last_seen DESC, host_id
-            """, (now - self.heartbeat_timeout,)).fetchall()
+            if host_id is None:
+                hosts = db.execute("""
+                    SELECT * FROM runtime_hosts
+                    WHERE enabled=1 AND last_seen >= ?
+                    ORDER BY last_seen DESC, host_id
+                """, (now - self.heartbeat_timeout,)).fetchall()
+            else:
+                hosts = db.execute("""
+                    SELECT * FROM runtime_hosts
+                    WHERE enabled=1 AND last_seen >= ? AND host_id=?
+                """, (now - self.heartbeat_timeout, host_id)).fetchall()
 
             for host in hosts:
                 if len(assignments) >= min(limit, global_slots):
