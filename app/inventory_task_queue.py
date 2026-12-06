@@ -133,6 +133,11 @@ class NestTaskQueue:
             cur = db.execute("""
                 UPDATE nest_tasks SET state='dispatched', updated_at=?
                 WHERE task_id=? AND state='queued'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM nest_tasks AS active
+                      WHERE active.instance_id = nest_tasks.instance_id
+                        AND active.state = 'dispatched'
+                  )
             """, (self.clock(), task_id))
             return cur.rowcount == 1
 
