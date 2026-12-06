@@ -53,17 +53,38 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.started, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
 
-    def test_worker_does_not_acknowledge_guest_before_android_boots(self):
-        class BootTimeoutAdapter(FakeAdapter):
-            def wait_until_booted(self, instance_id):
-                return False
+    def test_worker_keeps_booting_guest_leased_until_ready(self):
+        class BootingAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.probes = 0
 
-        adapter = BootTimeoutAdapter()
+            def is_booted(self, instance_id):
+                self.probes += 1
+                return self.probes >= 2
+
+        adapter = BootingAdapter()
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
-        result = worker.run_once()
-        self.assertEqual(result["state"], "launch_failed")
-        self.assertEqual(adapter.stopped, ["nest-a"])
-        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        first = worker.run_once()
+        self.assertEqual(first["state"], "booting")
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
+        # Startup can exceed the original lease because each worker tick renews it.
+        self.clock.value += 25
+        second = worker.run_once()
+        self.assertEqual(second["state"], "running")
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+        self.assertEqual(adapter.stopped, [])
+
+    def test_boot_probe_failure_releases_starting_guest_safely(self):
+        class ProbeErrorAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                raise RuntimeError("adb unavailable")
+
+        adapter = ProbeErrorAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        with self.assertRaisesRegex(RuntimeError, "adb unavailable"):
+            worker.run_once()
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
 
     def test_launch_failure_returns_profile_to_queue(self):
         adapter = FakeAdapter(fail=True)
