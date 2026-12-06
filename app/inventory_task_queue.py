@@ -1,0 +1,161 @@
+"""Multi-nest task queue with inventory preflight before dispatch.
+
+The queue stores desired work and ranks it; it does not operate the game.
+A task is dispatchable only when its nest has a current caller-supplied
+verified inventory observation and the preflight succeeds.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from .inventory_observation import InventoryObservation
+from .inventory_task_planner import TaskPreflight, TaskRequirements, plan_task_preflight
+
+
+@dataclass(frozen=True)
+class QueuedNestTask:
+    task_id: str
+    instance_id: str
+    task_type: str
+    priority: int
+    requirements: TaskRequirements
+    created_at: float
+
+
+@dataclass(frozen=True)
+class DispatchCandidate:
+    task: QueuedNestTask
+    preflight: TaskPreflight
+
+
+class NestTaskQueue:
+    """SQLite-backed, multi-nest priority queue with fail-closed preflight."""
+
+    def __init__(self, database: str | Path, clock=time.time) -> None:
+        self.database = str(database)
+        self.clock = clock
+        with self._connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS nest_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    instance_id TEXT NOT NULL,
+                    task_type TEXT NOT NULL,
+                    priority INTEGER NOT NULL,
+                    resource_deficits TEXT NOT NULL,
+                    enabled_item_labels TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued'
+                        CHECK(state IN ('queued','dispatched','completed','blocked','cancelled')),
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_nest_tasks_queue
+                ON nest_tasks(state, priority DESC, created_at, task_id)
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
+        return db
+
+    def enqueue(
+        self, task_id: str, instance_id: str, task_type: str, priority: int,
+        requirements: TaskRequirements,
+    ) -> None:
+        if not task_id.strip() or not instance_id.strip() or not task_type.strip():
+            raise ValueError("task_id, instance_id, and task_type are required")
+        if requirements.task_id != task_id:
+            raise ValueError("requirements task_id must match queued task_id")
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ValueError("priority must be an integer")
+        now = self.clock()
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO nest_tasks
+                (task_id, instance_id, task_type, priority, resource_deficits,
+                 enabled_item_labels, state, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+            """, (
+                task_id, instance_id, task_type, priority,
+                json.dumps(requirements.resource_deficits, sort_keys=True),
+                json.dumps(list(requirements.enabled_item_labels)),
+                now, now,
+            ))
+
+    @staticmethod
+    def _decode(row: sqlite3.Row) -> QueuedNestTask:
+        requirements = TaskRequirements(
+            task_id=row["task_id"],
+            resource_deficits=json.loads(row["resource_deficits"]),
+            enabled_item_labels=tuple(json.loads(row["enabled_item_labels"])),
+        )
+        return QueuedNestTask(
+            task_id=row["task_id"], instance_id=row["instance_id"],
+            task_type=row["task_type"], priority=row["priority"],
+            requirements=requirements, created_at=row["created_at"],
+        )
+
+    def candidates(
+        self, observations: Mapping[str, InventoryObservation], limit: int = 10,
+    ) -> tuple[DispatchCandidate, ...]:
+        """Return highest-priority ready tasks; queued rows remain unchanged."""
+        if limit < 1:
+            return ()
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT * FROM nest_tasks WHERE state='queued'
+                ORDER BY priority DESC, created_at, task_id
+            """).fetchall()
+        ready: list[DispatchCandidate] = []
+        for row in rows:
+            task = self._decode(row)
+            observation = observations.get(task.instance_id)
+            if observation is None:
+                continue
+            if observation.instance_id != task.instance_id:
+                continue
+            preflight = plan_task_preflight(observation, task.requirements)
+            if preflight.ready:
+                ready.append(DispatchCandidate(task, preflight))
+                if len(ready) >= limit:
+                    break
+        return tuple(ready)
+
+    def mark_dispatched(self, task_id: str) -> bool:
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE nest_tasks SET state='dispatched', updated_at=?
+                WHERE task_id=? AND state='queued'
+            """, (self.clock(), task_id))
+            return cur.rowcount == 1
+
+    def mark_completed(self, task_id: str) -> bool:
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE nest_tasks SET state='completed', updated_at=?
+                WHERE task_id=? AND state='dispatched'
+            """, (self.clock(), task_id))
+            return cur.rowcount == 1
+
+    def cancel(self, task_id: str) -> bool:
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE nest_tasks SET state='cancelled', updated_at=?
+                WHERE task_id=? AND state IN ('queued','blocked')
+            """, (self.clock(), task_id))
+            return cur.rowcount == 1
+
+    def snapshot(self) -> dict[str, int]:
+        with self._connect() as db:
+            counts = {row["state"]: row["amount"] for row in db.execute(
+                "SELECT state, COUNT(*) amount FROM nest_tasks GROUP BY state"
+            )}
+        return {state: counts.get(state, 0) for state in
+                ("queued", "dispatched", "completed", "blocked", "cancelled")}
