@@ -486,6 +486,18 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             json={"provider_name": "healthy-recovery-host"},
         )
         self.assertEqual(provisioned.status_code, 200)
+        unreviewed = self.client.post(f"/api/instances/{profile['id']}/recover")
+        self.assertEqual(unreviewed.status_code, 409)
+        request = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": profile["id"], "reason": "Health check recovery test"},
+        )
+        self.assertEqual(request.status_code, 201)
+        approved = self.client.patch(
+            f"/api/recovery/requests/{request.json()['id']}",
+            json={"status": "approved", "reviewed_by": "test operator"},
+        )
+        self.assertEqual(approved.status_code, 200)
         response = self.client.post(f"/api/instances/{profile['id']}/recover")
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["recovery_performed"])
