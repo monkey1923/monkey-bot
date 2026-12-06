@@ -1,0 +1,34 @@
+# Showdown Quest Eligibility Policy
+
+`app.showdown_policy` is a read-only, fail-closed classifier for observed
+quest cards. It does not accept quests, open boxes, spend items, dispatch
+marches, or collect Showdown rewards. Reward collection remains manual.
+
+## Confirmed policy inputs
+
+- Mystery/unknown quests and quests below 120 points are blocked.
+- 240-point box quests are excluded.
+- Evolution, Legacy, and Amber box quests are excluded.
+- Gear, Gene, Cell, and Totem box quests are eligible only at the confirmed
+  thresholds: 20 matching boxes for 120 points, or 80 for 176 points.
+  Missing or insufficient observed counts block eligibility. No box is opened.
+- Confirmed examples: 25,000 diamonds for 132 points; four Predator rallies
+  for 140 points; 360,000 Snail organs for 120 points. The matching observed
+  amount must be supplied before the policy marks these eligible.
+- Collection and transportation are recognized kinds, but still require
+  explicit requirement and available-amount observations. A positive policy
+  result is not permission to launch a march: resource-tile occupancy and
+  incoming-march reservation checks remain independent hard gates.
+
+## Decision states
+
+- `eligible`: all facts covered by an explicit rule are present.
+- `blocked`: the quest is disallowed or a required fact/count is missing.
+- `needs_review`: the quest type or point threshold is not covered by the
+  confirmed policy and needs human interpretation.
+
+The policy does not infer quest type from fuzzy text, assume missing inventory
+is zero, or generalize one example to other point values. The caller must pass
+a verified, current quest observation and matching live inventory/availability
+data. Screen recognition and calibration are separate prerequisites before
+any game action can be enabled.
