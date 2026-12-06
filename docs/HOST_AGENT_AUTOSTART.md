@@ -46,14 +46,17 @@ sudoedit /etc/monkey-bot/host-agent.env
 Add this line to the file:
 
 ```sh
-MONKEY_BOT_API_TOKEN=replace-with-your-coordinator-token
+MONKEY_BOT_HOST_TOKEN=replace-with-this-hosts-token
 ```
 
-The token currently has the same API permissions as the coordinator admin
-token. Use a dedicated token for each trusted host only if your deployment
-process supports rotation and revocation; do not distribute an admin token to
-machines you do not control. Lease tokens are sent in request headers rather
-than URL query strings.
+Issue a host token from the admin-authenticated API once the coordinator is
+running: `POST /api/runtime/hosts/<host_id>/credential`. The response contains
+the raw token once; store it in this protected environment file. The admin can
+rotate it by issuing another credential or revoke it with
+`DELETE /api/runtime/hosts/<host_id>/credential`. A host token can register and
+heartbeat only its own host and claim work only for that host; it cannot read
+the dashboard or enqueue profiles. Lease tokens are sent in request headers,
+not URL query strings. Keep the global admin token off runtime hosts.
 
 ## Validate and enable
 
@@ -85,5 +88,5 @@ service stop it attempts to stop its tracked guests and release their leases.
 - The scheduler supports 500 registered profiles and a 160-active global
   ceiling, but actual guest count is bounded by measured host resources,
   available AVDs, and the coordinator's shared scheduler state.
-- The current remote-host API still uses the global API bearer token. Scoped
-  per-host credentials and self-service enrollment are not implemented yet.
+- Host credentials are admin-issued; self-service enrollment and a dashboard
+  enrollment wizard are not implemented yet.
