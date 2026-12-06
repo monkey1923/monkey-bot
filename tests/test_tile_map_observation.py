@@ -28,12 +28,12 @@ class TileMapObservationTests(unittest.TestCase):
 
 
     def test_duplicate_tile_rows_become_unknown_and_cannot_authorize_collection(self):
-        obs = self.parse("TILE 12_44 OCCUPIED\\nTILE 12_44 CLEAR")
+        obs = self.parse("TILE 12_44 OCCUPIED\nTILE 12_44 CLEAR")
         self.assertEqual(obs.tiles["12_44"].status, "unknown")
         self.assertFalse(tile_is_safely_clear(obs, "12_44", now=self.now)[0])
 
     def test_duplicate_clear_rows_also_remain_unknown(self):
-        obs = self.parse("TILE 12_44 CLEAR\\nTILE 12_44 CLEAR")
+        obs = self.parse("TILE 12_44 CLEAR\nTILE 12_44 CLEAR")
         self.assertEqual(obs.tiles["12_44"].status, "unknown")
         self.assertFalse(tile_is_safely_clear(obs, "12_44", now=self.now)[0])
 
