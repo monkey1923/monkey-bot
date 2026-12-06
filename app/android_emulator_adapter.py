@@ -23,6 +23,8 @@ class AndroidEmulatorAdapter:
         avd_home: str | Path | None = None,
         extra_args: tuple[str, ...] = ("-no-audio", "-no-boot-anim"),
         proc_root: str | Path = "/proc",
+        adb_path: str | Path | None = None,
+        serial_for_instance: Callable[[str], str] | None = None,
     ) -> None:
         self.avd_for_instance = avd_for_instance
         discovered = shutil.which("emulator")
@@ -30,6 +32,8 @@ class AndroidEmulatorAdapter:
         self.avd_home = Path(avd_home or Path.home() / ".android" / "avd").expanduser()
         self.extra_args = tuple(extra_args)
         self.proc_root = Path(proc_root)
+        self.adb_path = str(adb_path or shutil.which("adb") or "")
+        self.serial_for_instance = serial_for_instance
         self._processes: dict[str, subprocess.Popen] = {}
 
     def check(self) -> dict[str, object]:
@@ -149,3 +153,29 @@ class AndroidEmulatorAdapter:
                 except ProcessLookupError:
                     pass
         self._processes.pop(instance_id, None)
+    def wait_until_booted(self, instance_id: str, timeout: float = 180,
+                          poll_interval: float = 3) -> bool:
+        """Wait for Android's boot-complete property through its configured ADB serial."""
+        if timeout <= 0 or poll_interval <= 0:
+            raise ValueError("timeout and poll_interval must be positive")
+        if not self.adb_path or not Path(self.adb_path).is_file():
+            raise RuntimeError("ADB executable is unavailable; cannot verify Android boot")
+        if self.serial_for_instance is None:
+            raise RuntimeError("No ADB serial mapping is configured for this instance")
+        serial = self.serial_for_instance(instance_id)
+        if not serial or not serial.startswith("emulator-"):
+            raise ValueError("ADB serial must be an emulator-<port> identifier")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                result = subprocess.run(
+                    [self.adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"],
+                    capture_output=True, text=True, timeout=min(10, max(1, timeout)),
+                    check=False,
+                )
+                if result.returncode == 0 and result.stdout.strip() == "1":
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+            time.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
+        return False
