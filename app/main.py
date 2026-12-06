@@ -562,6 +562,21 @@ def release_runtime_instance(request: Request, instance_id: str, error: str | No
     return {'instance_id': instance_id, 'state': 'queued' if error else 'stopped'}
 
 
+@app.post('/api/runtime/maintenance/orphans/{instance_id}/recover')
+def recover_orphaned_runtime_instance(instance_id: str, host_id: str,
+                                      host_confirmed_stopped: bool = False):
+    """Admin-only recovery; never requeue a possibly live guest automatically."""
+    try:
+        recovered = get_scheduler().recover_orphaned(
+            instance_id, host_id, host_confirmed_stopped
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not recovered:
+        raise HTTPException(409, 'Orphan not found or former host does not match')
+    return {'instance_id': instance_id, 'state': 'queued', 'recovered_from_host': host_id}
+
+
 @app.post('/api/runtime/maintenance/reap-expired')
 def reap_expired_runtime_leases():
     return {'requeued': get_scheduler().reap_expired_leases()}
