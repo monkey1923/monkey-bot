@@ -42,6 +42,19 @@ class RemoteSchedulerTests(unittest.TestCase):
         self.client.enqueue("nest-1", "android", 1, 1024, 200)
         self.assertEqual(json.loads(self.calls[0][0].data)["instance_id"], "nest-1")
 
+    def test_lease_tokens_are_sent_in_headers_not_query_strings(self):
+        self.client.acknowledge_started("nest-1", "lease-secret")
+        request, _ = self.calls[-1]
+        self.assertEqual(request.get_header("X-monkey-lease"), "lease-secret")
+        self.assertNotIn("lease_token", request.full_url)
+
+    def test_release_sends_lease_header_and_optional_error(self):
+        self.client.release("nest-1", "lease-secret", "runtime exited")
+        request, _ = self.calls[-1]
+        self.assertEqual(request.get_header("X-monkey-lease"), "lease-secret")
+        self.assertIn("error=runtime+exited", request.full_url)
+        self.assertNotIn("lease_token", request.full_url)
+
     def test_requires_https_or_http_and_token(self):
         with self.assertRaises(ValueError):
             RemoteScheduler("file:///tmp", "secret")
