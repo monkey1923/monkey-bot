@@ -76,6 +76,8 @@ class HostAgentTests(unittest.TestCase):
                 self.calls = 0
             def is_set(self):
                 return self.calls >= 3
+            def set(self):
+                self.calls = 3
             def wait(self, delay):
                 delays.append(delay)
                 self.calls += 1
