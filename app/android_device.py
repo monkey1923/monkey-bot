@@ -9,7 +9,7 @@ from typing import Callable
 
 class AndroidDeviceController:
     """Low-level ADB control addressed by each profile's configured serial."""
-    _KEYCODE = re.compile(r"(?:KEYCODE_[A-Z0-9_]+|[0-9]{1,3})\\Z")
+    _KEYCODE = re.compile(r"(?:KEYCODE_[A-Z0-9_]+|[0-9]{1,3})\Z")
 
     def __init__(self, serial_for_instance: Callable[[str], str], adb_path: str | Path | None = None, command_timeout: float = 15) -> None:
         if command_timeout <= 0: raise ValueError("command_timeout must be positive")
