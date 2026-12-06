@@ -571,6 +571,11 @@ def recover_android_instance(instance_id: str):
         if callable(status_reader):
             current = status_reader(row["external_id"])
             if current.get("android_boot_completed") is True:
+                with connect() as db:
+                    db.execute(
+                        "UPDATE recovery_requests SET status='completed' WHERE id=? AND status='approved'",
+                        (request["id"],),
+                    )
                 return {
                     "instance_id": instance_id,
                     "provider_state": "running",
