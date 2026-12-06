@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from app.inventory_observation import InventoryObservation
 from app.inventory_reader import parse_inventory_ocr
 from app.showdown_policy import ShowdownQuest
-from app.showdown_preflight import plan_showdown_cards, plan_showdown_preflight
+from app.showdown_preflight import plan_showdown_cards, plan_showdown_fleet, plan_showdown_preflight
 
 
 NOW = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
@@ -80,6 +80,24 @@ class ShowdownPreflightTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertFalse(results[0].ready)
         self.assertTrue(any("different nest" in reason for reason in results[0].preflight.blockers))
+
+    def test_fleet_planner_keeps_nest_observations_isolated(self):
+        good = "\\n".join([
+            "Quest: Snail organs", "Points: 120", "Type: snail_organs",
+            "Required: 360,000", "Available: 360,000",
+        ])
+        short = "\\n".join([
+            "Quest: Snail organs", "Points: 120", "Type: snail_organs",
+            "Required: 360,000", "Available: 12,000",
+        ])
+        plans = plan_showdown_fleet({
+            "nest-b": (short, bag(instance_id="nest-b")),
+            "nest-a": (good, bag(instance_id="nest-a")),
+        }, now=NOW)
+        self.assertEqual([plan.instance_id for plan in plans], ["nest-a", "nest-b"])
+        self.assertEqual(plans[0].ready_count, 1)
+        self.assertEqual(plans[1].blocked_count, 1)
+        self.assertFalse(plans[1].cards[0].ready)
 
     def test_card_adapter_keeps_missing_amount_blocked(self):
         text = "\n".join([
