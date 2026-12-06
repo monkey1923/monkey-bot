@@ -99,6 +99,22 @@ class NestTaskQueueTests(unittest.TestCase):
         ))
         self.assertEqual(self.queue.snapshot()["cancelled"], 1)
 
+
+    def test_list_tasks_exposes_bounded_status_without_requirements_or_secrets(self):
+        self.add("queued-task", "nest-a", 2)
+        self.add("active-task", "nest-b", 10)
+        self.assertTrue(self.queue.mark_dispatched("active-task"))
+        rows = self.queue.list_tasks()
+        self.assertEqual([row["task_id"] for row in rows],
+                         ["active-task", "queued-task"])
+        self.assertEqual(rows[0]["state"], "dispatched")
+        self.assertNotIn("resource_deficits", rows[0])
+        self.assertEqual(len(self.queue.list_tasks(state="queued")), 1)
+        with self.assertRaises(ValueError):
+            self.queue.list_tasks(state="unknown")
+        with self.assertRaises(ValueError):
+            self.queue.list_tasks(limit=501)
+
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
         self.assertTrue(self.queue.cancel("task"))
