@@ -483,6 +483,25 @@ def list_recovery_requests(status_filter: str | None = None):
     return [dict(row) for row in rows]
 
 
+@app.get('/api/recovery/summary')
+def recovery_history_summary():
+    """Return aggregate recovery outcomes for the operations dashboard."""
+    with connect() as db:
+        row = db.execute(
+            """SELECT
+                 COUNT(*) AS total,
+                 SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+                 SUM(CASE WHEN status='approved' THEN 1 ELSE 0 END) AS approved,
+                 SUM(CASE WHEN status='dismissed' THEN 1 ELSE 0 END) AS dismissed,
+                 SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,
+                 SUM(CASE WHEN last_error IS NOT NULL THEN 1 ELSE 0 END) AS failed,
+                 SUM(CASE WHEN status='approved' AND attempt_count>=3 THEN 1 ELSE 0 END) AS exhausted,
+                 COALESCE(SUM(attempt_count),0) AS attempts
+               FROM recovery_requests"""
+        ).fetchone()
+    return {key: (value or 0) for key, value in dict(row).items()}
+
+
 @app.patch('/api/recovery/requests/{request_id}')
 def review_recovery_request(request_id: str, payload: RecoveryReview):
     current = now()
