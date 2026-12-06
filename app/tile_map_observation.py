@@ -54,6 +54,15 @@ def parse_tile_map_ocr(
             continue
         tile_id, raw_status = match.groups()
         status = raw_status.lower()
+        previous = parsed.get(tile_id)
+        if previous is not None:
+            # Duplicate OCR rows are ambiguous even if they agree: do not let
+            # a later, possibly misread CLEAR row overwrite unsafe evidence.
+            parsed[tile_id] = TileEvidence(
+                tile_id, "unknown",
+                f"Conflicting or duplicate map rows: {previous.evidence} | {line}",
+            )
+            continue
         parsed[tile_id] = TileEvidence(tile_id, status, line)
     return TileMapObservation(state_id.strip(), instance_id.strip(),
                               captured_at, parsed)
