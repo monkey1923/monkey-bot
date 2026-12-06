@@ -602,6 +602,17 @@ def get_screen_relay() -> ScreenRelay:
 
 @app.post('/api/runtime/screens', status_code=status.HTTP_202_ACCEPTED)
 def create_screen_request(payload: ScreenRequestCreate):
+    # Only issue captures for a currently leased guest on the requested host.
+    # This prevents stale dashboard selections from filling the relay queue.
+    active = get_scheduler().active_instances()
+    match = next((item for item in active
+                  if item.get('instance_id') == payload.instance_id
+                  and item.get('host_id') == payload.host_id), None)
+    if match is None:
+        raise HTTPException(
+            409,
+            'Screenshot target is not currently running on that healthy host; refresh running-nest discovery'
+        )
     return get_screen_relay().create(payload.host_id, payload.instance_id, payload.ttl_seconds)
 
 
