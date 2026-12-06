@@ -65,6 +65,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result.status, "needs_review")
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(self.queue.snapshot()["dispatched"], 1)
+        self.assertEqual(self.queue.list_tasks()[0]["status"], "needs_review")
 
     def test_stale_observation_sends_no_input(self):
         old = InventoryObservation(
@@ -102,6 +103,7 @@ class HandoffTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "needs_review")
         self.assertEqual(self.queue.snapshot()["dispatched"], 1)
+        self.assertEqual(self.queue.list_tasks()[0]["status"], "needs_review")
         self.assertEqual(len(runner.calls), 1)
 
     def test_unready_candidate_is_blocked(self):
