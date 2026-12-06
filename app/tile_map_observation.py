@@ -30,7 +30,7 @@ class TileMapObservation:
 
 
 _TILE_ROW = re.compile(
-    r"^TILE\\s+([A-Za-z0-9_-]+)\\s+(CLEAR|OCCUPIED|INCOMING|UNKNOWN)\\s*$",
+    r"^TILE\s+([A-Za-z0-9_-]+)\s+(CLEAR|OCCUPIED|INCOMING|UNKNOWN)\s*$",
     re.IGNORECASE,
 )
 
