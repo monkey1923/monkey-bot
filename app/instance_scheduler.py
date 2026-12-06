@@ -1,0 +1,271 @@
+"""Persistent, resource-aware instance scheduler for Monkey Bot.
+
+This module manages desired guest assignments; it does not itself launch an
+Android emulator. A platform runtime adapter must perform guest operations.
+Only Python's standard library is required.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+ACTIVE_STATES = ("starting", "running", "stopping")
+
+
+@dataclass(frozen=True)
+class HostCapacity:
+    host_id: str
+    platform: str
+    cpu_slots: int
+    memory_mb: int
+    storage_mb: int
+    max_instances: int
+
+
+class InstanceScheduler:
+    """SQLite-backed queue, host registry, leases, and global active limit."""
+
+    def __init__(
+        self,
+        database: str | Path,
+        active_limit: int = 160,
+        lease_seconds: int = 90,
+        heartbeat_timeout: int = 60,
+        clock=time.time,
+    ) -> None:
+        if active_limit < 1 or lease_seconds < 1 or heartbeat_timeout < 1:
+            raise ValueError("limits and timeouts must be positive")
+        self.database = str(database)
+        self.active_limit = active_limit
+        self.lease_seconds = lease_seconds
+        self.heartbeat_timeout = heartbeat_timeout
+        self.clock = clock
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA busy_timeout = 15000")
+        return db
+
+    def _initialize(self) -> None:
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS runtime_hosts (
+                    host_id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    cpu_slots INTEGER NOT NULL CHECK(cpu_slots >= 0),
+                    memory_mb INTEGER NOT NULL CHECK(memory_mb >= 0),
+                    storage_mb INTEGER NOT NULL CHECK(storage_mb >= 0),
+                    max_instances INTEGER NOT NULL CHECK(max_instances >= 0),
+                    last_seen REAL NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS instance_profiles (
+                    instance_id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    cpu_slots INTEGER NOT NULL CHECK(cpu_slots > 0),
+                    memory_mb INTEGER NOT NULL CHECK(memory_mb > 0),
+                    storage_mb INTEGER NOT NULL CHECK(storage_mb >= 0),
+                    state TEXT NOT NULL,
+                    host_id TEXT,
+                    lease_token TEXT,
+                    lease_expires REAL,
+                    updated_at REAL NOT NULL,
+                    last_error TEXT,
+                    FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_instances_queue
+                    ON instance_profiles(state, updated_at);
+                CREATE INDEX IF NOT EXISTS idx_instances_host
+                    ON instance_profiles(host_id, state);
+            """)
+
+    @staticmethod
+    def _validate_id(value: str, label: str) -> None:
+        if not value or not value.strip():
+            raise ValueError(f"{label} is required")
+
+    def register_host(self, capacity: HostCapacity) -> None:
+        self._validate_id(capacity.host_id, "host_id")
+        self._validate_id(capacity.platform, "platform")
+        values = (capacity.cpu_slots, capacity.memory_mb,
+                  capacity.storage_mb, capacity.max_instances)
+        if any(v < 0 for v in values):
+            raise ValueError("host capacities cannot be negative")
+        now = self.clock()
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO runtime_hosts
+                (host_id, platform, cpu_slots, memory_mb, storage_mb,
+                 max_instances, last_seen, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(host_id) DO UPDATE SET
+                  platform=excluded.platform, cpu_slots=excluded.cpu_slots,
+                  memory_mb=excluded.memory_mb, storage_mb=excluded.storage_mb,
+                  max_instances=excluded.max_instances, last_seen=excluded.last_seen,
+                  enabled=1
+            """, (capacity.host_id, capacity.platform, *values, now))
+
+    def heartbeat(self, host_id: str) -> bool:
+        self._validate_id(host_id, "host_id")
+        with self._connect() as db:
+            cur = db.execute(
+                "UPDATE runtime_hosts SET last_seen=? WHERE host_id=? AND enabled=1",
+                (self.clock(), host_id),
+            )
+            return cur.rowcount == 1
+
+    def enqueue(
+        self, instance_id: str, platform: str, cpu_slots: int = 1,
+        memory_mb: int = 1024, storage_mb: int = 0,
+    ) -> None:
+        self._validate_id(instance_id, "instance_id")
+        self._validate_id(platform, "platform")
+        if cpu_slots < 1 or memory_mb < 1 or storage_mb < 0:
+            raise ValueError("instance resource requirements are invalid")
+        now = self.clock()
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO instance_profiles
+                (instance_id, platform, cpu_slots, memory_mb, storage_mb,
+                 state, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'queued', ?)
+                ON CONFLICT(instance_id) DO NOTHING
+            """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now))
+
+    def schedule(self, limit: int = 1) -> list[dict[str, Any]]:
+        """Assign queued profiles to fresh hosts, respecting all capacity limits."""
+        if limit < 1:
+            return []
+        now = self.clock()
+        assignments: list[dict[str, Any]] = []
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute(
+                "SELECT COUNT(*) FROM instance_profiles WHERE state IN (?, ?, ?)",
+                ACTIVE_STATES,
+            ).fetchone()[0]
+            global_slots = max(0, self.active_limit - active)
+            if global_slots == 0:
+                db.commit()
+                return []
+
+            hosts = db.execute("""
+                SELECT * FROM runtime_hosts
+                WHERE enabled=1 AND last_seen >= ?
+                ORDER BY last_seen DESC, host_id
+            """, (now - self.heartbeat_timeout,)).fetchall()
+
+            for host in hosts:
+                if len(assignments) >= min(limit, global_slots):
+                    break
+                used = db.execute("""
+                    SELECT COALESCE(SUM(cpu_slots),0) cpu,
+                           COALESCE(SUM(memory_mb),0) memory,
+                           COALESCE(SUM(storage_mb),0) storage,
+                           COUNT(*) amount
+                    FROM instance_profiles WHERE host_id=?
+                      AND state IN (?, ?, ?)
+                """, (host["host_id"], *ACTIVE_STATES)).fetchone()
+                room = min(host["max_instances"] - used["amount"],
+                           min(limit, global_slots) - len(assignments))
+                if room <= 0:
+                    continue
+                queue = db.execute("""
+                    SELECT * FROM instance_profiles
+                    WHERE state='queued' AND platform=?
+                    ORDER BY updated_at, instance_id LIMIT ?
+                """, (host["platform"], room * 4)).fetchall()
+                for item in queue:
+                    if len(assignments) >= min(limit, global_slots):
+                        break
+                    if (used["cpu"] + item["cpu_slots"] > host["cpu_slots"]
+                        or used["memory"] + item["memory_mb"] > host["memory_mb"]
+                        or used["storage"] + item["storage_mb"] > host["storage_mb"]):
+                        continue
+                    token = uuid.uuid4().hex
+                    expires = now + self.lease_seconds
+                    changed = db.execute("""
+                        UPDATE instance_profiles
+                        SET state='starting', host_id=?, lease_token=?,
+                            lease_expires=?, updated_at=?
+                        WHERE instance_id=? AND state='queued'
+                    """, (host["host_id"], token, expires, now, item["instance_id"])).rowcount
+                    if changed:
+                        assignments.append({
+                            "instance_id": item["instance_id"],
+                            "host_id": host["host_id"],
+                            "platform": host["platform"],
+                            "lease_token": token,
+                            "lease_expires": expires,
+                        })
+                        used = dict(used)
+                        used["cpu"] += item["cpu_slots"]
+                        used["memory"] += item["memory_mb"]
+                        used["storage"] += item["storage_mb"]
+                        used["amount"] += 1
+            db.commit()
+        return assignments
+
+    def acknowledge_started(self, instance_id: str, lease_token: str) -> bool:
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles SET state='running', updated_at=?
+                WHERE instance_id=? AND state='starting' AND lease_token=?
+                  AND lease_expires >= ?
+            """, (self.clock(), instance_id, lease_token, self.clock()))
+            return cur.rowcount == 1
+
+    def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
+        """Release only the current lease; failed launches return to the queue."""
+        state = "queued" if error else "stopped"
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET state=?, host_id=NULL, lease_token=NULL, lease_expires=NULL,
+                    updated_at=?, last_error=?
+                WHERE instance_id=? AND lease_token=?
+                  AND state IN ('starting','running','stopping')
+            """, (state, self.clock(), error, instance_id, lease_token))
+            return cur.rowcount == 1
+
+    def reap_expired_leases(self) -> int:
+        """Return expired assignments to the queue for safe retry."""
+        now = self.clock()
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET state='queued', host_id=NULL, lease_token=NULL,
+                    lease_expires=NULL, updated_at=?,
+                    last_error='runtime lease expired'
+                WHERE state IN ('starting','running','stopping')
+                  AND lease_expires IS NOT NULL AND lease_expires < ?
+            """, (now, now))
+            return cur.rowcount
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._connect() as db:
+            counts = {
+                row["state"]: row["amount"]
+                for row in db.execute(
+                    "SELECT state, COUNT(*) amount FROM instance_profiles GROUP BY state"
+                )
+            }
+            hosts = db.execute("""
+                SELECT host_id, platform, cpu_slots, memory_mb, storage_mb,
+                       max_instances, last_seen, enabled
+                FROM runtime_hosts ORDER BY host_id
+            """).fetchall()
+            return {
+                "active_limit": self.active_limit,
+                "states": counts,
+                "hosts": [dict(row) for row in hosts],
+            }
