@@ -421,6 +421,51 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ("real-android-test", b"fake-apk-content"),
         )
 
+    def test_recovery_review_requests_are_idempotent_and_never_restart(self):
+        class RecoverableHost(SimulatedAndroidProvider):
+            name = "recoverable-review-host"
+            capabilities = ProviderCapabilities(True, True, False, 4)
+            def provision(self, *, name, region=None, instance_id=None):
+                return ProviderInstance(
+                    provider=self.name, external_id="recoverable-review-emulator",
+                    state="stopped", region=region, simulated=False,
+                )
+            def restart(self, external_id):
+                raise AssertionError("review requests must never restart an instance")
+
+        register_provider(RecoverableHost())
+        instance = self.client.post(
+            "/api/instances", json={"name": "review-only-recovery"}
+        ).json()
+        provisioned = self.client.post(
+            f"/api/instances/{instance['id']}/provision",
+            json={"provider_name": "recoverable-review-host"},
+        )
+        self.assertEqual(provisioned.status_code, 200)
+
+        first = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": instance["id"], "reason": "Runtime heartbeat stopped"},
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertFalse(first.json()["duplicate"])
+        self.assertFalse(first.json()["execution_started"])
+        self.assertEqual(first.json()["status"], "pending")
+
+        duplicate = self.client.post(
+            "/api/recovery/requests",
+            json={"instance_id": instance["id"], "reason": "Second report"},
+        )
+        self.assertEqual(duplicate.status_code, 201)
+        self.assertTrue(duplicate.json()["duplicate"])
+        self.assertEqual(duplicate.json()["id"], first.json()["id"])
+        self.assertFalse(duplicate.json()["execution_started"])
+
+        listed = self.client.get("/api/recovery/requests?status_filter=pending")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()), 1)
+        self.assertEqual(listed.json()[0]["id"], first.json()["id"])
+
     def test_recover_skips_restart_when_android_is_already_healthy(self):
         class HealthyHost(SimulatedAndroidProvider):
             name = "healthy-recovery-host"
