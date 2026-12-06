@@ -151,6 +151,10 @@ class ShowdownNestPlan:
 
     @property
     def review_count(self) -> int:
+        # A nest-level processing error is one review item even when no cards
+        # could be parsed; it must never disappear from fleet totals.
+        if self.error is not None:
+            return 1
         return sum(
             card.recognition_status != "recognized"
             or (card.preflight is not None and card.preflight.decision.status == "needs_review")
