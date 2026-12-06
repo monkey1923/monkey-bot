@@ -28,3 +28,16 @@ The dashboard image viewer and a user-facing UI to create/poll requests are
 still not connected. This is an API/host transport milestone, not a finished
 screen-viewing experience. The existing local screen endpoint remains
 localhost-only and unchanged.
+
+
+## Dashboard preview
+
+The Control Center now has a **Remote nest screen** panel. Enter the runtime
+host ID and instance/profile ID, then request a one-time capture. The browser
+polls the admin-only request status endpoint and displays the returned PNG.
+The request expires after 45 seconds in this dashboard flow.
+
+This is a still-image preview, not a live video stream. The dashboard does not
+discover host/profile pairings automatically yet; the operator must know the
+host ID and exact instance ID. A host that is offline, has no active lease for
+that profile, or cannot reach the coordinator will not produce an image.
