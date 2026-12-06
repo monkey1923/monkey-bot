@@ -68,7 +68,10 @@ class AvdProvisioner:
               assigned_avds: set[str]) -> list[str]:
         removed = []
         for name in sorted(managed_avds):
-            if name in keep or name in assigned_avds:
+            # Ignore unmanaged entries even if a caller passes a broad AVD list.
+            # The delete() guard remains the final safety boundary.
+            if (not name.startswith(self.name_prefix + "_")
+                    or name in keep or name in assigned_avds):
                 continue
             self.delete(name)
             removed.append(name)
