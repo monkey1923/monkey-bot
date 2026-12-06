@@ -4,11 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 import signal
+import shutil
 import sys
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
 from app.android_emulator_adapter import AndroidEmulatorAdapter
+from app.avd_provisioner import AvdProvisioner
 from app.avd_registry import AvdRegistry
 from app.host_agent import HostAgent
 from app.host_capabilities import probe_host
@@ -27,6 +30,15 @@ def load_config(path: str) -> dict:
     if not isinstance(mapping, dict):
         raise ValueError("avd_for_instance must be a JSON object when supplied")
     return config
+
+
+def find_avdmanager(sdk_root: str | Path | None) -> str | None:
+    sdk = Path(sdk_root or Path.home() / "Android" / "Sdk").expanduser()
+    candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager",
+        sdk / "tools" / "bin" / "avdmanager",
+    ]
+    return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
 
 
 def main() -> int:
@@ -48,24 +60,63 @@ def main() -> int:
 
     host_id = str(config["host_id"])
     runtime_platform = str(config.get("platform", "android"))
+    registry_path = config.get(
+        "avd_registry_db", str(Path(config["scheduler_db"]).with_name("avd-registry.sqlite3"))
+    )
+    avd_registry = AvdRegistry(registry_path)
+    avd_names = list(report.get("avds", []))
+
+    # Optional provisioning is opt-in. It uses an already-installed system image
+    # and creates only bot-prefixed AVDs; it never downloads SDK packages.
+    target_pool = int(config.get("avd_pool_size", 0))
+    if target_pool > len(avd_names):
+        avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
+        system_image = config.get("system_image_package")
+        device_id = config.get("device_id")
+        if not avdmanager or not system_image or not device_id:
+            print(
+                "AVD pool expansion requested, but avdmanager, system_image_package, "
+                "and device_id must be configured. Install the system image first.",
+                file=sys.stderr,
+            )
+            return 2
+        provisioner = AvdProvisioner(
+            avdmanager, system_image, device_id,
+            name_prefix=str(config.get("avd_name_prefix", "monkeybot")),
+        )
+        try:
+            provisioner.ensure_pool(target_pool, avd_names)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            print(f"AVD provisioning failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
+        report = probe_host(
+            workspace=workspace, sdk_root=config.get("sdk_root"),
+            memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+            disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+        )
+        avd_names = list(report.get("avds", []))
+
+    adapter_status = {
+        "available": bool(report.get("emulator_path") and avd_names),
+        "avds": avd_names,
+        "reason": "No emulator binary or AVDs available",
+    }
+    if not adapter_status["available"]:
+        print(f"Android runtime is not ready: {adapter_status['reason']}", file=sys.stderr)
+        return 2
     adapter = AndroidEmulatorAdapter(
         lambda instance_id: avd_registry.assign(
-            instance_id,
-            adapter_status["avds"],
+            instance_id, adapter_status["avds"],
             config.get("avd_for_instance", {}).get(instance_id),
         ),
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
     )
-    adapter_status = adapter.check()
-    if not adapter_status.get("available"):
-        print(f"Android runtime is not ready: {adapter_status.get('reason')}", file=sys.stderr)
+    actual_status = adapter.check()
+    if not actual_status.get("available"):
+        print(f"Android runtime is not ready: {actual_status.get('reason')}", file=sys.stderr)
         return 2
 
-    registry_path = config.get(
-        "avd_registry_db", str(Path(config["scheduler_db"]).with_name("avd-registry.sqlite3"))
-    )
-    avd_registry = AvdRegistry(registry_path)
     scheduler = InstanceScheduler(
         config["scheduler_db"],
         active_limit=int(config.get("active_limit", 160)),
@@ -75,16 +126,13 @@ def main() -> int:
 
     def capacity_provider():
         fresh_report = probe_host(
-            workspace=workspace,
-            sdk_root=config.get("sdk_root"),
+            workspace=workspace, sdk_root=config.get("sdk_root"),
             memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
             disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
         )
         capacity = capacity_from_probe(host_id, runtime_platform, fresh_report)
-        # Each existing AVD is a single writable guest profile. Never schedule
-        # more guests than this host has distinct AVDs provisioned for it.
-        avd_count = len(fresh_report.get("avds", []))
-        ceiling = min(capacity.max_instances, avd_count)
+        # One writable AVD per guest. Resource estimates remain the tighter bound.
+        ceiling = min(capacity.max_instances, len(fresh_report.get("avds", [])))
         return replace(
             capacity,
             max_instances=ceiling,
