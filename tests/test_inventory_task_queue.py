@@ -75,6 +75,7 @@ class NestTaskQueueTests(unittest.TestCase):
         self.add("uncertain-a", "nest-a", 10)
         self.add("waiting-a", "nest-a", 9)
         self.assertTrue(self.queue.mark_dispatched("uncertain-a"))
+        self.assertTrue(self.queue.mark_needs_review("uncertain-a"))
         self.assertFalse(self.queue.mark_dispatched("waiting-a"))
         with self.assertRaises(ValueError):
             self.queue.resolve_for_review("uncertain-a", "retry", "try again")
@@ -93,6 +94,7 @@ class NestTaskQueueTests(unittest.TestCase):
     def test_confirmed_not_executed_resolution_cancels_task(self):
         self.add("uncertain", "nest-a", 10)
         self.assertTrue(self.queue.mark_dispatched("uncertain"))
+        self.assertTrue(self.queue.mark_needs_review("uncertain"))
         self.assertTrue(self.queue.resolve_for_review(
             "uncertain", "confirmed_not_executed",
             "Confirmed no action reached the game",
@@ -108,12 +110,20 @@ class NestTaskQueueTests(unittest.TestCase):
         self.assertEqual([row["task_id"] for row in rows],
                          ["active-task", "queued-task"])
         self.assertEqual(rows[0]["state"], "dispatched")
+        self.assertEqual(rows[0]["status"], "dispatched")
         self.assertNotIn("resource_deficits", rows[0])
         self.assertEqual(len(self.queue.list_tasks(state="queued")), 1)
         with self.assertRaises(ValueError):
             self.queue.list_tasks(state="unknown")
         with self.assertRaises(ValueError):
             self.queue.list_tasks(limit=501)
+
+    def test_dispatched_task_must_be_flagged_before_manual_resolution(self):
+        self.add("active", "nest-a", 10)
+        self.assertTrue(self.queue.mark_dispatched("active"))
+        self.assertFalse(self.queue.resolve_for_review("active", "confirmed_not_executed", "Confirmed no action took effect"))
+        self.assertTrue(self.queue.mark_needs_review("active"))
+        self.assertTrue(self.queue.resolve_for_review("active", "confirmed_not_executed", "Confirmed no action took effect"))
 
     def test_cancel_only_queued_or_blocked_task(self):
         self.add("task", "nest-a", 5)
