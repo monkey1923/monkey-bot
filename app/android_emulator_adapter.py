@@ -6,6 +6,7 @@ because the emulator process was spawned.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -54,6 +55,7 @@ class AndroidEmulatorAdapter:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)},
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return {
