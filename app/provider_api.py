@@ -573,7 +573,7 @@ def recover_android_instance(instance_id: str):
             if current.get("android_boot_completed") is True:
                 with connect() as db:
                     db.execute(
-                        "UPDATE recovery_requests SET status='completed' WHERE id=? AND status='approved'",
+                        "UPDATE recovery_requests SET status='completed',last_error=NULL WHERE id=? AND status='approved'",
                         (request["id"],),
                     )
                 return {
@@ -587,7 +587,7 @@ def recover_android_instance(instance_id: str):
         instance = recover(row["external_id"])
         with connect() as db:
             db.execute(
-                "UPDATE recovery_requests SET status='completed' WHERE id=? AND status='approved'",
+                "UPDATE recovery_requests SET status='completed',last_error=NULL WHERE id=? AND status='approved'",
                 (request["id"],),
             )
         return {
@@ -599,6 +599,12 @@ def recover_android_instance(instance_id: str):
             "message": "Emulator restarted and Android boot was verified.",
         }
     except ProviderError as exc:
+        with connect() as db:
+            db.execute(
+                """UPDATE recovery_requests SET last_error=?
+                   WHERE id=? AND status='approved'""",
+                (f"Provider recovery failed ({type(exc).__name__}).", request["id"]),
+            )
         _raise_provider_http_error(exc)
 
 
