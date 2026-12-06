@@ -122,6 +122,8 @@ def main() -> int:
         ),
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
+        adb_path=config.get("adb_path") or report.get("adb_path"),
+        serial_for_instance=lambda instance_id: config.get("adb_serial_for_instance", {}).get(instance_id, ""),
     )
     actual_status = adapter.check()
     if not actual_status.get("available"):
