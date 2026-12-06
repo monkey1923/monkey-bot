@@ -513,6 +513,7 @@ class ProviderLifecycleApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(stored["status"], "approved")
         self.assertEqual(stored["attempt_count"], 3)
+        self.assertEqual(stored["last_error"], "Provider recovery failed (ProviderError).")
 
     def test_recover_skips_restart_when_android_is_already_healthy(self):
         class HealthyHost(SimulatedAndroidProvider):
@@ -551,6 +552,13 @@ class ProviderLifecycleApiTests(unittest.TestCase):
         self.assertFalse(response.json()["recovery_performed"])
         self.assertTrue(response.json()["android_boot_verified"])
         self.assertIn("already healthy", response.json()["message"])
+        with connect() as db:
+            completed = db.execute(
+                "SELECT status,last_error FROM recovery_requests WHERE id=?",
+                (request.json()["id"],),
+            ).fetchone()
+        self.assertEqual(completed["status"], "completed")
+        self.assertIsNone(completed["last_error"])
 
     def test_verify_android_app_endpoint_reports_package_manager_result(self):
         class VerifyingHost(SimulatedAndroidProvider):
