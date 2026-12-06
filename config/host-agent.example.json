@@ -5,6 +5,7 @@
   "workspace": ".",
   "sdk_root": null,
   "avd_home": null,
+  "adb_path": null,
   "active_limit": 160,
   "lease_seconds": 90,
   "heartbeat_timeout": 60,
@@ -13,6 +14,9 @@
   "disk_per_guest_gb": 4,
   "avd_for_instance": {
     "example-instance-id": "Existing_AVD_Name"
+  },
+  "adb_serial_for_instance": {
+    "example-instance-id": "emulator-5554"
   },
   "avd_registry_db": "./data/avd-registry.sqlite3",
   "avd_pool_size": 0,
