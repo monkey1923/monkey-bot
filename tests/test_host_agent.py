@@ -43,6 +43,49 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(snapshot["hosts"][0]["host_id"], "host-1")
         self.assertEqual(snapshot["states"]["running"], 1)
 
+
+    def test_agent_processes_one_screenshot_for_active_guest(self):
+        class FakeCapture:
+            def __init__(self):
+                self.instances = []
+            def capture(self, instance_id):
+                self.instances.append(instance_id)
+                class Capture:
+                    png = b"png"
+                    width = 100
+                    height = 200
+                    captured_at = "2026-12-06T12:00:00+00:00"
+                return Capture()
+
+        self.agent.run_once()
+        captured = FakeCapture()
+        requests = [{"request_id": "request-1", "instance_id": "nest-1"}]
+        completed = []
+        failed = []
+        self.scheduler.next_screen_request = lambda host_id: requests.pop(0) if requests else None
+        self.scheduler.complete_screen_request = lambda *args: completed.append(args) or True
+        self.scheduler.fail_screen_request = lambda *args: failed.append(args) or True
+        self.agent.screen_capture_service = captured
+        result = self.agent.process_screen_request()
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(captured.instances, ["nest-1"])
+        self.assertEqual(completed[0][0:2], ("host-1", "request-1"))
+        self.assertEqual(failed, [])
+
+    def test_agent_refuses_screenshot_for_guest_without_active_lease(self):
+        class FakeCapture:
+            def capture(self, instance_id):
+                raise AssertionError("capture must not be attempted")
+        requests = [{"request_id": "request-2", "instance_id": "not-running"}]
+        failed = []
+        self.scheduler.next_screen_request = lambda host_id: requests.pop(0) if requests else None
+        self.scheduler.complete_screen_request = lambda *args: True
+        self.scheduler.fail_screen_request = lambda *args: failed.append(args) or True
+        self.agent.screen_capture_service = FakeCapture()
+        result = self.agent.process_screen_request()
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(failed[0][0:2], ("host-1", "request-2"))
+
     def test_agent_rejects_capacity_for_another_host(self):
         self.agent.capacity_provider = lambda: HostCapacity(
             "wrong-host", "android", 8, 8192, 10000, 4
