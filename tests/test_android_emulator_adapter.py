@@ -1,0 +1,69 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from app.android_emulator_adapter import AndroidEmulatorAdapter
+
+
+class AndroidEmulatorAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        root = Path(self.tempdir.name)
+        self.binary = root / "emulator"
+        self.binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.avd_home = root / "avd"
+        self.avd_home.mkdir()
+        self.adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+        )
+
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_check_lists_configured_avds(self, run):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        result = self.adapter.check()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["avds"], ["Test_Device"])
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_uses_argument_list_and_existing_avd(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+
+        self.adapter.start("nest-1")
+
+        command = popen.call_args.args[0]
+        self.assertEqual(command[:3], [str(self.binary), "-avd", "Test_Device"])
+        self.assertTrue(self.adapter.is_process_running("nest-1"))
+
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_refuses_when_emulator_binary_is_missing(self, run):
+        self.adapter.emulator_path = ""
+        with self.assertRaises(RuntimeError):
+            self.adapter.start("nest-1")
+        run.assert_not_called()
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_stop_terminates_process(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+        self.adapter.start("nest-1")
+
+        self.adapter.stop("nest-1")
+
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=10)
+        self.assertFalse(self.adapter.is_process_running("nest-1"))
+
+
+if __name__ == "__main__":
+    unittest.main()
