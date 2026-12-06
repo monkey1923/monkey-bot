@@ -25,6 +25,7 @@ class AndroidEmulatorAdapter:
         proc_root: str | Path = "/proc",
         adb_path: str | Path | None = None,
         serial_for_instance: Callable[[str], str] | None = None,
+        port_for_instance: Callable[[str], int] | None = None,
     ) -> None:
         self.avd_for_instance = avd_for_instance
         discovered = shutil.which("emulator")
@@ -34,6 +35,7 @@ class AndroidEmulatorAdapter:
         self.proc_root = Path(proc_root)
         self.adb_path = str(adb_path or shutil.which("adb") or "")
         self.serial_for_instance = serial_for_instance
+        self.port_for_instance = port_for_instance
         self._processes: dict[str, subprocess.Popen] = {}
 
     def check(self) -> dict[str, object]:
@@ -114,7 +116,13 @@ class AndroidEmulatorAdapter:
             raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
         if self._matching_pids(avd_name):
             return
-        command = [self.emulator_path, "-avd", avd_name, *self.extra_args]
+        command = [self.emulator_path, "-avd", avd_name]
+        if self.port_for_instance is not None:
+            port = self.port_for_instance(instance_id)
+            if isinstance(port, bool) or not isinstance(port, int) or port < 5554 or port > 65534 or port % 2:
+                raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
+            command.extend(["-port", str(port)])
+        command.extend(self.extra_args)
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True,
                                    env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
@@ -159,7 +167,9 @@ class AndroidEmulatorAdapter:
             raise RuntimeError("ADB executable is unavailable; cannot verify Android boot")
         if self.serial_for_instance is None:
             raise RuntimeError("No ADB serial mapping is configured for this instance")
-        serial = self.serial_for_instance(instance_id)
+        serial = self.serial_for_instance(instance_id) if self.serial_for_instance else (
+            f"emulator-{self.port_for_instance(instance_id)}" if self.port_for_instance else ""
+        )
         if not serial or not serial.startswith("emulator-"):
             raise ValueError("ADB serial must be an emulator-<port> identifier")
         try:
