@@ -11,6 +11,7 @@ observation for that exact nest and the inventory task preflight succeeds.
 - Missing observations, insufficient resource packs, OCR warnings, and
   protected/unknown item requests prevent a task from appearing as a candidate.
 - Candidate evaluation is read-only and leaves tasks queued.
+- Each candidate batch includes at most one ready task per nest, in priority order; nests with an active or review-held task are skipped so other nests can use the available dispatch capacity.
 - Dispatch and completion transitions are explicit and state-guarded.
 - The atomic dispatch transition allows at most one in-flight task per nest; separate nests can still dispatch concurrently. A task left dispatched for manual review continues to hold that nest until resolved.
 - The operator API and dashboard distinguish active dispatched work from `needs_review`; the dedicated filter returns only dispatched tasks explicitly flagged for review.
@@ -18,8 +19,9 @@ observation for that exact nest and the inventory task preflight succeeds.
 - The queue does not execute game actions or spend items.
 
 The caller must refresh inventory immediately before dispatch and must separately
-verify the game screen/task state. This first queue version does not yet claim
-fairness across nests, automatic retry, or event-specific Showdown policy.
+verify the game screen/task state. Candidate batches avoid allowing one nest's
+backlog to crowd out other eligible nests. This queue still does not provide
+automatic retry or event-specific Showdown policy.
 
 
 ## Resolving a dispatched task that needs review
