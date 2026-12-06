@@ -292,8 +292,28 @@ class InstanceScheduler:
                        max_instances, last_seen, enabled
                 FROM runtime_hosts ORDER BY host_id
             """).fetchall()
+            host_items = []
+            current = self.clock()
+            for row in hosts:
+                item = dict(row)
+                age = max(0, current - item["last_seen"])
+                item["heartbeat_age_seconds"] = int(age)
+                item["health"] = (
+                    "online" if item["enabled"] and age <= self.heartbeat_timeout
+                    else "offline"
+                )
+                host_items.append(item)
+            total = sum(counts.values())
+            active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
                 "active_limit": self.active_limit,
+                "total_profiles": total,
+                "active_profiles": active,
+                "queued_profiles": counts.get("queued", 0),
+                "orphaned_profiles": counts.get("orphaned", 0),
+                "available_active_slots": max(0, self.active_limit - active),
                 "states": counts,
-                "hosts": [dict(row) for row in hosts],
+                "hosts": host_items,
+                "online_hosts": sum(1 for item in host_items if item["health"] == "online"),
+                "offline_hosts": sum(1 for item in host_items if item["health"] == "offline"),
             }
