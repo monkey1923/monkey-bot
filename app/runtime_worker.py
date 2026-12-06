@@ -35,7 +35,7 @@ class RuntimeWorker:
 
     def run_once(self) -> dict[str, object]:
         """Launch at most one guest assigned to this worker's host."""
-        assignments = self.scheduler.schedule(limit=1)
+        assignments = self.scheduler.schedule(limit=1, host_id=self.host_id)
         if not assignments:
             return {"state": "idle", "host_id": self.host_id}
 
