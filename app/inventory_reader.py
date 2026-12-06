@@ -40,7 +40,7 @@ def parse_inventory_ocr(text: str) -> InventorySnapshot:
         match = _COUNT.match(line)
         if not match:
             # Ignore known tab/footer labels; flag lines that resemble item rows.
-            if re.search(r"\b(x\s*[0-9]|Owned\s+[0-9])", line, re.IGNORECASE):
+            if re.search(r"\b(x\s*\S+|Owned\s+\S+)", line, re.IGNORECASE):
                 warnings.append(f"Could not parse inventory row: {line[:100]}")
             continue
         label = match.group("label").strip()
