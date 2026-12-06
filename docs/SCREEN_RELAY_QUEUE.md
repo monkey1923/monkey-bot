@@ -53,3 +53,14 @@ It returns instance ID, platform, host ID, remaining lease seconds, and host
 heartbeat age. It intentionally excludes queued/starting/orphaned guests and
 guests on stale hosts. This is discovery metadata only; it does not start,
 stop, or control a guest.
+
+
+## Sequential auto-refresh
+
+The Remote nest screen panel supports **Capture once** and **Start auto-refresh**.
+Auto-refresh sends one request, waits for that request to complete or expire,
+then waits 12 seconds before creating the next request. It never intentionally
+queues overlapping captures for the selected nest. **Stop** takes effect after
+the current request finishes or times out. Changing the selected nest stops
+the loop. This is periodic still-image polling, not a continuous video stream;
+actual refresh speed depends on host-agent polling and screenshot capture time.
