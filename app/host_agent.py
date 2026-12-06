@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable
 
 from .instance_scheduler import HostCapacity
@@ -19,15 +20,18 @@ class HostAgent:
         max_backoff_seconds: float = 60.0,
         on_error: Callable[[Exception, float], None] | None = None,
         screen_capture_service=None,
+        screen_poll_seconds: float = 5.0,
     ) -> None:
-        if poll_seconds <= 0 or max_backoff_seconds <= 0:
-            raise ValueError("poll_seconds and max_backoff_seconds must be positive")
+        if poll_seconds <= 0 or max_backoff_seconds <= 0 or screen_poll_seconds <= 0:
+            raise ValueError("poll and backoff intervals must be positive")
         self.worker = worker
         self.capacity_provider = capacity_provider
         self.poll_seconds = poll_seconds
         self.max_backoff_seconds = max_backoff_seconds
         self.on_error = on_error
         self.screen_capture_service = screen_capture_service
+        self.screen_poll_seconds = screen_poll_seconds
+        self._next_screen_poll = 0.0
         self._stop = threading.Event()
 
     def run_once(self) -> dict[str, object]:
@@ -41,8 +45,16 @@ class HostAgent:
         if not self.worker.scheduler.heartbeat(self.worker.host_id):
             raise RuntimeError("scheduler did not acknowledge host heartbeat")
         renewals = self.worker.maintain_running()
-        screen_result = self.process_screen_request()
         dispatch = self.worker.run_once()
+        screen_result = {"state": "deferred"}
+        now = time.monotonic()
+        if self.screen_capture_service is not None and now >= self._next_screen_poll:
+            self._next_screen_poll = now + self.screen_poll_seconds
+            try:
+                screen_result = self.process_screen_request()
+            except Exception as exc:
+                # Screenshot transport must never prevent the next scheduler tick.
+                screen_result = {"state": "error", "error": type(exc).__name__}
         return {"host_id": self.worker.host_id, "renewals": renewals,
                 "screen": screen_result, "dispatch": dispatch}
 
