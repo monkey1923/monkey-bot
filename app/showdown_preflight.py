@@ -135,3 +135,63 @@ def plan_showdown_cards(
             preflight=result,
         ))
     return tuple(results)
+
+
+@dataclass(frozen=True)
+class ShowdownNestPlan:
+    """Read-only planning result for one nest in a fleet batch."""
+
+    instance_id: str
+    cards: tuple[ShowdownCardPreflight, ...]
+    error: str | None = None
+
+    @property
+    def ready_count(self) -> int:
+        return sum(card.ready for card in self.cards)
+
+    @property
+    def review_count(self) -> int:
+        return sum(
+            card.recognition_status != "recognized"
+            or (card.preflight is not None and card.preflight.decision.status == "needs_review")
+            for card in self.cards
+        )
+
+    @property
+    def blocked_count(self) -> int:
+        return sum(
+            not card.ready
+            and card.recognition_status == "recognized"
+            and card.preflight is not None
+            and card.preflight.decision.status == "blocked"
+            for card in self.cards
+        )
+
+
+def plan_showdown_fleet(
+    nest_inputs: dict[str, tuple[str, InventoryObservation]],
+    *,
+    now: datetime | None = None,
+    max_age_seconds: int = 30,
+) -> tuple[ShowdownNestPlan, ...]:
+    """Build independent read-only Showdown plans for multiple nests.
+
+    Each entry is (OCR text, that same nest's Bag observation). A malformed
+    nest entry is reported without preventing other nests from being planned.
+    No inventory observation or card data is shared between nests.
+    """
+    plans: list[ShowdownNestPlan] = []
+    for instance_id in sorted(nest_inputs):
+        try:
+            ocr_text, observation = nest_inputs[instance_id]
+            cards = plan_showdown_cards(
+                instance_id,
+                ocr_text,
+                observation,
+                now=now,
+                max_age_seconds=max_age_seconds,
+            )
+            plans.append(ShowdownNestPlan(instance_id, cards))
+        except (TypeError, ValueError, AttributeError) as exc:
+            plans.append(ShowdownNestPlan(instance_id, (), error=str(exc)))
+    return tuple(plans)
