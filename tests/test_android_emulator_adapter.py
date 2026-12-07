@@ -360,6 +360,47 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process.kill.assert_not_called()
         self.assertIn("nest-1", self.adapter._processes)
 
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_stop_refuses_when_owned_pid_metadata_does_not_match(self, run, popen):
+        import json
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        process.pid = 1234
+        popen.return_value = process
+        self.adapter.start("nest-1")
+
+        handle = self.adapter._ownership_fds["nest-1"]
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 9999}) + "\\n")
+        handle.flush()
+
+        with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
+            self.adapter.stop("nest-1")
+        process.terminate.assert_not_called()
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_health_probe_refuses_when_owned_pid_metadata_does_not_match(self, run, popen):
+        import json
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        process.pid = 1234
+        popen.return_value = process
+        self.adapter.start("nest-1")
+
+        handle = self.adapter._ownership_fds["nest-1"]
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 9999}) + "\\n")
+        handle.flush()
+
+        with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
+            self.adapter.is_process_running("nest-1")
+
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
