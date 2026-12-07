@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.database import connect, initialize_database
+from app.database import SCHEMA, connect, initialize_database
 
 
 class WorkspaceSchemaTests(unittest.TestCase):
@@ -34,23 +34,29 @@ class WorkspaceSchemaTests(unittest.TestCase):
             self.assertEqual(default["name"], "Default workspace")
 
     def test_existing_single_workspace_records_are_backfilled(self):
+        # Build a database using the pre-workspace core schema, then run the
+        # current initializer to exercise its additive tenant migration.
         with connect(self.db_path) as db:
-            db.execute("""CREATE TABLE accounts (
-                id TEXT PRIMARY KEY, label TEXT NOT NULL, created_at TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TABLE android_instances (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TABLE assignments (
-                id TEXT PRIMARY KEY, assigned_at TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TABLE account_activity (
-                id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL
-            )""")
-            db.execute("INSERT INTO accounts VALUES('a1','old account','2026-01-01')")
-            db.execute("INSERT INTO android_instances VALUES('i1','old instance','2026-01-01')")
-            db.execute("INSERT INTO assignments VALUES('as1','2026-01-01')")
-            db.execute("INSERT INTO account_activity VALUES('act1','2026-01-01')")
+            db.executescript(SCHEMA)
+            db.execute(
+                """INSERT INTO accounts(
+                    id,label,game_server,account_reference,status,notes,created_at,updated_at
+                ) VALUES('a1','old account',NULL,NULL,'active',NULL,'2026-01-01','2026-01-01')"""
+            )
+            db.execute(
+                """INSERT INTO android_instances(
+                    id,name,provider,region,status,endpoint,created_at,updated_at
+                ) VALUES('i1','old instance',NULL,NULL,'planned',NULL,'2026-01-01','2026-01-01')"""
+            )
+            db.execute(
+                "INSERT INTO assignments(id,account_id,instance_id,assigned_at,released_at) "
+                "VALUES('as1','a1','i1','2026-01-01',NULL)"
+            )
+            db.execute(
+                """INSERT INTO account_activity(
+                    id,account_id,activity_type,amount,details,occurred_at,created_at
+                ) VALUES('act1','a1','note',NULL,'legacy','2026-01-01','2026-01-01')"""
+            )
 
         initialize_database(self.db_path)
         with connect(self.db_path) as db:
