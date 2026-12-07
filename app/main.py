@@ -553,6 +553,18 @@ def revoke_runtime_host_credential(host_id: str):
     return {'host_id': host_id, 'revoked': True}
 
 
+@app.get('/api/runtime/capacity-estimate')
+def runtime_capacity_estimate(platform: str = "android", cpu_slots: int = 1,
+                              memory_mb: int = 1024, storage_mb: int = 0):
+    """Estimate additional slots from healthy hosts for a stated guest profile."""
+    try:
+        return get_scheduler().estimate_capacity(
+            platform, cpu_slots, memory_mb, storage_mb
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get('/api/runtime/scheduler')
 def runtime_scheduler_snapshot():
     """Expose queued/starting/running counts and registered runtime hosts."""
