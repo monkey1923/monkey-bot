@@ -235,6 +235,20 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(guest["runtime_health"], "unresponsive")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_detailed_android_health_status_is_saved_per_guest(self):
+        class ClassifiedAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                return "android_not_booted"
+
+        adapter = ClassifiedAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        result = worker.maintain_running()
+        self.assertEqual(result[0]["state"], "health_probe_failed")
+        guest = next(item for item in self.scheduler.snapshot()["guest_statuses"] if item["instance_id"] == "nest-a")
+        self.assertEqual(guest["runtime_health"], "android_not_booted")
+        self.assertIn("boot-complete", guest["runtime_health_detail"])
+
     def test_running_guest_is_stopped_when_process_health_probe_errors(self):
         class ProbeErrorAdapter(FakeAdapter):
             def is_process_running(self, instance_id):
