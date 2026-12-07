@@ -161,6 +161,24 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.started, ["nest-a"])
         self.assertEqual(restarted.maintain_running()[0]["state"], "renewed")
 
+    def test_recovery_probe_error_keeps_guest_lease_reserved(self):
+        adapter = FakeAdapter()
+        original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(original.run_once()["state"], "running")
+
+        class UninspectableAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                raise RuntimeError("adb transport unavailable")
+
+        restarted = RuntimeWorker(self.scheduler, UninspectableAdapter(), "host-a", "android")
+        recovered = restarted.recover_owned_leases()
+        self.assertEqual(recovered[0]["state"], "blocked")
+        self.assertIn("process inspection failed", recovered[0]["reason"])
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["running"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+        self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
+
     def test_recovery_requeues_lease_when_guest_process_is_absent(self):
         adapter = FakeAdapter()
         original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
