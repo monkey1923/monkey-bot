@@ -283,8 +283,7 @@ class AndroidEmulatorAdapter:
                 owner = record.get("instance_id")
                 recorded_pid = record.get("pid")
                 if owner != instance_id or recorded_pid != matches[0] or (
-                    record.get("start_ticks") is not None
-                    and record.get("start_ticks") != self._process_start_time(matches[0])
+                    record.get("start_ticks") != self._process_start_time(matches[0])
                 ):
                     raise RuntimeError(
                         f"AVD {avd_name} already has an emulator process; ownership is "
