@@ -40,6 +40,30 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["starting"], 160)
         self.assertEqual(snapshot["states"]["queued"], 340)
 
+    def test_total_capacity_is_capped_at_500_and_reported(self):
+        for index in range(500):
+            self.scheduler.enqueue(f"capacity-{index:03}", "android")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["total_profiles"], 500)
+        self.assertEqual(snapshot["total_capacity_limit"], 500)
+        self.assertEqual(snapshot["available_profile_slots"], 0)
+        with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
+            self.scheduler.enqueue("capacity-overflow", "android")
+        # Re-enqueuing an existing profile is idempotent even at capacity.
+        self.scheduler.enqueue("capacity-000", "android")
+        self.assertEqual(self.scheduler.snapshot()["total_profiles"], 500)
+
+    def test_custom_capacity_and_active_limit_validation(self):
+        with self.assertRaises(ValueError):
+            InstanceScheduler(self.database, active_limit=6, total_capacity_limit=5)
+        small = InstanceScheduler(
+            self.database, active_limit=2, total_capacity_limit=3, clock=self.clock
+        )
+        for index in range(3):
+            small.enqueue(f"small-{index}", "android")
+        with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
+            small.enqueue("small-overflow", "android")
+
     def test_expired_lease_returns_instance_to_queue(self):
         self.scheduler.register_host(
             HostCapacity("phone-1", "android", 8, 8192, 10000, 4)

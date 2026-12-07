@@ -34,14 +34,18 @@ class InstanceScheduler:
         self,
         database: str | Path,
         active_limit: int = 160,
+        total_capacity_limit: int = 500,
         lease_seconds: int = 90,
         heartbeat_timeout: int = 60,
         clock=time.time,
     ) -> None:
-        if active_limit < 1 or lease_seconds < 1 or heartbeat_timeout < 1:
+        if active_limit < 1 or total_capacity_limit < 1 or lease_seconds < 1 or heartbeat_timeout < 1:
             raise ValueError("limits and timeouts must be positive")
+        if active_limit > total_capacity_limit:
+            raise ValueError("active_limit cannot exceed total_capacity_limit")
         self.database = str(database)
         self.active_limit = active_limit
+        self.total_capacity_limit = total_capacity_limit
         self.lease_seconds = lease_seconds
         self.heartbeat_timeout = heartbeat_timeout
         self.clock = clock
@@ -132,13 +136,26 @@ class InstanceScheduler:
             raise ValueError("instance resource requirements are invalid")
         now = self.clock()
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            exists = db.execute(
+                "SELECT 1 FROM instance_profiles WHERE instance_id=?", (instance_id,)
+            ).fetchone()
+            if exists:
+                db.commit()
+                return
+            total = db.execute("SELECT COUNT(*) FROM instance_profiles").fetchone()[0]
+            if total >= self.total_capacity_limit:
+                db.rollback()
+                raise ValueError(
+                    f"fleet capacity reached ({self.total_capacity_limit} instance profiles)"
+                )
             db.execute("""
                 INSERT INTO instance_profiles
                 (instance_id, platform, cpu_slots, memory_mb, storage_mb,
                  state, updated_at)
                 VALUES (?, ?, ?, ?, ?, 'queued', ?)
-                ON CONFLICT(instance_id) DO NOTHING
             """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now))
+            db.commit()
 
     def schedule(self, limit: int = 1, host_id: str | None = None) -> list[dict[str, Any]]:
         """Assign queued profiles to fresh hosts, respecting all capacity limits."""
@@ -358,6 +375,8 @@ class InstanceScheduler:
             active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
                 "active_limit": self.active_limit,
+                "total_capacity_limit": self.total_capacity_limit,
+                "available_profile_slots": max(0, self.total_capacity_limit - total),
                 "total_profiles": total,
                 "active_profiles": active,
                 "queued_profiles": counts.get("queued", 0),
