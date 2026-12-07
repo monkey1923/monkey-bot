@@ -114,7 +114,8 @@ async function refreshFleet(){
 }
 $('orphaned-guests').addEventListener('click',async e=>{const button=e.target.closest('[data-recover-orphan]');if(!button)return;const instanceId=button.dataset.recoverOrphan;const hostId=button.dataset.formerHost;if(!hostId)return message('Former host ID is missing; cannot safely recover.');const expected='STOPPED '+hostId;const typed=prompt('This releases the safety reservation and requeues '+instanceId+'. ONLY continue after independently verifying that the emulator is stopped on former host '+hostId+'.\n\nType exactly: '+expected);if(typed!==expected)return message('Recovery cancelled; exact confirmation was not entered.');try{await api('/api/runtime/maintenance/orphans/'+encodeURIComponent(instanceId)+'/recover?host_id='+encodeURIComponent(hostId)+'&host_confirmed_stopped=true',{method:'POST'});message(instanceId+' returned to the queue.');await refreshFleet()}catch(err){message('Recovery failed: '+err.message)}});
 $('refresh-fleet').addEventListener('click',()=>refreshFleet().catch(err=>message('Fleet refresh failed: '+err.message)));
-$('guest-state-filter').addEventListener('change',()=>refreshFleet().catch(err=>message('Guest status refresh failed: '+err.message)));\n$('guest-health-filter').addEventListener('change',()=>refreshFleet().catch(err=>message('Guest health refresh failed: '+err.message)));
+$('guest-state-filter').addEventListener('change',()=>refreshFleet().catch(err=>message('Guest status refresh failed: '+err.message)));
+$('guest-health-filter').addEventListener('change',()=>refreshFleet().catch(err=>message('Guest health refresh failed: '+err.message)));
 
 
 
