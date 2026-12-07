@@ -231,6 +231,30 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "another or unverified profile"):
                 adapter._claim_console_port("nest-1", port)
         self.assertNotIn("nest-1", adapter._port_fds)
+    def test_console_port_claim_rejects_live_process_without_recorded_start_time(self):
+        import json
+
+        ownership = Path(self.tempdir.name) / "port-missing-start-time"
+        ownership.mkdir()
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            ownership_dir=ownership,
+            proc_root=Path(self.tempdir.name) / "proc-port-missing-start-time",
+        )
+        port = 5572
+        adapter._port_ownership_path(port).write_text(json.dumps({
+            "instance_id": "nest-1", "pid": 4321, "port": port
+        }) + "\\n", encoding="utf-8")
+        with (
+            patch.object(adapter, "_matching_port_pids", return_value=[4321]),
+            patch.object(adapter, "_process_start_time", return_value=200),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "another or unverified profile"):
+                adapter._claim_console_port("nest-1", port)
+        self.assertNotIn("nest-1", adapter._port_fds)
+
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_console_port_lock_blocks_second_adapter_process(self, run, popen):
