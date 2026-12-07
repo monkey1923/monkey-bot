@@ -130,6 +130,23 @@ def get_scheduler() -> InstanceScheduler:
         raise HTTPException(503, 'Runtime scheduler has not initialized')
     return scheduler
 
+def request_workspace_id(request: Request, db) -> str:
+    """Resolve the active workspace and enforce membership for player tokens."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        return 'default'
+    workspace_id = request.headers.get('X-Monkey-Workspace', '').strip()
+    if not workspace_id:
+        raise HTTPException(400, 'Select a workspace using the X-Monkey-Workspace header.')
+    membership = db.execute(
+        'SELECT workspace_id FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+        (workspace_id, user_id)
+    ).fetchone()
+    if not membership:
+        raise HTTPException(403, 'You are not a member of this workspace.')
+    return workspace_id
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -388,21 +405,24 @@ def health():
     return {'status': 'ok', 'service': 'monkey-bot-api', 'version': '0.4.0'}
 
 @app.post('/api/accounts', status_code=status.HTTP_201_CREATED)
-def create_account(payload: AccountCreate):
+def create_account(payload: AccountCreate, request: Request):
     record = {'id': str(uuid4()), 'label': payload.label.strip(), 'game_server': payload.game_server,
               'account_reference': payload.account_reference, 'status': 'active', 'notes': payload.notes,
               'created_at': now(), 'updated_at': now()}
     if not record['label']:
         raise HTTPException(422, 'label must not be blank')
     with connect() as db:
-        db.execute('''INSERT INTO accounts(id,label,game_server,account_reference,status,notes,created_at,updated_at)
-                      VALUES(:id,:label,:game_server,:account_reference,:status,:notes,:created_at,:updated_at)''', record)
+        workspace_id = request_workspace_id(request, db)
+        record['workspace_id'] = workspace_id
+        db.execute('''INSERT INTO accounts(id,label,game_server,account_reference,status,notes,created_at,updated_at,workspace_id)
+                      VALUES(:id,:label,:game_server,:account_reference,:status,:notes,:created_at,:updated_at,:workspace_id)''', record)
     return record
 
 @app.get('/api/accounts')
-def list_accounts():
+def list_accounts(request: Request):
     with connect() as db:
-        return [dict(row) for row in db.execute('SELECT * FROM accounts ORDER BY created_at,label')]
+        workspace_id = request_workspace_id(request, db)
+        return [dict(row) for row in db.execute('SELECT * FROM accounts WHERE workspace_id=? ORDER BY created_at,label', (workspace_id,))]
 
 
 class AccountStatusUpdate(BaseModel):
@@ -410,34 +430,38 @@ class AccountStatusUpdate(BaseModel):
 
 
 @app.patch('/api/accounts/{account_id}/status')
-def update_account_status(account_id: str, payload: AccountStatusUpdate):
+def update_account_status(account_id: str, payload: AccountStatusUpdate, request: Request):
     """Change account lifecycle status without deleting its activity history."""
     with connect() as db:
-        account = db.execute('SELECT id,status FROM accounts WHERE id=?', (account_id,)).fetchone()
+        workspace_id = request_workspace_id(request, db)
+        account = db.execute('SELECT id,status FROM accounts WHERE id=? AND workspace_id=?', (account_id, workspace_id)).fetchone()
         if not account:
             raise HTTPException(404, 'Account not found')
-        db.execute('UPDATE accounts SET status=?,updated_at=? WHERE id=?',
-                   (payload.status, now(), account_id))
-        updated = db.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+        db.execute('UPDATE accounts SET status=?,updated_at=? WHERE id=? AND workspace_id=?',
+                   (payload.status, now(), account_id, workspace_id))
+        updated = db.execute('SELECT * FROM accounts WHERE id=? AND workspace_id=?', (account_id, workspace_id)).fetchone()
     return dict(updated)
 
 @app.post('/api/instances', status_code=status.HTTP_201_CREATED)
-def create_instance(payload: InstanceCreate):
+def create_instance(payload: InstanceCreate, request: Request):
     record = {'id': str(uuid4()), 'name': payload.name.strip(), 'provider': payload.provider,
               'region': payload.region, 'status': 'planned', 'endpoint': None,
               'created_at': now(), 'updated_at': now()}
     if not record['name']:
         raise HTTPException(422, 'name must not be blank')
     with connect() as db:
-        db.execute('''INSERT INTO android_instances(id,name,provider,region,status,endpoint,created_at,updated_at)
-                      VALUES(:id,:name,:provider,:region,:status,:endpoint,:created_at,:updated_at)''', record)
+        workspace_id = request_workspace_id(request, db)
+        record['workspace_id'] = workspace_id
+        db.execute('''INSERT INTO android_instances(id,name,provider,region,status,endpoint,created_at,updated_at,workspace_id)
+                      VALUES(:id,:name,:provider,:region,:status,:endpoint,:created_at,:updated_at,:workspace_id)''', record)
     return record
 
 @app.get('/api/instances')
-def list_instances():
+def list_instances(request: Request):
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
         rows = db.execute('''SELECT id,name,provider,region,status,endpoint,created_at,
-            updated_at,last_seen_at FROM android_instances ORDER BY created_at,name''')
+            updated_at,last_seen_at FROM android_instances WHERE workspace_id=? ORDER BY created_at,name''', (workspace_id,))
         return [dict(row) for row in rows]
 
 class InstanceStatusUpdate(BaseModel):
@@ -445,15 +469,16 @@ class InstanceStatusUpdate(BaseModel):
 
 
 @app.patch('/api/instances/{instance_id}/status')
-def update_instance_status(instance_id: str, payload: InstanceStatusUpdate):
+def update_instance_status(instance_id: str, payload: InstanceStatusUpdate, request: Request):
     """Update the recorded lifecycle state of an Android instance."""
     with connect() as db:
-        instance = db.execute('SELECT id FROM android_instances WHERE id=?', (instance_id,)).fetchone()
+        workspace_id = request_workspace_id(request, db)
+        instance = db.execute('SELECT id FROM android_instances WHERE id=? AND workspace_id=?', (instance_id, workspace_id)).fetchone()
         if not instance:
             raise HTTPException(404, 'Android instance not found')
-        db.execute('UPDATE android_instances SET status=?,updated_at=? WHERE id=?',
-                   (payload.status, now(), instance_id))
-        updated = db.execute('SELECT * FROM android_instances WHERE id=?', (instance_id,)).fetchone()
+        db.execute('UPDATE android_instances SET status=?,updated_at=? WHERE id=? AND workspace_id=?',
+                   (payload.status, now(), instance_id, workspace_id))
+        updated = db.execute('SELECT * FROM android_instances WHERE id=? AND workspace_id=?', (instance_id, workspace_id)).fetchone()
     return dict(updated)
 
 @app.post('/api/instances/{instance_id}/heartbeat-token')
