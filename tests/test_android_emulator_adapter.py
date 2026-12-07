@@ -246,7 +246,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         port = 5572
         adapter._port_ownership_path(port).write_text(json.dumps({
             "instance_id": "nest-1", "pid": 4321, "port": port
-        }) + "\\n", encoding="utf-8")
+        }) + "\n", encoding="utf-8")
         with (
             patch.object(adapter, "_matching_port_pids", return_value=[4321]),
             patch.object(adapter, "_process_start_time", return_value=200),
