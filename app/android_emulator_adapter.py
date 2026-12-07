@@ -127,6 +127,40 @@ class AndroidEmulatorAdapter:
     def _port_ownership_path(self, port: int) -> Path:
         return self.ownership_dir / f"console-port-{port}.lock"
 
+    def _matching_port_pids(self, port: int) -> list[int]:
+        """Find emulator processes using a console port, failing closed on unreadable /proc."""
+        matches: list[int] = []
+        try:
+            entries = list(self.proc_root.iterdir())
+        except OSError as exc:
+            raise RuntimeError(
+                "Cannot inspect /proc; refusing to assume emulator console port is free"
+            ) from exc
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Cannot inspect process {entry.name}; console-port ownership is uncertain"
+                ) from exc
+            argv = [
+                part.decode("utf-8", errors="replace")
+                for part in raw.split(bytes([0])) if part
+            ]
+            if not argv or Path(argv[0]).name not in {
+                "emulator", "emulator64-arm", "emulator64-x86"
+            }:
+                continue
+            if "-port" in argv:
+                index = argv.index("-port")
+                if index + 1 < len(argv) and argv[index + 1] == str(port):
+                    matches.append(int(entry.name))
+        return matches
+
     def _claim_console_port(self, instance_id: str, port: int) -> None:
         """Reserve a console port across host-agent processes using flock."""
         if instance_id in self._port_fds:
@@ -148,30 +182,20 @@ class AndroidEmulatorAdapter:
                 raise RuntimeError(
                     f"Console port {port} ownership metadata is invalid"
                 ) from exc
-            old_pid = record.get("pid")
-            old_owner = record.get("instance_id")
-            if isinstance(old_pid, int) and old_pid > 0:
-                process_cmdline = self.proc_root / str(old_pid) / "cmdline"
-                try:
-                    argv = [
-                        part.decode("utf-8", errors="replace")
-                        for part in process_cmdline.read_bytes().split(bytes([0])) if part
-                    ]
-                except FileNotFoundError:
-                    argv = []
-                except OSError as exc:
+            matches = self._matching_port_pids(port)
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"Console port {port} is used by multiple emulator processes; "
+                    "ownership is ambiguous and requires operator review"
+                )
+            if matches:
+                if record.get("instance_id") != instance_id or record.get("pid") != matches[0]:
                     raise RuntimeError(
-                        f"Cannot inspect prior console-port owner {old_pid}; refusing reuse"
-                    ) from exc
-                if argv and "-port" in argv:
-                    index = argv.index("-port")
-                    if index + 1 < len(argv) and argv[index + 1] == str(port):
-                        if old_owner != instance_id:
-                            raise RuntimeError(
-                                f"Emulator console port {port} is still used by profile {old_owner}"
-                            )
-                        self._port_fds[instance_id] = handle
-                        return
+                        f"Emulator console port {port} is already used by another or "
+                        "unverified profile"
+                    )
+                self._port_fds[instance_id] = handle
+                return
             handle.seek(0)
             handle.truncate()
             handle.write(json.dumps({"instance_id": instance_id, "pid": None, "port": port}) + "\n")
