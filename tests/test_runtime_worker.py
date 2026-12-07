@@ -500,6 +500,41 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(worker.maintain_running()[0]["state"], "renewed")
         self.assertEqual(adapter.stopped, ["nest-a"])
 
+    def test_android_restart_is_limited_per_lease_then_guest_is_stopped(self):
+        class NeverBootsAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.checks = 0
+            def health_status(self, instance_id):
+                self.checks += 1
+                return "android_not_booted"
+
+        adapter = NeverBootsAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=1,
+            max_restarts_per_lease=1,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        first = worker.maintain_running()
+        self.assertEqual(first[0]["state"], "restarted")
+        self.assertEqual(adapter.started, ["nest-a", "nest-a"])
+        self.clock.value += 1
+        second = worker.maintain_running()
+        self.assertEqual(second[0]["state"], "health_probe_failed")
+        self.assertEqual(adapter.started, ["nest-a", "nest-a"])
+        self.assertEqual(adapter.stopped, ["nest-a", "nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_restart_limit_must_not_be_negative(self):
+        with self.assertRaisesRegex(ValueError, "max_restarts_per_lease"):
+            RuntimeWorker(
+                self.scheduler, FakeAdapter(), "host-a", "android",
+                max_restarts_per_lease=-1,
+            )
+
     def test_android_restart_failure_releases_only_after_confirmed_stop(self):
         class RestartFailureAdapter(FakeAdapter):
             def __init__(self):
