@@ -95,6 +95,24 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
+    def test_is_healthy_requires_android_shell_round_trip(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="MONKEY_BOT_OK\n", returncode=0)
+            self.assertTrue(adapter.is_healthy("nest-1"))
+            self.assertEqual(run.call_args.args[0][-4:], [
+                "sh", "-c",
+                'test "$(getprop sys.boot_completed)" = "1" && echo MONKEY_BOT_OK'
+            ])
+            run.return_value = MagicMock(stdout="", returncode=1)
+            self.assertFalse(adapter.is_healthy("nest-1"))
+
     def test_wait_until_booted_checks_sys_boot_completed(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
