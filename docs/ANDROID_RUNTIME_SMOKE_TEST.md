@@ -15,6 +15,20 @@ For a Linux KVM host, verify that:
 
 Do not treat an SDK directory by itself as proof that the emulator is installed. Do not mark a host runtime-ready when any required probe fails.
 
+Run the read-only readiness check from the repository root:
+
+```bash
+python scripts/check_android_runtime.py --workspace .
+```
+
+To point it at a non-default SDK installation:
+
+```bash
+python scripts/check_android_runtime.py --workspace . --sdk-root "$ANDROID_SDK_ROOT"
+```
+
+The command prints a JSON report, lists blockers on standard error, exits 0 only when runtime prerequisites are present, and exits 1 when the host is not ready. It does not launch an emulator or change host settings.
+
 ## 1. Single-guest launch
 
 1. Register one test host with a deliberately small capacity limit.
