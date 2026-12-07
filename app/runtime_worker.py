@@ -19,7 +19,8 @@ class RuntimeWorker:
                  max_health_checks_per_tick: int = 4,
                  health_check_clock: Callable[[], float] | None = None,
                  max_consecutive_health_failures: int = 3,
-                 max_restarts_per_lease: int = 1) -> None:
+                 max_restarts_per_lease: int = 1,
+                 startup_timeout_seconds: float = 300.0) -> None:
         if not host_id.strip() or not platform.strip():
             raise ValueError("host_id and platform are required")
         if health_check_interval_seconds <= 0 or max_health_checks_per_tick <= 0:
@@ -28,6 +29,8 @@ class RuntimeWorker:
             raise ValueError("max_consecutive_health_failures must be positive")
         if max_restarts_per_lease < 0:
             raise ValueError("max_restarts_per_lease cannot be negative")
+        if startup_timeout_seconds <= 0:
+            raise ValueError("startup_timeout_seconds must be positive")
         self.scheduler = scheduler
         self.adapter = adapter
         self.host_id = host_id
@@ -36,6 +39,8 @@ class RuntimeWorker:
         self.max_health_checks_per_tick = int(max_health_checks_per_tick)
         self.max_consecutive_health_failures = int(max_consecutive_health_failures)
         self.max_restarts_per_lease = int(max_restarts_per_lease)
+        self.startup_timeout_seconds = float(startup_timeout_seconds)
+        self._startup_started_at: dict[str, float] = {}
         self._restart_attempts: dict[str, int] = {}
         self._consecutive_health_failures: dict[str, int] = {}
         self._health_check_clock = health_check_clock or time.monotonic
@@ -67,6 +72,16 @@ class RuntimeWorker:
 
     def _finish_startup(self, instance_id: str, token: str) -> dict[str, str]:
         """Check readiness once per tick so startup never blocks lease renewal."""
+        started_at = self._startup_started_at.setdefault(
+            instance_id, self._health_check_clock()
+        )
+        if self._health_check_clock() - started_at >= self.startup_timeout_seconds:
+            state = self._stop_and_resolve(
+                instance_id, token, "Android startup timed out", "startup_timeout",
+            )
+            self._starting_leases.pop(instance_id, None)
+            self._startup_started_at.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": state}
         is_booted = getattr(self.adapter, "is_booted", None)
         try:
             ready = not callable(is_booted) or bool(is_booted(instance_id))
@@ -76,6 +91,7 @@ class RuntimeWorker:
                 "boot_probe_failed",
             )
             self._starting_leases.pop(instance_id, None)
+            self._startup_started_at.pop(instance_id, None)
             return {"instance_id": instance_id, "state": state}
         if not ready:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
@@ -94,6 +110,7 @@ class RuntimeWorker:
             self._starting_leases.pop(instance_id, None)
             return {"instance_id": instance_id, "state": state}
         self._starting_leases.pop(instance_id, None)
+        self._startup_started_at.pop(instance_id, None)
         self._running_leases[instance_id] = token
         return {"instance_id": instance_id, "state": "running"}
 
@@ -145,6 +162,7 @@ class RuntimeWorker:
                 continue
             if state == "starting":
                 self._starting_leases[instance_id] = token
+                self._startup_started_at[instance_id] = self._health_check_clock()
                 outcome = self._finish_startup(instance_id, token)
                 outcomes.append({"instance_id": instance_id, "state": outcome["state"]})
             elif state == "running":
@@ -185,6 +203,7 @@ class RuntimeWorker:
         is_booted = getattr(self.adapter, "is_booted", None)
         if callable(is_booted):
             self._starting_leases[instance_id] = token
+            self._startup_started_at[instance_id] = self._health_check_clock()
             return self._finish_startup(instance_id, token)
 
         # Adapters without a readiness probe retain the legacy start/ack contract.
@@ -200,6 +219,17 @@ class RuntimeWorker:
         """Renew startup leases without advancing boot probes while readiness is blocked."""
         outcomes = []
         for instance_id, token in list(self._starting_leases.items()):
+            started_at = self._startup_started_at.setdefault(
+                instance_id, self._health_check_clock()
+            )
+            if self._health_check_clock() - started_at >= self.startup_timeout_seconds:
+                state = self._stop_and_resolve(
+                    instance_id, token, "Android startup timed out", "startup_timeout",
+                )
+                self._starting_leases.pop(instance_id, None)
+                self._startup_started_at.pop(instance_id, None)
+                outcomes.append({"instance_id": instance_id, "state": state})
+                continue
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
@@ -219,6 +249,7 @@ class RuntimeWorker:
                 )
                 state = "stop_failed_quarantined"
             self._starting_leases.pop(instance_id, None)
+            self._startup_started_at.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": state})
         return outcomes
 
@@ -473,6 +504,7 @@ class RuntimeWorker:
                     instance_id, token, "worker shutdown", "stopped",
                 )
                 leases.pop(instance_id, None)
+                self._startup_started_at.pop(instance_id, None)
                 if state == "stop_failed_quarantined":
                     continue
                 stopped.append(instance_id)
