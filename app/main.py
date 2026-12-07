@@ -78,7 +78,7 @@ async def require_api_token(request: Request, call_next):
                     '/api/users/me', '/api/users/workspaces', '/api/auth/logout',
                     '/api/auth/accept-invite', '/api/accounts', '/api/instances',
                     '/api/assignments', '/api/activity', '/api/activity/summary',
-                    '/api/users/me/tokens',
+                    '/api/users/me/tokens', '/api/runtime/instances/queue',
                 }
                 allowed_user_prefixes = (
                     '/api/accounts/', '/api/instances/', '/api/assignments/',
@@ -1053,10 +1053,22 @@ def runtime_host_leases(request: Request, host_id: str):
 
 
 @app.post('/api/runtime/instances/queue', status_code=status.HTTP_202_ACCEPTED)
-def queue_runtime_instance(payload: RuntimeInstanceEnqueue):
-    """Queue a desired guest profile for a compatible runtime host."""
-    get_scheduler().enqueue(**payload.model_dump())
-    return {'instance_id': payload.instance_id, 'state': 'queued'}
+def queue_runtime_instance(payload: RuntimeInstanceEnqueue, request: Request):
+    """Queue a desired guest profile under its owning workspace."""
+    with connect() as db:
+        user_id = getattr(request.state, 'user_id', None)
+        registered = db.execute(
+            'SELECT workspace_id FROM android_instances WHERE id=?',
+            (payload.instance_id,)
+        ).fetchone()
+        if user_id:
+            workspace_id = request_workspace_id(request, db)
+            if not registered or registered['workspace_id'] != workspace_id:
+                raise HTTPException(404, 'Android instance not found in the selected workspace.')
+        else:
+            workspace_id = registered['workspace_id'] if registered else 'default'
+    get_scheduler().enqueue(**payload.model_dump(), workspace_id=workspace_id)
+    return {'instance_id': payload.instance_id, 'workspace_id': workspace_id, 'state': 'queued'}
 
 
 @app.post('/api/runtime/schedule')
