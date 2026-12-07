@@ -122,6 +122,34 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_startup_probe_and_stop_failure_quarantines_guest(self):
+        class UnstoppableBootProbeAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                raise RuntimeError("adb unavailable")
+            def stop(self, instance_id):
+                raise RuntimeError("adb stop failed")
+
+        adapter = UnstoppableBootProbeAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = worker.run_once()
+        self.assertEqual(result["state"], "stop_failed_quarantined")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+
+    def test_stop_all_quarantines_guest_when_shutdown_fails(self):
+        class UnstoppableAdapter(FakeAdapter):
+            def stop(self, instance_id):
+                raise RuntimeError("adb stop failed")
+
+        adapter = UnstoppableAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        self.assertEqual(worker.stop_all(), [])
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+
     def test_recovery_reattaches_running_guest_without_duplicate_launch(self):
         adapter = FakeAdapter()
         original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
