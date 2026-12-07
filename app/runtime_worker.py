@@ -185,6 +185,9 @@ class RuntimeWorker:
                 self._restart_attempts[instance_id] = int(
                     recovery_state.get("restart_attempts", 0)
                 )
+                self._consecutive_health_failures[instance_id] = int(
+                    recovery_state.get("health_failures", 0)
+                )
                 outcomes.append({"instance_id": instance_id, "state": "reattached"})
             else:
                 outcomes.append({"instance_id": instance_id, "state": "unsupported_state"})
@@ -340,7 +343,9 @@ class RuntimeWorker:
                     save_health(health_state, detail)
                 except Exception as exc:
                     save_health("adb_unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
-                    failures = self._consecutive_health_failures.get(instance_id, 0) + 1
+                    record_failure = getattr(self.scheduler, "record_lease_health_failure", None)
+                    failures = (record_failure(instance_id, token) if callable(record_failure)
+                                else self._consecutive_health_failures.get(instance_id, 0) + 1)
                     self._consecutive_health_failures[instance_id] = failures
                     if failures < self.max_consecutive_health_failures:
                         if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
@@ -375,8 +380,13 @@ class RuntimeWorker:
                     continue
                 if guest_ok:
                     self._consecutive_health_failures.pop(instance_id, None)
+                    reset_failures = getattr(self.scheduler, "reset_lease_health_failures", None)
+                    if callable(reset_failures):
+                        reset_failures(instance_id, token)
                 elif health_state != "process_absent" and probe_name != "process":
-                    failures = self._consecutive_health_failures.get(instance_id, 0) + 1
+                    record_failure = getattr(self.scheduler, "record_lease_health_failure", None)
+                    failures = (record_failure(instance_id, token) if callable(record_failure)
+                                else self._consecutive_health_failures.get(instance_id, 0) + 1)
                     self._consecutive_health_failures[instance_id] = failures
                     if failures < self.max_consecutive_health_failures:
                         if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
@@ -454,6 +464,9 @@ class RuntimeWorker:
                         outcomes.append({"instance_id": instance_id, "state": state})
                         continue
                     self._consecutive_health_failures.pop(instance_id, None)
+                    reset_failures = getattr(self.scheduler, "reset_lease_health_failures", None)
+                    if callable(reset_failures):
+                        reset_failures(instance_id, token)
                     self._next_health_check_at[instance_id] = (
                         self._health_check_clock() + self.health_check_interval_seconds
                     )
