@@ -22,7 +22,7 @@ class RemoteSchedulerTests(unittest.TestCase):
         self.calls = []
         def opener(request, timeout):
             self.calls.append((request, timeout))
-            if request.full_url.endswith("/api/runtime/schedule?limit=1&host_id=host-a"):
+            if request.full_url.endswith("/api/runtime/hosts/host-a/claim?limit=1"):
                 return FakeResponse({"assignments": [{"instance_id": "nest-1"}]})
             return FakeResponse({"ok": True})
         self.client = RemoteScheduler("https://bot.example", "secret", opener=opener)
@@ -37,7 +37,10 @@ class RemoteSchedulerTests(unittest.TestCase):
     def test_schedule_is_scoped_to_host(self):
         assignments = self.client.schedule(limit=1, host_id="host-a")
         self.assertEqual(assignments[0]["instance_id"], "nest-1")
-        self.assertIn("host_id=host-a", self.calls[0][0].full_url)
+        self.assertEqual(
+            self.calls[0][0].full_url,
+            "https://bot.example/api/runtime/hosts/host-a/claim?limit=1",
+        )
 
     def test_enqueue_posts_profile(self):
         self.client.enqueue("nest-1", "android", 1, 1024, 200)
