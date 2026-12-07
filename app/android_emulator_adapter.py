@@ -300,15 +300,26 @@ class AndroidEmulatorAdapter:
                         )
             if instance_id in self._ownership_fds:
                 return
+            port = self.port_for_instance(instance_id) if self.port_for_instance is not None else None
+            if port is not None and (
+                isinstance(port, bool) or not isinstance(port, int)
+                or port < 5554 or port > 65534 or port % 2
+            ):
+                raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
             _, existing_pid = self._claim_avd(instance_id, avd_name)
-            if existing_pid is not None:
-                return
+            try:
+                if port is not None:
+                    self._claim_console_port(instance_id, port)
+                if existing_pid is not None:
+                    if port is not None:
+                        self._record_console_port_pid(instance_id, port, existing_pid)
+                    return
+            except Exception:
+                self._release_console_port(instance_id)
+                self._release_avd_claim(instance_id, avd_name)
+                raise
             command = [self.emulator_path, "-avd", avd_name]
-            if self.port_for_instance is not None:
-                port = self.port_for_instance(instance_id)
-                if isinstance(port, bool) or not isinstance(port, int) or port < 5554 or port > 65534 or port % 2:
-                    self._release_avd_claim(instance_id, avd_name)
-                    raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
+            if port is not None:
                 command.extend(["-port", str(port)])
             command.extend(self.extra_args)
             process = None
@@ -318,8 +329,11 @@ class AndroidEmulatorAdapter:
                                            env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
                 self._processes[instance_id] = process
                 self._record_avd_pid(instance_id, avd_name, process.pid)
+                if port is not None:
+                    self._record_console_port_pid(instance_id, port, process.pid)
             except Exception as start_error:
                 if process is None:
+                    self._release_console_port(instance_id)
                     self._release_avd_claim(instance_id, avd_name)
                     raise
                 # Popen succeeded but ownership metadata may have failed. Do not
@@ -338,6 +352,7 @@ class AndroidEmulatorAdapter:
                     stopped = process.poll() is not None
                 if stopped:
                     self._processes.pop(instance_id, None)
+                    self._release_console_port(instance_id)
                     self._release_avd_claim(instance_id, avd_name)
                     raise
                 raise RuntimeError(
@@ -471,6 +486,7 @@ class AndroidEmulatorAdapter:
                         raise RuntimeError(
                             f"Emulator process {pid} did not exit; AVD ownership remains reserved"
                         )
+        self._release_console_port(instance_id)
         self._release_avd_claim(instance_id, avd_name)
     def is_booted(self, instance_id: str) -> bool:
         """Perform one non-blocking boot-complete probe for the worker loop."""
