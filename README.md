@@ -6,7 +6,7 @@ Monkey Bot is being developed as a browser-accessible control center for managin
 
 ## Current development status
 
-The runtime scheduler supports up to 500 registered guest profiles and a separately configurable global concurrent active limit. `MONKEY_BOT_ACTIVE_LIMIT` defaults to 160 and can be raised (up to 500) when measured host capacity supports it. This is a scheduling ceiling, not a promise that the available hardware can run that many guests.
+The runtime scheduler supports a configurable pool of instance profiles (500 by default) and a separately configurable active ceiling (500 by default). `MONKEY_BOT_PROFILE_CAPACITY` controls how many emulator profiles can be registered; `MONKEY_BOT_ACTIVE_LIMIT` controls the maximum number allowed to run concurrently. Both are independent of game-account registration: an emulator can be provisioned, tested, and left unassigned until an account is ready. The active ceiling is only an upper bound; actual concurrency is constrained by each connected host's available CPU, memory, storage, and runtime readiness.
 
 The current core includes:
 
@@ -38,7 +38,7 @@ export MONKEY_BOT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_ur
 uvicorn app.main:app --reload
 ```
 
-Set `MONKEY_BOT_ACTIVE_LIMIT` in `.env` (or the process environment) to choose the maximum concurrent guests. It defaults to 160; values above 160 are supported up to the 500-profile fleet ceiling. Increase it only after load-testing the connected hosts.
+Set `MONKEY_BOT_ACTIVE_LIMIT` and `MONKEY_BOT_PROFILE_CAPACITY` in `.env` (or the process environment) to configure concurrent guests and the size of the emulator-profile pool. Both default to 500. These settings do not force the host to run that many guests: the scheduler also enforces each host's reported CPU, memory, storage, per-host instance limit, heartbeat, and readiness. Profiles do not need game accounts assigned to be created or queued.
 
 Open `http://127.0.0.1:8000/` for the dashboard, `http://127.0.0.1:8000/docs` for interactive API documentation, and `http://127.0.0.1:8000/health` for the health check.
 
