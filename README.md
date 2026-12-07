@@ -151,7 +151,7 @@ Monkey Bot is intended to support multiple independent players, not just one ope
 - A player can create and run empty emulator profiles without attaching a game account.
 - Shared hosting capacity, per-player quotas, and usage reporting will be explicit controls rather than hidden assumptions.
 
-The database now has the initial workspace, user, membership, invitation, and API-token tables. Existing single-user records are migrated into a default workspace. This is **database groundwork only**: login, invitation acceptance, role enforcement, workspace-scoped API queries, per-player host permissions, quotas, and the multi-player dashboard are not implemented yet. Do not expose this prototype to other players or the public internet; the current API still uses one shared administrator token.
+The database now has workspace, user, membership, invitation, and per-player API-token tables. Existing single-user records are migrated into a default workspace. Initial player registration and login endpoints are implemented with PBKDF2 password hashes, opaque randomly generated bearer tokens stored as hashes, token revocation, and a player identity/workspace listing endpoint. Public registration is disabled by default with `MONKEY_BOT_ALLOW_SIGNUP=false`. **Important:** player tokens are deliberately restricted to identity/workspace endpoints until all business APIs enforce workspace isolation. Player login is not yet a finished public multi-player product; invitations, role enforcement, workspace-scoped business APIs, per-player host permissions, quotas, rate limiting, and the multi-player dashboard remain outstanding. Do not expose this prototype to the public internet.
 
 ## Security status
 
