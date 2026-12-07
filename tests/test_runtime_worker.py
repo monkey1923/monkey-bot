@@ -143,7 +143,8 @@ class RuntimeWorkerTests(unittest.TestCase):
                 raise RuntimeError("adb stop failed")
 
         adapter = UnstoppableAdapter()
-        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android",
+                               max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         self.assertEqual(worker.stop_all(), [])
         snapshot = self.scheduler.snapshot()
