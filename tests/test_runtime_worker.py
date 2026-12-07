@@ -24,6 +24,9 @@ class FakeAdapter:
         if self.fail:
             raise RuntimeError("simulated launch failure")
         self.started.append(instance_id)
+        # A successful restart makes the guest live again after its prior stop.
+        if instance_id in self.stopped:
+            self.stopped.remove(instance_id)
 
     def stop(self, instance_id):
         self.stopped.append(instance_id)
