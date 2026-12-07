@@ -131,7 +131,10 @@ class InstanceScheduler:
                         ON DELETE CASCADE
                 );
             """)
-            # Add retry metadata to existing databases without requiring a reset.
+            # Add retry and lease-recovery metadata to existing databases without a reset.
+            recovery_columns = {row["name"] for row in db.execute("PRAGMA table_info(runtime_lease_recovery)")}
+            if "health_failures" not in recovery_columns:
+                db.execute("ALTER TABLE runtime_lease_recovery ADD COLUMN health_failures INTEGER NOT NULL DEFAULT 0")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(instance_profiles)")}
             if "failure_count" not in columns:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
