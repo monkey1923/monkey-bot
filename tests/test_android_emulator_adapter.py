@@ -141,7 +141,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=ownership,
         )
-        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
             run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
             adapter.start("nest-1")
@@ -163,13 +163,13 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=ownership,
         )
-        with patch.object(adapter, "_matching_pids", return_value=[4321]), \\
-             patch("app.android_emulator_adapter.subprocess.run") as run, \\
+        with patch.object(adapter, "_matching_pids", return_value=[4321]), \
+             patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
             run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
             adapter.start("nest-1")
             popen.assert_not_called()
-            with patch.object(adapter, "_claim_avd", side_effect=AssertionError("claim reacquired")), \\
+            with patch.object(adapter, "_claim_avd", side_effect=AssertionError("claim reacquired")), \
                  patch("app.android_emulator_adapter.os.kill"):
                 adapter.stop("nest-1")
         self.assertNotIn("nest-1", adapter._ownership_fds)
