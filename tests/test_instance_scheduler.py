@@ -156,6 +156,10 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(orphan_snapshot["states"]["orphaned"], 1)
         self.assertEqual(orphan_snapshot["orphaned_instances"][0]["instance_id"], "nest-orphan")
         self.assertEqual(orphan_snapshot["orphaned_instances"][0]["host_id"], "former-host")
+        orphan = orphan_snapshot["orphaned_instances"][0]
+        self.assertEqual(orphan["former_host_health"], "online")
+        self.assertEqual(orphan["former_host_heartbeat_age_seconds"], 31)
+        self.assertEqual(orphan["quarantine_age_seconds"], 0)
         self.assertTrue(self.scheduler.recover_orphaned(
             "nest-orphan", "former-host", True
         ))
