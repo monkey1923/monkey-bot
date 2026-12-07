@@ -645,6 +645,14 @@ class InstanceScheduler:
                 "total_profiles": total,
                 "active_profiles": active,
                 "queued_profiles": counts.get("queued", 0),
+                "paused_profiles": db.execute(
+                    "SELECT COUNT(*) FROM instance_profiles WHERE state='queued' AND paused=1"
+                ).fetchone()[0],
+                "cooldown_profiles": db.execute(
+                    "SELECT COUNT(*) FROM instance_profiles WHERE state='queued' "
+                    "AND paused=0 AND retry_after IS NOT NULL AND retry_after > ?",
+                    (current,),
+                ).fetchone()[0],
                 "orphaned_profiles": counts.get("orphaned", 0),
                 "orphaned_instances": orphaned_profiles,
                 "guest_statuses": guest_statuses,
