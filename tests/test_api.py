@@ -455,6 +455,28 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNotNone(diagnostic['runtime_age_seconds'])
         self.assertNotIn('heartbeat_token_hash', diagnostic)
 
+    def test_runtime_capacity_estimate_endpoint_uses_registered_host(self):
+        issued = self.client.post('/api/runtime/hosts/capacity-host/credential')
+        token = issued.json()['host_token']
+        host = TestClient(app, headers={'Authorization': 'Bearer ' + token})
+        registered = host.post('/api/runtime/hosts/capacity-host/register', json={
+            'host_id': 'capacity-host', 'platform': 'android',
+            'cpu_slots': 8, 'memory_mb': 8192,
+            'storage_mb': 10000, 'max_instances': 8
+        })
+        self.assertEqual(registered.status_code, 201)
+        estimate = self.client.get('/api/runtime/capacity-estimate', params={
+            'platform': 'android', 'cpu_slots': 2,
+            'memory_mb': 2048, 'storage_mb': 1000
+        })
+        self.assertEqual(estimate.status_code, 200)
+        self.assertEqual(estimate.json()['additional_guests_schedulable_estimate'], 4)
+        self.assertTrue(estimate.json()['is_estimate_only'])
+        invalid = self.client.get('/api/runtime/capacity-estimate', params={
+            'cpu_slots': 0
+        })
+        self.assertEqual(invalid.status_code, 422)
+
     def test_dashboard_summary_combines_registry_and_fleet_capacity(self):
         account = self.client.post('/api/accounts', json={'label': 'dashboard-free'}).json()
         paused = self.client.post('/api/accounts', json={'label': 'dashboard-paused'}).json()
