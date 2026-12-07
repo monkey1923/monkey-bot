@@ -204,14 +204,15 @@ class RuntimeWorker:
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
+            is_healthy = getattr(self.adapter, "is_healthy", None)
             is_running = getattr(self.adapter, "is_process_running", None)
-            if callable(is_running):
+            probe = is_healthy if callable(is_healthy) else is_running
+            if callable(probe):
                 try:
-                    process_running = bool(is_running(instance_id))
+                    process_running = bool(probe(instance_id))
                 except Exception as exc:
-                    # An unreadable process state is not proof that the guest is
-                    # healthy. Stop it and release the lease rather than renewing
-                    # a possibly orphaned runtime indefinitely.
+                    # A failed Android shell health check (or process probe) is
+                    # not proof of a healthy guest. Stop it and resolve the lease.
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
