@@ -92,6 +92,8 @@ class InstanceScheduler:
                     lease_expires REAL,
                     updated_at REAL NOT NULL,
                     last_error TEXT,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    retry_after REAL,
                     FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
@@ -107,6 +109,12 @@ class InstanceScheduler:
                         ON DELETE CASCADE
                 );
             """)
+            # Add retry metadata to existing databases without requiring a reset.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(instance_profiles)")}
+            if "failure_count" not in columns:
+                db.execute("ALTER TABLE instance_profiles ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
+            if "retry_after" not in columns:
+                db.execute("ALTER TABLE instance_profiles ADD COLUMN retry_after REAL")
 
     @staticmethod
     def _validate_id(value: str, label: str) -> None:
@@ -231,8 +239,9 @@ class InstanceScheduler:
                 queue = db.execute("""
                     SELECT * FROM instance_profiles
                     WHERE state='queued' AND platform=?
+                      AND (retry_after IS NULL OR retry_after <= ?)
                     ORDER BY updated_at, instance_id LIMIT ?
-                """, (host["platform"], room * 4)).fetchall()
+                """, (host["platform"], now, room * 4)).fetchall()
                 for item in queue:
                     if len(assignments) >= min(limit, global_slots):
                         break
@@ -308,15 +317,28 @@ class InstanceScheduler:
                 host_id: str | None = None) -> bool:
         """Release only the current lease; failed launches return to the queue."""
         state = "queued" if error else "stopped"
+        now = self.clock()
         with self._connect() as db:
-            cur = db.execute("""
-                UPDATE instance_profiles
-                SET state=?, host_id=NULL, lease_token=NULL, lease_expires=NULL,
-                    updated_at=?, last_error=?
-                WHERE instance_id=? AND lease_token=?
-                  AND state IN ('starting','running','stopping','orphaned')
-                  AND (? IS NULL OR host_id=?)
-            """, (state, self.clock(), error, instance_id, lease_token, host_id, host_id))
+            if error:
+                cur = db.execute("""
+                    UPDATE instance_profiles
+                    SET state='queued', host_id=NULL, lease_token=NULL, lease_expires=NULL,
+                        updated_at=?, last_error=?,
+                        failure_count=failure_count + 1,
+                        retry_after=? + MIN(900, 30 * (2 ^ MIN(failure_count, 5)))
+                    WHERE instance_id=? AND lease_token=?
+                      AND state IN ('starting','running','stopping','orphaned')
+                      AND (? IS NULL OR host_id=?)
+                """, (now, error, now, instance_id, lease_token, host_id, host_id))
+            else:
+                cur = db.execute("""
+                    UPDATE instance_profiles
+                    SET state='stopped', host_id=NULL, lease_token=NULL, lease_expires=NULL,
+                        updated_at=?, last_error=NULL, failure_count=0, retry_after=NULL
+                    WHERE instance_id=? AND lease_token=?
+                      AND state IN ('starting','running','stopping','orphaned')
+                      AND (? IS NULL OR host_id=?)
+                """, (now, instance_id, lease_token, host_id, host_id))
             return cur.rowcount == 1
 
     def reap_expired_leases(self) -> int:
@@ -327,10 +349,12 @@ class InstanceScheduler:
                 UPDATE instance_profiles
                 SET state='queued', host_id=NULL, lease_token=NULL,
                     lease_expires=NULL, updated_at=?,
-                    last_error='startup lease expired before acknowledgement'
+                    last_error='startup lease expired before acknowledgement',
+                    failure_count=failure_count + 1,
+                    retry_after=? + MIN(900, 30 * (2 ^ MIN(failure_count, 5)))
                 WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
-            """, (now, now)).rowcount
+            """, (now, now, now)).rowcount
             # A running guest with an expired lease is NOT automatically queued:
             # its old host may still have the emulator alive during a partition.
             # Keep its resources reserved until that host confirms it stopped.
