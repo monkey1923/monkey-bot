@@ -64,7 +64,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_refuses_to_share_one_active_avd_between_profiles(self, run, popen):
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
         popen.return_value = process
