@@ -612,5 +612,30 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(reopened.snapshot()["states"]["queued"], 1)
 
 
+
+    def test_schedule_automatically_reaps_expired_starting_lease(self):
+        self.scheduler.register_host(HostCapacity("reaper-host", "android", 8, 8192, 10000, 2))
+        self.scheduler.enqueue("expired-start", "android")
+        first = self.scheduler.schedule(host_id="reaper-host")[0]
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.schedule(host_id="reaper-host"), [])
+        guest = next(item for item in self.scheduler.snapshot()["guest_statuses"] if item["instance_id"] == "expired-start")
+        self.assertEqual(guest["state"], "queued")
+        self.assertEqual(guest["failure_count"], 1)
+        self.assertNotEqual(first["lease_token"], guest.get("lease_token"))
+
+    def test_schedule_orphans_expired_running_guest_before_capacity_check(self):
+        self.scheduler.register_host(HostCapacity("reaper-host", "android", 8, 8192, 10000, 1))
+        self.scheduler.enqueue("expired-running", "android")
+        self.scheduler.enqueue("next-guest", "android")
+        first = self.scheduler.schedule(host_id="reaper-host")[0]
+        self.assertTrue(self.scheduler.acknowledge_started("expired-running", first["lease_token"], host_id="reaper-host"))
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.schedule(host_id="reaper-host"), [])
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"]["queued"], 1)
+        self.assertEqual(snapshot["orphaned_instances"][0]["instance_id"], "expired-running")
+
 if __name__ == "__main__":
     unittest.main()
