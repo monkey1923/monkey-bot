@@ -86,7 +86,12 @@ def startup():
         str(database_path().with_name('instance-scheduler.sqlite3'))
     )).expanduser()
     scheduler_path.parent.mkdir(parents=True, exist_ok=True)
-    scheduler = InstanceScheduler(scheduler_path, active_limit=160)
+    active_limit = int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '160'))
+    scheduler = InstanceScheduler(
+        scheduler_path,
+        active_limit=active_limit,
+        total_capacity_limit=500,
+    )
     relay_path = Path(os.getenv('MONKEY_BOT_SCREEN_RELAY_DB', str(database_path().with_name('screen-relay.sqlite3')))).expanduser()
     screen_relay = ScreenRelay(relay_path)
     queue_path = Path(os.getenv('MONKEY_BOT_NEST_TASK_QUEUE_DB', str(database_path().with_name('nest-task-queue.sqlite3')))).expanduser()
