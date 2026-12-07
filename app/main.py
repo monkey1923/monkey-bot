@@ -599,6 +599,10 @@ def register_runtime_host(payload: RuntimeHostRegister):
     """Register measured host capacity; registration does not launch guests."""
     if any(len(item) > 300 for item in payload.readiness_blockers):
         raise HTTPException(422, 'Readiness blocker messages must be 300 characters or fewer')
+    if payload.readiness_status == 'blocked' and any((
+        payload.cpu_slots, payload.memory_mb, payload.storage_mb, payload.max_instances
+    )):
+        raise HTTPException(422, 'Blocked hosts must register zero schedulable resources')
     get_scheduler().register_host(HostCapacity(**payload.model_dump()))
     return {'host_id': payload.host_id, 'registered': True}
 
