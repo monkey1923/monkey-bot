@@ -360,13 +360,13 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4323"
         process_dir.mkdir(parents=True)
         (process_dir / "cmdline").write_bytes(
-            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
         )
         ownership = Path(self.tempdir.name) / "avd-missing-start-time"
         ownership.mkdir()
         import hashlib
         lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
-        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4323}) + "\\n", encoding="utf-8")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4323}) + "\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary,
@@ -460,7 +460,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         cmdline = process_dir / "cmdline"
-        cmdline.write_bytes(b"/opt/android/emulator\\0-avd\\0Test_Device\\0")
+        cmdline.write_bytes(b"/opt/android/emulator\0-avd\0Test_Device\0")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary,
@@ -477,7 +477,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         cmdline = process_dir / "cmdline"
-        cmdline.write_bytes(b"/opt/android/emulator\\0-avd\\0Test_Device\\0")
+        cmdline.write_bytes(b"/opt/android/emulator\0-avd\0Test_Device\0")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary,
@@ -563,7 +563,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             process_dir = proc_root / str(pid)
             process_dir.mkdir(parents=True)
             (process_dir / "cmdline").write_bytes(
-                b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+                b"/opt/android/emulator\0-avd\0Test_Device\0"
             )
         ownership = Path(self.tempdir.name) / "stop-ambiguous-ownership"
         ownership.mkdir()
