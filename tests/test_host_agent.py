@@ -165,6 +165,7 @@ class HostAgentTests(unittest.TestCase):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
         self.assertEqual(first_agent.run_once()["dispatch"]["state"], "running")
+        first_agent.stop()
         restarted_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         restarted_agent = HostAgent(restarted_worker, lambda: self.capacity, poll_seconds=0.1)
         result = restarted_agent.run_once()
@@ -172,6 +173,19 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(result["renewals"][0]["state"], "renewed")
         self.assertEqual(result["dispatch"]["state"], "idle")
         self.assertEqual(self.adapter.running, {"nest-1"})
+
+    def test_second_agent_cannot_recover_or_dispatch_while_owner_is_live(self):
+        first = self.agent.run_once()
+        self.assertEqual(first["dispatch"]["state"], "running")
+        second_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        second = HostAgent(second_worker, lambda: self.capacity, poll_seconds=0.1)
+        result = second.run_once()
+        self.assertEqual(result["state"], "ownership_held_elsewhere")
+        self.assertEqual(result["dispatch"]["state"], "skipped")
+        self.assertFalse(second_worker._running_leases)
+        self.assertEqual(self.adapter.running, {"nest-1"})
+        self.agent.stop()
+        self.assertEqual(second.run_once()["dispatch"]["state"], "idle")
 
     def test_agent_processes_one_screenshot_for_active_guest(self):
         class FakeCapture:
