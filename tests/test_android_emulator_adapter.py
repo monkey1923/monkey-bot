@@ -232,6 +232,23 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Cannot inspect process 4321"):
                 adapter._matching_pids("Test_Device")
 
+    def test_stop_does_not_signal_when_process_table_is_unreadable(self):
+        proc_root = Path(self.tempdir.name) / "proc-stop-inaccessible"
+        proc_root.mkdir()
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=Path(self.tempdir.name) / "ownership-stop-inaccessible",
+        )
+        with patch.object(Path, "iterdir", side_effect=PermissionError("proc denied")):
+            with patch("app.android_emulator_adapter.os.kill") as kill:
+                with self.assertRaisesRegex(RuntimeError, "Cannot inspect /proc"):
+                    adapter.stop("nest-1")
+        kill.assert_not_called()
+        self.assertNotIn("nest-1", adapter._ownership_fds)
+
     def test_same_profile_can_reattach_after_agent_restart(self):
         proc_root = Path(self.tempdir.name) / "proc"
         process_dir = proc_root / "4321"
