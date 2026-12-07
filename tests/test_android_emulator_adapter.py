@@ -378,7 +378,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         handle.write(json.dumps({"instance_id": "nest-1", "pid": 9999}) + "\n")
         handle.flush()
 
-        with self.assertRaisesRegex(RuntimeError, "invalid ownership metadata"):
+        with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
             self.adapter.stop("nest-1")
         process.terminate.assert_not_called()
 
