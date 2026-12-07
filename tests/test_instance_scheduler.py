@@ -92,6 +92,41 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(row["workspace_id"], "default")
         self.assertEqual(migrated.snapshot()["queued_profiles"], 1)
 
+    def test_workspace_profile_quota_is_enforced(self):
+        self.scheduler.set_workspace_limits("small-team", max_profiles=2)
+        self.scheduler.enqueue("small-1", "android", workspace_id="small-team")
+        self.scheduler.enqueue("small-2", "android", workspace_id="small-team")
+        with self.assertRaisesRegex(ValueError, "workspace profile limit reached"):
+            self.scheduler.enqueue("small-3", "android", workspace_id="small-team")
+        # Other workspaces retain their own independent profile allowance.
+        self.scheduler.enqueue("other-1", "android", workspace_id="other-team")
+        self.assertEqual(self.scheduler.workspace_usage("small-team"), {
+            "profiles": 2, "active": 0, "max_profiles": 2, "max_active": None
+        })
+
+    def test_workspace_active_quota_is_enforced_during_dispatch(self):
+        self.scheduler.register_host(
+            HostCapacity("quota-host", "android", 16, 16384, 10000, 8)
+        )
+        self.scheduler.set_workspace_limits("capped-team", max_active=1)
+        for index in range(4):
+            self.scheduler.enqueue(
+                f"capped-{index}", "android", workspace_id="capped-team"
+            )
+        for index in range(2):
+            self.scheduler.enqueue(
+                f"uncapped-{index}", "android", workspace_id="uncapped-team"
+            )
+
+        assignments = self.scheduler.schedule(limit=6, host_id="quota-host")
+        counts = {}
+        for item in assignments:
+            workspace = "capped-team" if item["instance_id"].startswith("capped-") else "uncapped-team"
+            counts[workspace] = counts.get(workspace, 0) + 1
+        self.assertEqual(counts.get("capped-team", 0), 1)
+        self.assertEqual(counts.get("uncapped-team", 0), 2)
+        self.assertEqual(self.scheduler.workspace_usage("capped-team")["active"], 1)
+
     def test_total_capacity_is_capped_at_500_and_reported(self):
         for index in range(500):
             self.scheduler.enqueue(f"capacity-{index:03}", "android")
