@@ -104,7 +104,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_refuses_to_share_console_port_between_active_profiles(self, run, popen):
         run.return_value = MagicMock(
-            stdout="Test_Device\\nOther_Device\\n", returncode=0
+            stdout="Test_Device\nOther_Device\n", returncode=0
         )
         first_process = MagicMock()
         first_process.poll.return_value = None
