@@ -299,5 +299,30 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual([item[0] for item in errors], ["coordinator offline", "still offline"])
 
 
+
+    def test_restarted_agent_recovers_and_renews_guest_while_readiness_blocked(self):
+        first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
+        self.assertEqual(first_agent.run_once()["dispatch"]["state"], "running")
+
+        blocked_capacity = HostCapacity(
+            "host-1", "android", 0, 0, 0, 0,
+            readiness_status="blocked",
+            readiness_blockers=("KVM temporarily unavailable",),
+        )
+        replacement_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        replacement_agent = HostAgent(
+            replacement_worker, lambda: blocked_capacity, poll_seconds=0.1
+        )
+        result = replacement_agent.run_once()
+
+        self.assertEqual(result["state"], "readiness_blocked")
+        self.assertEqual(result["recovery"][0]["state"], "reattached")
+        self.assertEqual(result["renewals"][0]["state"], "renewed")
+        self.assertEqual(result["dispatch"]["state"], "skipped")
+        self.assertTrue(replacement_worker.is_active("nest-1"))
+        self.assertEqual(self.adapter.running, {"nest-1"})
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
 if __name__ == "__main__":
     unittest.main()
