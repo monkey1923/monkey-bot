@@ -202,8 +202,10 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=ownership,
         )
-        with patch("app.android_emulator_adapter.os.kill") as kill, \\
-             patch("app.android_emulator_adapter.time.monotonic", side_effect=[0, 6]):
+        with (
+            patch("app.android_emulator_adapter.os.kill") as kill,
+            patch("app.android_emulator_adapter.time.monotonic", side_effect=[0, 6]),
+        ):
             with self.assertRaisesRegex(RuntimeError, "ownership remains reserved"):
                 adapter.stop("nest-1")
         self.assertEqual(json.loads(lock_path.read_text(encoding="utf-8"))["instance_id"], "nest-1")
