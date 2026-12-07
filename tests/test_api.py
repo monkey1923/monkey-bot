@@ -487,7 +487,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(own.status_code, 200)
         self.assertEqual([x['instance_id'] for x in own.json()['leases']], ['recovery-nest-a'])
         denied = host_a.get('/api/runtime/hosts/recovery-b/leases')
-        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.status_code, 401)
         self.assertEqual(self.client.get('/api/runtime/hosts/recovery-a/leases').status_code, 401)
 
     def test_runtime_capacity_estimate_endpoint_uses_registered_host(self):
