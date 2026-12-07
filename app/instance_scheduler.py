@@ -564,6 +564,25 @@ class InstanceScheduler:
                     max(0, int(float(expiry) - current)) if expiry is not None else None
                 )
                 guest_statuses.append(guest)
+            health_stale_after_seconds = 90
+            health_counts = {"healthy": 0, "unhealthy": 0, "unchecked": 0, "stale": 0}
+            unhealthy_states = {
+                "unresponsive", "process_absent", "adb_unavailable",
+                "adb_unresponsive", "android_not_booted",
+            }
+            for guest in guest_statuses:
+                health_state = guest["runtime_health"]
+                health_age = guest["runtime_health_age_seconds"]
+                if health_state == "unknown" or health_age is None:
+                    health_counts["unchecked"] += 1
+                elif health_age > health_stale_after_seconds:
+                    health_counts["stale"] += 1
+                elif health_state == "healthy":
+                    health_counts["healthy"] += 1
+                elif health_state in unhealthy_states:
+                    health_counts["unhealthy"] += 1
+                else:
+                    health_counts["unchecked"] += 1
             total = sum(counts.values())
             active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
@@ -576,6 +595,11 @@ class InstanceScheduler:
                 "orphaned_profiles": counts.get("orphaned", 0),
                 "orphaned_instances": orphaned_profiles,
                 "guest_statuses": guest_statuses,
+                "guest_health_summary": {
+                    "total": len(guest_statuses),
+                    "stale_after_seconds": health_stale_after_seconds,
+                    "counts": health_counts,
+                },
                 "available_active_slots": max(0, self.active_limit - active),
                 "states": counts,
                 "hosts": host_items,
