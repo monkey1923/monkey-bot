@@ -6,6 +6,9 @@ because the emulator process was spawned.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
+import json
 import os
 import shutil
 import signal
@@ -27,6 +30,7 @@ class AndroidEmulatorAdapter:
         adb_path: str | Path | None = None,
         serial_for_instance: Callable[[str], str] | None = None,
         port_for_instance: Callable[[str], int] | None = None,
+        ownership_dir: str | Path | None = None,
     ) -> None:
         self.avd_for_instance = avd_for_instance
         discovered = shutil.which("emulator")
@@ -38,6 +42,8 @@ class AndroidEmulatorAdapter:
         self.serial_for_instance = serial_for_instance
         self.port_for_instance = port_for_instance
         self._processes: dict[str, subprocess.Popen] = {}
+        self.ownership_dir = Path(ownership_dir or Path.home() / ".cache" / "monkey-bot" / "avd-ownership").expanduser()
+        self._ownership_fds: dict[str, object] = {}
         self._start_lock = threading.RLock()
 
     def check(self) -> dict[str, object]:
@@ -104,11 +110,71 @@ class AndroidEmulatorAdapter:
                 matches.append(int(entry.name))
         return matches
 
+    def _ownership_path(self, avd_name: str) -> Path:
+        digest = hashlib.sha256(avd_name.encode("utf-8")).hexdigest()
+        return self.ownership_dir / f"{digest}.lock"
+
+    def _claim_avd(self, instance_id: str, avd_name: str) -> tuple[object, int | None]:
+        """Take an OS process lock and validate persistent ownership metadata."""
+        self.ownership_dir.mkdir(parents=True, exist_ok=True)
+        handle = self._ownership_path(avd_name).open("a+", encoding="utf-8")
+        try:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError(f"AVD {avd_name} is locked by another host-agent process") from exc
+            handle.seek(0)
+            raw = handle.read()
+            try:
+                record = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                record = {"invalid": True}
+            matches = self._matching_pids(avd_name)
+            if matches:
+                owner = record.get("instance_id")
+                if owner != instance_id or record.get("pid") not in matches:
+                    raise RuntimeError(
+                        f"AVD {avd_name} already has an emulator process; ownership is "
+                        "unknown or belongs to another profile"
+                    )
+                self._ownership_fds[instance_id] = handle
+                return handle, matches[0]
+            # No process is using this AVD. Stale metadata can safely be replaced.
+            handle.seek(0)
+            handle.truncate()
+            handle.write(json.dumps({"instance_id": instance_id, "pid": None}) + "\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            self._ownership_fds[instance_id] = handle
+            return handle, None
+        except Exception:
+            handle.close()
+            raise
+
+    def _record_avd_pid(self, instance_id: str, avd_name: str, pid: int) -> None:
+        handle = self._ownership_fds[instance_id]
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid}) + "\\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+    def _release_avd_claim(self, instance_id: str, avd_name: str) -> None:
+        handle = self._ownership_fds.pop(instance_id, None)
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            handle.truncate()
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+
     def start(self, instance_id: str) -> None:
         if not instance_id or not instance_id.strip():
             raise ValueError("instance_id is required")
-        # Serialize start decisions so two worker threads cannot both observe an
-        # absent AVD process and launch duplicate emulator processes.
         with self._start_lock:
             existing = self._processes.get(instance_id)
             if existing is not None and existing.poll() is None:
@@ -119,28 +185,34 @@ class AndroidEmulatorAdapter:
             avd_name = self.avd_for_instance(instance_id)
             if avd_name not in status["avds"]:
                 raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
-
-            # An AVD is a mutable disk image and may only back one profile at a
-            # time. Do not silently attach another profile to the same guest.
             for other_id, process in self._processes.items():
                 if other_id != instance_id and process.poll() is None:
                     if self.avd_for_instance(other_id) == avd_name:
                         raise RuntimeError(
                             f"AVD {avd_name} is already assigned to active profile {other_id}"
                         )
-            if self._matching_pids(avd_name):
+            if instance_id in self._ownership_fds:
+                return
+            _, existing_pid = self._claim_avd(instance_id, avd_name)
+            if existing_pid is not None:
                 return
             command = [self.emulator_path, "-avd", avd_name]
             if self.port_for_instance is not None:
                 port = self.port_for_instance(instance_id)
                 if isinstance(port, bool) or not isinstance(port, int) or port < 5554 or port > 65534 or port % 2:
+                    self._release_avd_claim(instance_id, avd_name)
                     raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
                 command.extend(["-port", str(port)])
             command.extend(self.extra_args)
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, start_new_session=True,
-                                       env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
-            self._processes[instance_id] = process
+            try:
+                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True,
+                                           env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
+                self._processes[instance_id] = process
+                self._record_avd_pid(instance_id, avd_name, process.pid)
+            except Exception:
+                self._release_avd_claim(instance_id, avd_name)
+                raise
 
     def is_process_running(self, instance_id: str) -> bool:
         process = self._processes.get(instance_id)
@@ -149,6 +221,7 @@ class AndroidEmulatorAdapter:
         return bool(self._matching_pids(self.avd_for_instance(instance_id)))
 
     def stop(self, instance_id: str) -> None:
+        avd_name = self.avd_for_instance(instance_id)
         process = self._processes.get(instance_id)
         if process is not None:
             if process.poll() is None:
@@ -159,22 +232,24 @@ class AndroidEmulatorAdapter:
                     process.kill()
                     process.wait(timeout=5)
             self._processes.pop(instance_id, None)
-            return
-        avd_name = self.avd_for_instance(instance_id)
-        for pid in self._matching_pids(avd_name):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                continue
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and (self.proc_root / str(pid)).exists():
-                time.sleep(0.1)
-            if (self.proc_root / str(pid)).exists():
+        else:
+            # Reacquire the persistent claim before touching a process left by a
+            # previous agent. Never stop a process owned by a different profile.
+            _, _ = self._claim_avd(instance_id, avd_name)
+            for pid in self._matching_pids(avd_name):
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
-                    pass
-        self._processes.pop(instance_id, None)
+                    continue
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and (self.proc_root / str(pid)).exists():
+                    time.sleep(0.1)
+                if (self.proc_root / str(pid)).exists():
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        self._release_avd_claim(instance_id, avd_name)
     def is_booted(self, instance_id: str) -> bool:
         """Perform one non-blocking boot-complete probe for the worker loop."""
         if not self.adb_path or not Path(self.adb_path).is_file():
