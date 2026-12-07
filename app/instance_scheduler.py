@@ -340,6 +340,51 @@ class InstanceScheduler:
             "host_heartbeat_age_seconds": max(0, int(now - row["host_last_seen"])),
         } for row in rows]
 
+    def estimate_capacity(self, platform: str, cpu_slots: int = 1,
+                          memory_mb: int = 1024, storage_mb: int = 0) -> dict[str, Any]:
+        """Estimate additional guest slots from current healthy-host headroom.
+
+        This is a planning estimate, not a benchmark or guarantee of emulator
+        performance. Requirements are explicit so callers can model different
+        guest profiles without assuming a universal Android resource footprint.
+        """
+        self._validate_id(platform, "platform")
+        if cpu_slots < 1 or memory_mb < 1 or storage_mb < 0:
+            raise ValueError("guest resource requirements are invalid")
+        snapshot = self.snapshot()
+        hosts = []
+        for host in snapshot["hosts"]:
+            if host["platform"] != platform or host["health"] != "online":
+                continue
+            by_cpu = host["cpu_available"] // cpu_slots
+            by_memory = host["memory_available_mb"] // memory_mb
+            by_storage = (host["storage_available_mb"] // storage_mb
+                          if storage_mb else host["instance_slots_available"])
+            additional = max(0, min(host["instance_slots_available"],
+                                    by_cpu, by_memory, by_storage))
+            hosts.append({
+                "host_id": host["host_id"],
+                "additional_guest_estimate": additional,
+                "cpu_limited_slots": by_cpu,
+                "memory_limited_slots": by_memory,
+                "storage_limited_slots": by_storage,
+                "instance_slots_available": host["instance_slots_available"],
+            })
+        host_total = sum(item["additional_guest_estimate"] for item in hosts)
+        global_remaining = snapshot["available_active_slots"]
+        return {
+            "platform": platform,
+            "guest_requirements": {
+                "cpu_slots": cpu_slots, "memory_mb": memory_mb,
+                "storage_mb": storage_mb,
+            },
+            "healthy_matching_hosts": len(hosts),
+            "host_capacity_estimate": host_total,
+            "global_active_slots_available": global_remaining,
+            "additional_guests_schedulable_estimate": min(host_total, global_remaining),
+            "is_estimate_only": True,
+        }
+
     def snapshot(self) -> dict[str, Any]:
         with self._connect() as db:
             counts = {
@@ -357,6 +402,19 @@ class InstanceScheduler:
             current = self.clock()
             for row in hosts:
                 item = dict(row)
+                usage = db.execute("""
+                    SELECT COALESCE(SUM(cpu_slots),0) cpu_used,
+                           COALESCE(SUM(memory_mb),0) memory_used,
+                           COALESCE(SUM(storage_mb),0) storage_used,
+                           COUNT(*) instances_used
+                    FROM instance_profiles
+                    WHERE host_id=? AND state IN (?, ?, ?, ?)
+                """, (item["host_id"], *ACTIVE_STATES)).fetchone()
+                item.update(dict(usage))
+                item["cpu_available"] = max(0, item["cpu_slots"] - item["cpu_used"])
+                item["memory_available_mb"] = max(0, item["memory_mb"] - item["memory_used"])
+                item["storage_available_mb"] = max(0, item["storage_mb"] - item["storage_used"])
+                item["instance_slots_available"] = max(0, item["max_instances"] - item["instances_used"])
                 age = max(0, current - item["last_seen"])
                 item["heartbeat_age_seconds"] = int(age)
                 item["health"] = (

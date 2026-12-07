@@ -71,12 +71,23 @@ The command prints a JSON summary. Configure the scheduler only after the databa
 - `POST /api/assignments` (requires an active account and online instance), `GET /api/assignments`, `POST /api/assignments/{assignment_id}/release`, and `GET /api/assignments/history` (optional `limit`, 1–500)
 - `POST /api/activity` and `GET /api/activity` (optional `account_id`, `limit` query parameters)
 - `GET /api/activity/summary` (optional `account_id` query parameter)
+- `GET /api/runtime/scheduler` (fleet profile/host status) and `GET /api/runtime/capacity-estimate` (query parameters: `platform`, `cpu_slots`, `memory_mb`, `storage_mb`; returns a planning estimate from healthy matching hosts, not a performance guarantee)
 
 Activity types: `stamina`, `rally`, `event_points`, `upgrade`, and `note`.
 
 Set `MONKEY_BOT_API_TOKEN` to a long, random secret before starting the service. The dashboard asks for this token and keeps it only in the current browser tab's session storage. Requests to `/api/*`, `/docs`, `/redoc`, and `/openapi.json` require an `Authorization: Bearer <token>` header. If the token is unset, protected endpoints fail closed with HTTP 503. `/health` remains public for uptime checks. Use HTTPS before any remote access, and do not commit the token.
 
 The registry stores account labels and optional reference text only. Do not put game passwords, email passwords, recovery codes, verification codes, VPN credentials, or access tokens in account records or notes.
+
+## Android host preflight (read-only)
+
+Before starting the Linux runtime host agent, run:
+
+```bash
+python scripts/run_host_agent.py --config config/host-agent.example.json --check
+```
+
+The report includes the discovered Android Emulator and ADB executables, configured AVDs, CPU/RAM/disk planning bounds, KVM accessibility, host architecture, and explicit readiness blockers. The preflight does not install packages, download system images, create AVDs, or launch guests. The check exits successfully only when the emulator executable, ADB executable, and at least one AVD are available. Missing KVM is reported separately as a hardware-acceleration blocker; a positive resource estimate is not a load test or a promise that the host can run a particular fleet size.
 
 ## Host heartbeat agent (Linux prototype)
 

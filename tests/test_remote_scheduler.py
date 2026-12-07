@@ -77,11 +77,20 @@ class RemoteSchedulerTests(unittest.TestCase):
         request, _ = self.calls[-1]
         self.assertEqual(json.loads(request.data)["error"], "capture failed")
 
-    def test_requires_https_or_http_and_token(self):
+    def test_requires_https_or_loopback_http_and_token(self):
         with self.assertRaises(ValueError):
             RemoteScheduler("file:///tmp", "secret")
         with self.assertRaises(ValueError):
+            RemoteScheduler("http://bot.example", "secret")
+        with self.assertRaises(ValueError):
+            RemoteScheduler("https://user:password@bot.example", "secret")
+        with self.assertRaises(ValueError):
+            RemoteScheduler("https://bot.example/path?token=leak", "secret")
+        with self.assertRaises(ValueError):
             RemoteScheduler("https://bot.example", "")
+        self.assertIsInstance(RemoteScheduler("http://127.0.0.1:8000", "secret"), RemoteScheduler)
+        self.assertIsInstance(RemoteScheduler("http://localhost:8000", "secret"), RemoteScheduler)
+        self.assertIsInstance(RemoteScheduler("https://bot.example", "secret"), RemoteScheduler)
 
 
 if __name__ == "__main__":

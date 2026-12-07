@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .instance_scheduler import HostCapacity
@@ -22,8 +22,16 @@ class RemoteScheduler:
         self.api_token = api_token
         self.timeout = timeout
         self.opener = opener
-        if not self.base_url.startswith(("https://", "http://")):
-            raise ValueError("base_url must be an HTTP(S) URL")
+        parsed = urlsplit(self.base_url)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            raise ValueError("base_url must be an absolute HTTP(S) URL")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("base_url must not contain embedded credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError("base_url must not contain a query string or fragment")
+        loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+        if parsed.scheme == "http" and parsed.hostname.lower() not in loopback_hosts:
+            raise ValueError("remote coordinator URLs must use HTTPS; HTTP is allowed only for loopback development")
         if not api_token:
             raise ValueError("api_token is required")
 

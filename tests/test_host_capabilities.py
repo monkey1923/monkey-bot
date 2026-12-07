@@ -10,7 +10,7 @@ class HostCapabilityTests(unittest.TestCase):
     @patch("app.host_capabilities.shutil.disk_usage")
     @patch("app.host_capabilities._memory_bytes", return_value=(8 * 1024**3, 6 * 1024**3))
     @patch("app.host_capabilities.os.cpu_count", return_value=8)
-    @patch("app.host_capabilities.shutil.which", return_value="/fake/emulator")
+    @patch("app.host_capabilities.shutil.which", side_effect=["/fake/emulator", "/fake/adb"])
     @patch("app.host_capabilities.subprocess.run")
     def test_reports_avd_and_resource_limited_estimate(
         self, run, which, cpu, memory, disk
@@ -20,8 +20,11 @@ class HostCapabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             result = probe_host(temp, sdk_root=temp)
         self.assertEqual(result["avds"], ["avd_one", "avd_two"])
+        self.assertEqual(result["adb_path"], "/fake/adb")
         self.assertEqual(result["estimated_safe_guest_ceiling"], 4)
         self.assertTrue(result["estimate_is_not_a_load_test"])
+        self.assertIn("runtime_ready", result)
+        self.assertIn("hardware_acceleration_ready", result)
 
     @patch("app.host_capabilities.shutil.disk_usage")
     @patch("app.host_capabilities._memory_bytes", return_value=(None, None))
@@ -34,6 +37,14 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertIsNone(result["emulator_path"])
         self.assertEqual(result["estimated_safe_guest_ceiling"], 0)
         self.assertEqual(result["avds"], [])
+        self.assertFalse(result["runtime_ready"])
+        self.assertIn("Android Debug Bridge (adb) was not found.", result["readiness_blockers"])
+
+    def test_rejects_nonpositive_resource_assumptions(self):
+        with self.assertRaises(ValueError):
+            probe_host(memory_per_guest_gb=0)
+        with self.assertRaises(ValueError):
+            probe_host(disk_per_guest_gb=-1)
 
 
 if __name__ == "__main__":

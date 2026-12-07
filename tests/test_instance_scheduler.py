@@ -191,6 +191,13 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["online_hosts"], 0)
         self.assertEqual(snapshot["offline_hosts"], 2)
         self.assertEqual(snapshot["hosts"][0]["health"], "offline")
+        live = next(host for host in snapshot["hosts"] if host["host_id"] == "host-live")
+        self.assertEqual(live["instances_used"], 1)
+        self.assertEqual(live["cpu_used"], 1)
+        self.assertEqual(live["memory_used"], 1024)
+        self.assertEqual(live["cpu_available"], 7)
+        self.assertEqual(live["memory_available_mb"], 7168)
+        self.assertEqual(live["instance_slots_available"], 3)
 
     def test_active_instances_lists_only_running_valid_leases_on_fresh_hosts(self):
         self.scheduler.register_host(HostCapacity("host-a", "android", 8, 8192, 10000, 4))
@@ -207,6 +214,34 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(active[0]["host_id"], "host-a")
         self.clock.advance(61)
         self.assertEqual(self.scheduler.active_instances(), [])
+
+    def test_capacity_estimate_uses_lowest_resource_and_global_limits(self):
+        self.scheduler.register_host(
+            HostCapacity("estimate-host", "android", 8, 8192, 10000, 10)
+        )
+        self.scheduler.enqueue("already-running", "android", 2, 2048, 1000)
+        assignment = self.scheduler.schedule(host_id="estimate-host")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "already-running", assignment["lease_token"], host_id="estimate-host"
+        ))
+        estimate = self.scheduler.estimate_capacity(
+            "android", cpu_slots=2, memory_mb=2048, storage_mb=1000
+        )
+        self.assertEqual(estimate["host_capacity_estimate"], 3)
+        self.assertEqual(estimate["additional_guests_schedulable_estimate"], 3)
+        self.assertTrue(estimate["is_estimate_only"])
+
+    def test_capacity_estimate_excludes_offline_and_other_platform_hosts(self):
+        self.scheduler.register_host(
+            HostCapacity("linux-offline", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.register_host(
+            HostCapacity("ios-host", "ios", 8, 8192, 10000, 4)
+        )
+        self.clock.advance(61)
+        estimate = self.scheduler.estimate_capacity("android")
+        self.assertEqual(estimate["healthy_matching_hosts"], 0)
+        self.assertEqual(estimate["additional_guests_schedulable_estimate"], 0)
 
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
