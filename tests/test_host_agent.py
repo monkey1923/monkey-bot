@@ -324,5 +324,25 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(self.adapter.running, {"nest-1"})
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
 
+
+    def test_unknown_recovery_state_blocks_new_dispatch(self):
+        self.worker.recover_owned_leases = lambda: [
+            {"instance_id": "mystery", "state": "unsupported_state"}
+        ]
+        result = self.agent.run_once()
+        self.assertEqual(result["dispatch"]["state"], "skipped")
+        self.assertEqual(result["dispatch"]["reason"], "host lease recovery is incomplete")
+        self.assertFalse(self.agent._recovery_complete)
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_invalid_lease_recovery_state_is_not_treated_as_safe(self):
+        self.assertTrue(HostAgent._recovery_incomplete([
+            {"instance_id": "bad-lease", "state": "invalid_lease"}
+        ]))
+        self.assertFalse(HostAgent._recovery_incomplete([
+            {"instance_id": "live", "state": "reattached"},
+            {"instance_id": "gone", "state": "process_absent_requeued"},
+        ]))
+
 if __name__ == "__main__":
     unittest.main()
