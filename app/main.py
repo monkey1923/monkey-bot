@@ -78,7 +78,33 @@ async def require_api_token(request: Request, call_next):
                     (bearer_hash,)
                 ).fetchone() if bearer_hash else None
             if host_credential and await _host_token_can_access(request, host_credential['host_id']):
-                request.state.runtime_host_id = host_credential['host_id']
+                host_id = host_credential['host_id']
+                # Guest-control operations are fenced by the current live agent
+                # ownership lease. A valid host API credential alone is not enough:
+                # a stale agent must not control guests after ownership takeover.
+                path = request.url.path
+                ownership_exempt = (
+                    path == f'/api/runtime/hosts/{host_id}/register' or
+                    path == f'/api/runtime/hosts/{host_id}/heartbeat' or
+                    path in {
+                        f'/api/runtime/hosts/{host_id}/ownership/acquire',
+                        f'/api/runtime/hosts/{host_id}/ownership/release',
+                    }
+                )
+                if not ownership_exempt:
+                    supplied_owner = request.headers.get('X-Monkey-Agent-Ownership', '')
+                    with connect() as db:
+                        ownership = db.execute(
+                            'SELECT owner_token, lease_expires FROM runtime_host_agent_ownership WHERE host_id=?',
+                            (host_id,),
+                        ).fetchone()
+                    if (not supplied_owner or not ownership or
+                            not hmac.compare_digest(supplied_owner, ownership['owner_token']) or
+                            float(ownership['lease_expires']) <= __import__('time').time()):
+                        return JSONResponse(status_code=409, content={
+                            'detail': 'Host agent ownership is missing, expired, or held by another agent.'
+                        })
+                request.state.runtime_host_id = host_id
                 request.state.auth_kind = 'runtime_host'
             elif user_credential:
                 allowed_user_paths = {
