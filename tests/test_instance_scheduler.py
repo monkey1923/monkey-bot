@@ -215,6 +215,32 @@ class InstanceSchedulerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.scheduler.record_guest_health("health-guest", "secret-token")
 
+    def test_snapshot_summarizes_fleet_guest_health_and_staleness(self):
+        for guest_id in ("health-good", "health-bad", "health-stale", "health-unchecked"):
+            self.scheduler.enqueue(guest_id, "android")
+        self.scheduler.record_guest_health("health-good", "healthy")
+        self.scheduler.record_guest_health(
+            "health-bad", "android_not_booted", "Android has not completed boot"
+        )
+        self.scheduler.record_guest_health("health-stale", "healthy")
+        self.clock.advance(91)
+
+        snapshot = self.scheduler.snapshot()
+        summary = snapshot["guest_health_summary"]
+        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["stale_after_seconds"], 90)
+        self.assertEqual(summary["counts"], {
+            "healthy": 0, "unhealthy": 0, "unchecked": 1, "stale": 3,
+        })
+
+        # A fresh check is classified independently from stale observations.
+        self.scheduler.record_guest_health("health-good", "healthy")
+        self.scheduler.record_guest_health("health-bad", "adb_unresponsive")
+        refreshed = self.scheduler.snapshot()["guest_health_summary"]
+        self.assertEqual(refreshed["counts"], {
+            "healthy": 1, "unhealthy": 1, "unchecked": 1, "stale": 1,
+        })
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
