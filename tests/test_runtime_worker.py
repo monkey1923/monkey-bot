@@ -225,7 +225,8 @@ class RuntimeWorkerTests(unittest.TestCase):
                 return False
 
         adapter = AndroidHealthAdapter()
-        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android",
+                               max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         result = worker.maintain_running()
         self.assertEqual(result[0]["state"], "health_probe_failed")
@@ -309,7 +310,8 @@ class RuntimeWorkerTests(unittest.TestCase):
                 return "android_not_booted"
 
         adapter = ClassifiedAdapter()
-        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android",
+                               max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         result = worker.maintain_running()
         self.assertEqual(result[0]["state"], "health_probe_failed")
@@ -323,7 +325,8 @@ class RuntimeWorkerTests(unittest.TestCase):
                 raise RuntimeError("adb transport unavailable")
 
         adapter = ProbeErrorAdapter()
-        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android",
+                               max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         outcomes = worker.maintain_running()
         self.assertEqual(outcomes[0]["state"], "process_probe_failed")
@@ -389,6 +392,82 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+
+
+    def test_single_temporary_adb_failure_does_not_stop_guest(self):
+        class FlakyAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.checks = 0
+            def health_status(self, instance_id):
+                self.checks += 1
+                if self.checks == 1:
+                    raise RuntimeError("ADB temporarily unavailable")
+                return "healthy"
+
+        adapter = FlakyAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=3,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        first = worker.maintain_running()
+        self.assertEqual(first[0]["state"], "temporarily_unresponsive")
+        self.assertEqual(first[0]["consecutive_failures"], 1)
+        self.assertEqual(adapter.stopped, [])
+        self.assertTrue(worker.is_active("nest-a"))
+        self.clock.value += 1
+        second = worker.maintain_running()
+        self.assertEqual(second[0]["state"], "renewed")
+        self.assertEqual(adapter.stopped, [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
+    def test_persistent_adb_failures_stop_guest_only_after_threshold(self):
+        class BrokenAdbAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                raise RuntimeError("ADB transport unavailable")
+
+        adapter = BrokenAdbAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=3,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        for expected in ("temporarily_unresponsive", "temporarily_unresponsive",
+                         "health_probe_failed"):
+            outcome = worker.maintain_running()[0]
+            self.assertEqual(outcome["state"], expected)
+            self.clock.value += 1
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_health_success_resets_consecutive_failure_counter(self):
+        class RecoveringAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.results = iter(["adb_unresponsive", "healthy",
+                                     "adb_unresponsive", "healthy"])
+            def health_status(self, instance_id):
+                return next(self.results)
+
+        adapter = RecoveringAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=2,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        for expected in ("temporarily_unresponsive", "renewed",
+                         "temporarily_unresponsive", "renewed"):
+            self.assertEqual(worker.maintain_running()[0]["state"], expected)
+            self.clock.value += 1
+        self.assertTrue(worker.is_active("nest-a"))
+        self.assertEqual(adapter.stopped, [])
 
 if __name__ == "__main__":
     unittest.main()
