@@ -104,12 +104,9 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             serial_for_instance=lambda instance_id: "emulator-5554",
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="MONKEY_BOT_OK\n", returncode=0)
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
             self.assertTrue(adapter.is_healthy("nest-1"))
-            self.assertEqual(run.call_args.args[0][-3:], [
-                "sh", "-c",
-                'test "$(getprop sys.boot_completed)" = "1" && echo MONKEY_BOT_OK'
-            ])
+            self.assertEqual(run.call_args.args[0][-2:], ["shell", "getprop", "sys.boot_completed"][-2:])
             run.return_value = MagicMock(stdout="", returncode=1)
             self.assertFalse(adapter.is_healthy("nest-1"))
 
