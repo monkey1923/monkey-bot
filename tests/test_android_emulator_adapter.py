@@ -386,7 +386,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_health_probe_refuses_when_owned_pid_metadata_does_not_match(self, run, popen):
         import json
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
         process.pid = 1234
@@ -396,7 +396,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         handle = self.adapter._ownership_fds["nest-1"]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": "nest-1", "pid": 9999}) + "\\n")
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 9999}) + "\n")
         handle.flush()
 
         with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
