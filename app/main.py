@@ -1,5 +1,5 @@
 """Monkey Bot API for account registry and activity logging."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 import secrets
@@ -965,7 +965,7 @@ def create_runtime_host_enrollment_code(host_id: str, request: Request):
     code = secrets.token_urlsafe(32)
     timestamp = datetime.now(timezone.utc)
     created_at = timestamp.isoformat()
-    expires_at = (timestamp.replace(microsecond=0) + __import__('datetime').timedelta(minutes=30)).isoformat()
+    expires_at = (timestamp.replace(microsecond=0) + timedelta(minutes=30)).isoformat()
     with connect() as db:
         db.execute(
             '''UPDATE runtime_host_enrollments SET revoked_at=?
