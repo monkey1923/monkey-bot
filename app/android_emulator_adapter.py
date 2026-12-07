@@ -44,6 +44,7 @@ class AndroidEmulatorAdapter:
         self._processes: dict[str, subprocess.Popen] = {}
         self.ownership_dir = Path(ownership_dir or Path.home() / ".cache" / "monkey-bot" / "avd-ownership").expanduser()
         self._ownership_fds: dict[str, object] = {}
+        self._port_fds: dict[str, object] = {}
         self._start_lock = threading.RLock()
 
     def check(self) -> dict[str, object]:
@@ -122,6 +123,86 @@ class AndroidEmulatorAdapter:
     def _ownership_path(self, avd_name: str) -> Path:
         digest = hashlib.sha256(avd_name.encode("utf-8")).hexdigest()
         return self.ownership_dir / f"{digest}.lock"
+
+    def _port_ownership_path(self, port: int) -> Path:
+        return self.ownership_dir / f"console-port-{port}.lock"
+
+    def _claim_console_port(self, instance_id: str, port: int) -> None:
+        """Reserve a console port across host-agent processes using flock."""
+        if instance_id in self._port_fds:
+            return
+        self.ownership_dir.mkdir(parents=True, exist_ok=True)
+        handle = self._port_ownership_path(port).open("a+", encoding="utf-8")
+        try:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError(
+                    f"Emulator console port {port} is reserved by another host-agent process"
+                ) from exc
+            handle.seek(0)
+            raw = handle.read()
+            try:
+                record = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"Console port {port} ownership metadata is invalid"
+                ) from exc
+            old_pid = record.get("pid")
+            old_owner = record.get("instance_id")
+            if isinstance(old_pid, int) and old_pid > 0:
+                process_cmdline = self.proc_root / str(old_pid) / "cmdline"
+                try:
+                    argv = [
+                        part.decode("utf-8", errors="replace")
+                        for part in process_cmdline.read_bytes().split(bytes([0])) if part
+                    ]
+                except FileNotFoundError:
+                    argv = []
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot inspect prior console-port owner {old_pid}; refusing reuse"
+                    ) from exc
+                if argv and "-port" in argv:
+                    index = argv.index("-port")
+                    if index + 1 < len(argv) and argv[index + 1] == str(port):
+                        if old_owner != instance_id:
+                            raise RuntimeError(
+                                f"Emulator console port {port} is still used by profile {old_owner}"
+                            )
+                        self._port_fds[instance_id] = handle
+                        return
+            handle.seek(0)
+            handle.truncate()
+            handle.write(json.dumps({"instance_id": instance_id, "pid": None, "port": port}) + "\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            self._port_fds[instance_id] = handle
+        except Exception:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+            raise
+
+    def _record_console_port_pid(self, instance_id: str, port: int, pid: int) -> None:
+        handle = self._port_fds[instance_id]
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "port": port}) + "\\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+    def _release_console_port(self, instance_id: str) -> None:
+        handle = self._port_fds.pop(instance_id, None)
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            handle.truncate()
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
 
     def _claim_avd(self, instance_id: str, avd_name: str) -> tuple[object, int | None]:
         """Take an OS process lock and validate persistent ownership metadata."""
