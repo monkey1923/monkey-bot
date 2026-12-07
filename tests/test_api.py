@@ -71,6 +71,11 @@ class RegistryTests(unittest.TestCase):
                 'memory_mb':4096,'storage_mb':10000,'max_instances':2}
         self.assertEqual(host.post('/api/runtime/hosts/host-a/register', json=body).status_code, 201)
         self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 200)
+        owner_token = 'owner-token-host-a-000000000000'
+        self.assertTrue(host.post('/api/runtime/hosts/host-a/ownership/acquire', json={
+            'owner_token': owner_token, 'ttl_seconds': 120
+        }).json()['acquired'])
+        host.headers.update({'X-Monkey-Agent-Ownership': owner_token})
         self.assertEqual(host.post('/api/runtime/hosts/host-b/heartbeat').status_code, 401)
         self.assertEqual(host.get('/api/accounts').status_code, 401)
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
@@ -113,6 +118,11 @@ class RegistryTests(unittest.TestCase):
                     'memory_mb':4096,'storage_mb':10000,'max_instances':2}
             self.assertEqual(host.post('/api/runtime/hosts/' + host_id + '/register',
                                        json=body).status_code, 201)
+            owner_token = 'owner-token-' + host_id + '-000000000000'
+            self.assertTrue(host.post('/api/runtime/hosts/' + host_id + '/ownership/acquire', json={
+                'owner_token': owner_token, 'ttl_seconds': 120
+            }).json()['acquired'])
+            host.headers.update({'X-Monkey-Agent-Ownership': owner_token})
         self.assertEqual(self.client.post('/api/runtime/instances/queue', json={
             'instance_id':'lease-owner-test','platform':'android','cpu_slots':1,
             'memory_mb':1024,'storage_mb':100
@@ -135,6 +145,11 @@ class RegistryTests(unittest.TestCase):
         body = {'host_id':'former-host','platform':'android','cpu_slots':4,
                 'memory_mb':4096,'storage_mb':10000,'max_instances':2}
         self.assertEqual(host.post('/api/runtime/hosts/former-host/register', json=body).status_code, 201)
+        owner_token = 'owner-token-former-host-0000000000'
+        self.assertTrue(host.post('/api/runtime/hosts/former-host/ownership/acquire', json={
+            'owner_token': owner_token, 'ttl_seconds': 120
+        }).json()['acquired'])
+        host.headers.update({'X-Monkey-Agent-Ownership': owner_token})
         self.client.post('/api/runtime/instances/queue', json={
             'instance_id':'orphan-api-test','platform':'android','cpu_slots':1,
             'memory_mb':512,'storage_mb':10
@@ -572,6 +587,11 @@ class RegistryTests(unittest.TestCase):
                 'memory_mb': 8192, 'storage_mb': 10000, 'max_instances': 4
             })
             self.assertEqual(response.status_code, 201)
+            owner_token = 'owner-token-' + host_id + '-000000000000'
+            self.assertTrue(host.post(f'/api/runtime/hosts/{host_id}/ownership/acquire', json={
+                'owner_token': owner_token, 'ttl_seconds': 120
+            }).json()['acquired'])
+            host.headers.update({'X-Monkey-Agent-Ownership': owner_token})
         queued_a = self.client.post('/api/runtime/instances/queue', json={
             'instance_id': 'recovery-nest-a', 'platform': 'android'
         })
