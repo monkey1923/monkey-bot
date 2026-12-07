@@ -102,6 +102,38 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
+    def test_console_port_lock_blocks_second_adapter_process(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\\nOther_Device\\n", returncode=0)
+        first_process = MagicMock()
+        first_process.poll.return_value = None
+        first_process.pid = 1234
+        popen.return_value = first_process
+        shared_dir = Path(self.tempdir.name) / "shared-port-locks"
+        first = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            port_for_instance=lambda instance_id: 5590,
+            ownership_dir=shared_dir,
+        )
+        second = AndroidEmulatorAdapter(
+            lambda instance_id: "Other_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            port_for_instance=lambda instance_id: 5590,
+            ownership_dir=shared_dir,
+        )
+        with patch.object(first, "check", return_value={"available": True, "avds": ["Test_Device"]}), \
+             patch.object(second, "check", return_value={"available": True, "avds": ["Other_Device"]}):
+            first.start("nest-1")
+            with self.assertRaisesRegex(RuntimeError, "reserved by another host-agent process"):
+                second.start("nest-2")
+        popen.assert_called_once()
+        self.assertIn("nest-1", first._port_fds)
+        self.assertNotIn("nest-2", second._port_fds)
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
     def test_refuses_to_share_console_port_between_active_profiles(self, run, popen):
         run.return_value = MagicMock(
             stdout="Test_Device\nOther_Device\n", returncode=0
