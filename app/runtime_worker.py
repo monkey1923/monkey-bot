@@ -325,6 +325,64 @@ class RuntimeWorker:
                                 "consecutive_failures": failures,
                             })
                             continue
+                if (not guest_ok and health_state == "android_not_booted"
+                        and failures >= self.max_consecutive_health_failures):
+                    # A live emulator whose Android framework never reaches boot-complete
+                    # gets one controlled in-place restart per lease. Keep the same lease
+                    # and profile assignment; never start until stop has completed.
+                    if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                        state = self._stop_and_resolve(
+                            instance_id, token, "lease lost before controlled restart",
+                            "lease_lost",
+                        )
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({"instance_id": instance_id, "state": state})
+                        continue
+                    try:
+                        self.adapter.stop(instance_id)
+                        self.adapter.start(instance_id)
+                    except Exception as restart_exc:
+                        stop_error = None
+                        try:
+                            self.adapter.stop(instance_id)
+                        except Exception as stop_exc:
+                            stop_error = stop_exc
+                        if stop_error is None:
+                            self.scheduler.release(
+                                instance_id, token,
+                                f"controlled Android restart failed: {type(restart_exc).__name__}",
+                                host_id=self.host_id,
+                            )
+                            state = "restart_failed"
+                        else:
+                            self.scheduler.quarantine_lease(
+                                instance_id, token, self.host_id,
+                                f"controlled restart failed and guest stop failed: {type(stop_error).__name__}",
+                            )
+                            state = "stop_failed_quarantined"
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({"instance_id": instance_id, "state": state})
+                        continue
+                    if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                        state = self._stop_and_resolve(
+                            instance_id, token, "lease lost after controlled restart",
+                            "lease_lost",
+                        )
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({"instance_id": instance_id, "state": state})
+                        continue
+                    self._consecutive_health_failures.pop(instance_id, None)
+                    self._next_health_check_at[instance_id] = (
+                        self._health_check_clock() + self.health_check_interval_seconds
+                    )
+                    outcomes.append({"instance_id": instance_id, "state": "restarted"})
+                    continue
                 if not guest_ok:
                     if health_state == "process_absent" or probe_name == "process":
                         self.scheduler.release(
