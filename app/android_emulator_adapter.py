@@ -253,14 +253,29 @@ class AndroidEmulatorAdapter:
                     "process may still be running and AVD ownership remains reserved"
                 ) from start_error
 
+    def _assert_local_process_owned(self, instance_id: str, process: subprocess.Popen) -> None:
+        handle = self._ownership_fds.get(instance_id)
+        if handle is None:
+            raise RuntimeError(
+                f"Active emulator for {instance_id} has no ownership lock"
+            )
+        handle.seek(0)
+        try:
+            record = json.loads(handle.read() or "{}")
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Active emulator for {instance_id} has invalid ownership metadata"
+            ) from exc
+        if record.get("instance_id") != instance_id or record.get("pid") != process.pid:
+            raise RuntimeError(
+                f"Active emulator process identity does not match ownership for {instance_id}"
+            )
+
     def is_process_running(self, instance_id: str) -> bool:
         """Report only guests whose process is positively owned by this profile."""
         process = self._processes.get(instance_id)
         if process is not None and process.poll() is None:
-            if instance_id not in self._ownership_fds:
-                raise RuntimeError(
-                    f"Active emulator for {instance_id} has no ownership lock"
-                )
+            self._assert_local_process_owned(instance_id, process)
             return True
 
         avd_name = self.avd_for_instance(instance_id)
@@ -294,11 +309,13 @@ class AndroidEmulatorAdapter:
         avd_name = self.avd_for_instance(instance_id)
         process = self._processes.get(instance_id)
         if process is not None:
-            if process.poll() is None and instance_id not in self._ownership_fds:
-                raise RuntimeError(
-                    f"Refusing to stop emulator for {instance_id}: ownership lock is missing"
-                )
             if process.poll() is None:
+                try:
+                    self._assert_local_process_owned(instance_id, process)
+                except RuntimeError as exc:
+                    raise RuntimeError(
+                        f"Refusing to stop unverified emulator for {instance_id}: {exc}"
+                    ) from exc
                 process.terminate()
                 try:
                     process.wait(timeout=10)
