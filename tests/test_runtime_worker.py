@@ -19,20 +19,20 @@ class FakeAdapter:
         self.started = []
         self.stopped = []
         self.fail = fail
+        self.running = set()
 
     def start(self, instance_id):
         if self.fail:
             raise RuntimeError("simulated launch failure")
         self.started.append(instance_id)
-        # A successful restart makes the guest live again after its prior stop.
-        if instance_id in self.stopped:
-            self.stopped.remove(instance_id)
+        self.running.add(instance_id)
 
     def stop(self, instance_id):
         self.stopped.append(instance_id)
+        self.running.discard(instance_id)
 
     def is_process_running(self, instance_id):
-        return instance_id in self.started and instance_id not in self.stopped
+        return instance_id in self.running
 
 
 class RuntimeWorkerTests(unittest.TestCase):
