@@ -167,6 +167,37 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["queued"], 1)
         self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
 
+    def test_snapshot_reports_individual_guest_lifecycle_and_lease_details(self):
+        self.scheduler.register_host(
+            HostCapacity("status-host", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("guest-queued", "android")
+        self.scheduler.enqueue("guest-running", "android")
+        assignments = self.scheduler.schedule(limit=1, host_id="status-host")
+        self.assertEqual(assignments[0]["instance_id"], "guest-queued")
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "guest-queued", assignments[0]["lease_token"], host_id="status-host"
+        ))
+        # Requeue the first guest cleanly, then launch the second to exercise
+        # the starting and running scheduler lifecycle independently.
+        self.assertTrue(self.scheduler.release(
+            "guest-queued", assignments[0]["lease_token"], host_id="status-host"
+        ))
+        self.scheduler.enqueue("guest-running", "android")
+        assignment = self.scheduler.schedule(limit=1, host_id="status-host")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "guest-running", assignment["lease_token"], host_id="status-host"
+        ))
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        snapshot = self.scheduler.snapshot()
+        by_id = {guest["instance_id"]: guest for guest in snapshot["guest_statuses"]}
+        self.assertEqual(by_id["guest-running"]["state"], "orphaned")
+        self.assertEqual(by_id["guest-running"]["host_id"], "status-host")
+        self.assertEqual(by_id["guest-running"]["lease_seconds_remaining"], None)
+        self.assertEqual(by_id["guest-queued"]["state"], "queued")
+        self.assertGreaterEqual(by_id["guest-running"]["state_age_seconds"], 0)
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
