@@ -83,16 +83,21 @@ class RemoteScheduler:
         result = self._request("POST", f"/api/runtime/schedule?{query}")
         return result.get("assignments", [])
 
-    def acknowledge_started(self, instance_id: str, lease_token: str) -> bool:
+    def acknowledge_started(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         self._request("POST", f"/api/runtime/instances/{instance_id}/started",
                       extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
-    def renew_lease(self, instance_id: str, lease_token: str) -> bool:
+    def renew_lease(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         self._request("POST", f"/api/runtime/instances/{instance_id}/heartbeat",
                       extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
+
+    def leases_for_host(self, host_id: str):
+        """Fetch live leases scoped to the authenticated host for restart recovery."""
+        result = self._request("GET", f"/api/runtime/hosts/{host_id}/leases")
+        return result.get("leases", [])
 
     def next_screen_request(self, host_id: str):
         result = self._request("GET", f"/api/runtime/hosts/{host_id}/screen-requests/next", timeout=3.0)
@@ -113,7 +118,8 @@ class RemoteScheduler:
             {"error": (error or "capture failed")[:200]}, timeout=3.0)
         return True
 
-    def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
+    def release(self, instance_id: str, lease_token: str, error: str | None = None,
+                host_id: str | None = None) -> bool:
         query = urlencode({"error": error}) if error else ""
         suffix = f"?{query}" if query else ""
         self._request("POST", f"/api/runtime/instances/{instance_id}/release{suffix}",

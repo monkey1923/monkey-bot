@@ -455,6 +455,41 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNotNone(diagnostic['runtime_age_seconds'])
         self.assertNotIn('heartbeat_token_hash', diagnostic)
 
+    def test_host_scoped_lease_endpoint_only_returns_calling_hosts_leases(self):
+        issued_a = self.client.post('/api/runtime/hosts/recovery-a/credential').json()
+        issued_b = self.client.post('/api/runtime/hosts/recovery-b/credential').json()
+        host_a = TestClient(app, headers={'Authorization': 'Bearer ' + issued_a['host_token']})
+        host_b = TestClient(app, headers={'Authorization': 'Bearer ' + issued_b['host_token']})
+        for host, host_id in ((host_a, 'recovery-a'), (host_b, 'recovery-b')):
+            response = host.post(f'/api/runtime/hosts/{host_id}/register', json={
+                'host_id': host_id, 'platform': 'android', 'cpu_slots': 8,
+                'memory_mb': 8192, 'storage_mb': 10000, 'max_instances': 4
+            })
+            self.assertEqual(response.status_code, 201)
+        queued_a = self.client.post('/api/runtime/instances/queue', json={
+            'instance_id': 'recovery-nest-a', 'platform': 'android'
+        })
+        queued_b = self.client.post('/api/runtime/instances/queue', json={
+            'instance_id': 'recovery-nest-b', 'platform': 'android'
+        })
+        self.assertEqual(queued_a.status_code, 202)
+        self.assertEqual(queued_b.status_code, 202)
+        scheduled_a = host_a.post('/api/runtime/schedule?limit=1&host_id=recovery-a')
+        scheduled_b = host_b.post('/api/runtime/schedule?limit=1&host_id=recovery-b')
+        self.assertEqual(scheduled_a.status_code, 200)
+        self.assertEqual(scheduled_b.status_code, 200)
+        assignment_a = scheduled_a.json()['assignments'][0]
+        self.assertEqual(host_a.post(
+            '/api/runtime/instances/recovery-nest-a/started',
+            headers={'X-Monkey-Lease': assignment_a['lease_token']}
+        ).status_code, 200)
+        own = host_a.get('/api/runtime/hosts/recovery-a/leases')
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual([x['instance_id'] for x in own.json()['leases']], ['recovery-nest-a'])
+        denied = host_a.get('/api/runtime/hosts/recovery-b/leases')
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(self.client.get('/api/runtime/hosts/recovery-a/leases').status_code, 403)
+
     def test_runtime_capacity_estimate_endpoint_uses_registered_host(self):
         issued = self.client.post('/api/runtime/hosts/capacity-host/credential')
         token = issued.json()['host_token']

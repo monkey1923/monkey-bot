@@ -33,6 +33,7 @@ class HostAgent:
         self.screen_poll_seconds = screen_poll_seconds
         self._next_screen_poll = 0.0
         self._stop = threading.Event()
+        self._recovery_complete = False
 
     def run_once(self) -> dict[str, object]:
         """Refresh host capacity, renew running guests, then claim one queued guest."""
@@ -44,6 +45,15 @@ class HostAgent:
         self.worker.scheduler.register_host(capacity)
         if not self.worker.scheduler.heartbeat(self.worker.host_id):
             raise RuntimeError("scheduler did not acknowledge host heartbeat")
+        recovery = []
+        if not self._recovery_complete:
+            recovery = self.worker.recover_owned_leases()
+            # Retry a blocked recovery on the next tick; never silently mark a
+            # guest as reconciled when the adapter could not inspect its process.
+            self._recovery_complete = not any(
+                item.get("state") in {"blocked", "unsupported"}
+                for item in recovery
+            )
         renewals = self.worker.maintain_running()
         dispatch = self.worker.run_once()
         screen_result = {"state": "deferred"}
@@ -55,8 +65,8 @@ class HostAgent:
             except Exception as exc:
                 # Screenshot transport must never prevent the next scheduler tick.
                 screen_result = {"state": "error", "error": type(exc).__name__}
-        return {"host_id": self.worker.host_id, "renewals": renewals,
-                "screen": screen_result, "dispatch": dispatch}
+        return {"host_id": self.worker.host_id, "recovery": recovery,
+                "renewals": renewals, "screen": screen_result, "dispatch": dispatch}
 
     def process_screen_request(self) -> dict[str, str]:
         """Handle at most one host-scoped screenshot request per poll cycle."""

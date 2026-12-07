@@ -60,6 +60,47 @@ class RuntimeWorker:
         self._running_leases[instance_id] = token
         return {"instance_id": instance_id, "state": "running"}
 
+    def recover_owned_leases(self) -> list[dict[str, str]]:
+        """Reattach to live host leases after a worker restart without relaunching guests.
+
+        Recovery fails closed when the adapter cannot inspect process state. A
+        guest is never adopted merely because a lease exists in the coordinator.
+        """
+        lookup = getattr(self.scheduler, "leases_for_host", None)
+        if not callable(lookup):
+            return [{"state": "unsupported"}]
+        is_running = getattr(self.adapter, "is_process_running", None)
+        if not callable(is_running):
+            return [{"state": "blocked", "reason": "adapter cannot inspect process state"}]
+        outcomes = []
+        for lease in lookup(self.host_id):
+            instance_id = str(lease.get("instance_id", ""))
+            token = str(lease.get("lease_token", ""))
+            state = str(lease.get("state", ""))
+            platform = str(lease.get("platform", ""))
+            if not instance_id or not token or platform != self.platform:
+                outcomes.append({"instance_id": instance_id, "state": "invalid_lease"})
+                continue
+            if instance_id in self._starting_leases or instance_id in self._running_leases:
+                continue
+            if not is_running(instance_id):
+                self.scheduler.release(
+                    instance_id, token, "guest process absent during host-agent recovery",
+                    host_id=self.host_id,
+                )
+                outcomes.append({"instance_id": instance_id, "state": "process_absent_requeued"})
+                continue
+            if state == "starting":
+                self._starting_leases[instance_id] = token
+                outcome = self._finish_startup(instance_id, token)
+                outcomes.append({"instance_id": instance_id, "state": outcome["state"]})
+            elif state == "running":
+                self._running_leases[instance_id] = token
+                outcomes.append({"instance_id": instance_id, "state": "reattached"})
+            else:
+                outcomes.append({"instance_id": instance_id, "state": "unsupported_state"})
+        return outcomes
+
     def run_once(self) -> dict[str, object]:
         # Advance existing boots before claiming another profile.
         for instance_id, token in list(self._starting_leases.items()):
