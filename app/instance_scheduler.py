@@ -568,7 +568,7 @@ class InstanceScheduler:
             guest_statuses = []
             for row in db.execute("""
                 SELECT p.instance_id, p.platform, p.state, p.host_id, p.updated_at,
-                       p.lease_expires, p.last_error,
+                       p.lease_expires, p.last_error, p.failure_count, p.retry_after,
                        COALESCE(g.status, 'unknown') runtime_health,
                        g.detail runtime_health_detail, g.checked_at runtime_health_checked_at
                 FROM instance_profiles p
@@ -578,6 +578,10 @@ class InstanceScheduler:
                 guest = dict(row)
                 guest["state_age_seconds"] = max(
                     0, int(current - float(guest["updated_at"]))
+                )
+                guest["retry_seconds_remaining"] = (
+                    max(0, int(float(guest["retry_after"]) - current))
+                    if guest.get("retry_after") is not None else 0
                 )
                 checked_at = guest.get("runtime_health_checked_at")
                 guest["runtime_health_age_seconds"] = (
