@@ -86,13 +86,13 @@ class PlayerAuthTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 401)
         self.assertEqual(wrong.json(), missing.json())
 
-    def test_player_token_cannot_read_global_fleet_data_before_workspace_isolation(self):
+    def test_player_token_can_read_workspace_scoped_accounts(self):
         registration = self.register().json()
         response = self.client.get('/api/accounts', headers={
             'Authorization': 'Bearer ' + registration['access_token'],
             'X-Monkey-Workspace': registration['workspace']['id'],
         })
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
 
     def test_workspace_owner_can_invite_another_player(self):
         owner = self.register('owner@example.test').json()
