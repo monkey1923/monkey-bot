@@ -83,12 +83,12 @@ class RemoteScheduler:
         result = self._request("POST", f"/api/runtime/schedule?{query}")
         return result.get("assignments", [])
 
-    def acknowledge_started(self, instance_id: str, lease_token: str) -> bool:
+    def acknowledge_started(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         self._request("POST", f"/api/runtime/instances/{instance_id}/started",
                       extra_headers={"X-Monkey-Lease": lease_token})
         return True
 
-    def renew_lease(self, instance_id: str, lease_token: str) -> bool:
+    def renew_lease(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
         self._request("POST", f"/api/runtime/instances/{instance_id}/heartbeat",
                       extra_headers={"X-Monkey-Lease": lease_token})
         return True
@@ -118,7 +118,8 @@ class RemoteScheduler:
             {"error": (error or "capture failed")[:200]}, timeout=3.0)
         return True
 
-    def release(self, instance_id: str, lease_token: str, error: str | None = None) -> bool:
+    def release(self, instance_id: str, lease_token: str, error: str | None = None,
+                host_id: str | None = None) -> bool:
         query = urlencode({"error": error}) if error else ""
         suffix = f"?{query}" if query else ""
         self._request("POST", f"/api/runtime/instances/{instance_id}/release{suffix}",
