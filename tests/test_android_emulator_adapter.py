@@ -61,6 +61,20 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertIn(["-port", "5570"][0], command)
         self.assertEqual(command[command.index("-port") + 1], "5570")
 
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_refuses_to_share_one_active_avd_between_profiles(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        popen.return_value = process
+
+        self.adapter.start("nest-1")
+        with self.assertRaisesRegex(RuntimeError, "already assigned to active profile nest-1"):
+            self.adapter.start("nest-2")
+
+        popen.assert_called_once()
+
     def test_detects_existing_avd_after_agent_restart_and_avoids_duplicate(self):
         proc_root = Path(self.tempdir.name) / "proc"
         process_dir = proc_root / "4321"
