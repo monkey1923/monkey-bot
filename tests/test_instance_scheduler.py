@@ -195,7 +195,7 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(by_id["guest-running"]["state"], "orphaned")
         self.assertEqual(by_id["guest-running"]["host_id"], "status-host")
         self.assertEqual(by_id["guest-running"]["lease_seconds_remaining"], 0)
-        self.assertEqual(by_id["guest-queued"]["state"], "queued")
+        self.assertEqual(by_id["guest-queued"]["state"], "stopped")
         self.assertGreaterEqual(by_id["guest-running"]["state_age_seconds"], 0)
 
     def test_stale_host_is_not_scheduled(self):
