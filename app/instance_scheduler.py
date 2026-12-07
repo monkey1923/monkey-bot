@@ -426,11 +426,43 @@ class InstanceScheduler:
         self._validate_id(instance_id, "instance_id")
         with self._connect() as db:
             row = db.execute("""
-                SELECT restart_attempts, startup_started_at
+                SELECT restart_attempts, health_failures, startup_started_at
                 FROM runtime_lease_recovery
                 WHERE instance_id=? AND lease_token=?
             """, (instance_id, lease_token)).fetchone()
-        return dict(row) if row else {"restart_attempts": 0, "startup_started_at": None}
+        return dict(row) if row else {"restart_attempts": 0, "health_failures": 0, "startup_started_at": None}
+
+
+    def record_lease_health_failure(self, instance_id: str, lease_token: str) -> int:
+        """Persist consecutive health failures for the current live lease."""
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO runtime_lease_recovery(instance_id,lease_token,health_failures)
+                SELECT instance_id,?,1 FROM instance_profiles
+                WHERE instance_id=? AND lease_token=? AND state='running'
+                ON CONFLICT(instance_id) DO UPDATE SET
+                    lease_token=excluded.lease_token,
+                    health_failures=CASE
+                        WHEN runtime_lease_recovery.lease_token=excluded.lease_token
+                        THEN runtime_lease_recovery.health_failures+1 ELSE 1 END
+            """, (lease_token, instance_id, lease_token))
+            row=db.execute("""
+                SELECT health_failures FROM runtime_lease_recovery
+                WHERE instance_id=? AND lease_token=?
+            """, (instance_id, lease_token)).fetchone()
+        return int(row["health_failures"]) if row else 0
+
+    def reset_lease_health_failures(self, instance_id: str, lease_token: str) -> bool:
+        """Reset the consecutive-failure counter only for the current lease."""
+        with self._connect() as db:
+            cur=db.execute("""
+                UPDATE runtime_lease_recovery SET health_failures=0
+                WHERE instance_id=? AND lease_token=? AND EXISTS (
+                    SELECT 1 FROM instance_profiles
+                    WHERE instance_id=? AND lease_token=? AND state='running'
+                )
+            """, (instance_id, lease_token, instance_id, lease_token))
+        return cur.rowcount == 1
 
     def record_lease_restart(self, instance_id: str, lease_token: str) -> int:
         """Atomically persist a restart attempt for the current live lease."""
