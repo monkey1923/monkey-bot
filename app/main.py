@@ -31,6 +31,11 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
         return True
     if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/leases':
         return True
+    if request.method == 'POST' and path in {
+        f'/api/runtime/hosts/{host_id}/ownership/acquire',
+        f'/api/runtime/hosts/{host_id}/ownership/release',
+    }:
+        return True
     if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/screen-requests/next':
         return True
     if request.method == 'POST' and path.startswith(f'/api/runtime/hosts/{host_id}/screen-requests/') and path.endswith(('/complete', '/fail')):
