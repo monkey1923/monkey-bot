@@ -324,6 +324,38 @@ def instance_health(stale_after_seconds: int = 300):
             'counts': counts, 'instances': instances}
 
 
+@app.get('/api/assignments/availability')
+def assignment_availability():
+    """List active accounts and online, unassigned instances eligible for pairing."""
+    with connect() as db:
+        accounts = db.execute("""
+            SELECT ac.id, ac.label, ac.game_server, ac.status
+            FROM accounts ac
+            WHERE ac.status='active'
+              AND NOT EXISTS (
+                SELECT 1 FROM assignments a
+                WHERE a.account_id=ac.id AND a.released_at IS NULL
+              )
+            ORDER BY ac.label, ac.id
+        """).fetchall()
+        instances = db.execute("""
+            SELECT i.id, i.name, i.provider, i.region, i.status, i.last_seen_at
+            FROM android_instances i
+            WHERE i.status='online'
+              AND NOT EXISTS (
+                SELECT 1 FROM assignments a
+                WHERE a.instance_id=i.id AND a.released_at IS NULL
+              )
+            ORDER BY i.name, i.id
+        """).fetchall()
+    return {
+        'available_accounts': [dict(row) for row in accounts],
+        'available_instances': [dict(row) for row in instances],
+        'account_count': len(accounts),
+        'instance_count': len(instances),
+    }
+
+
 @app.post('/api/assignments', status_code=status.HTTP_201_CREATED)
 def assign_account(payload: AssignmentCreate):
     with connect() as db:
