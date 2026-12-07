@@ -315,7 +315,7 @@ class RuntimeWorkerTests(unittest.TestCase):
                                max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         result = worker.maintain_running()
-        self.assertEqual(result[0]["state"], "health_probe_failed")
+        self.assertEqual(result[0]["state"], "restarted")
         guest = next(item for item in self.scheduler.snapshot()["guest_statuses"] if item["instance_id"] == "nest-a")
         self.assertEqual(guest["runtime_health"], "android_not_booted")
         self.assertIn("boot-complete", guest["runtime_health_detail"])
@@ -527,6 +527,29 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a", "nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
         self.assertEqual(self.scheduler.snapshot()["states"].get("orphaned", 0), 0)
+
+    def test_android_restart_stop_failure_quarantines_lease(self):
+        class UnstoppableRestartAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                return "android_not_booted"
+            def stop(self, instance_id):
+                raise RuntimeError("emulator would not stop")
+
+        adapter = UnstoppableRestartAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=1,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        outcome = worker.maintain_running()
+        self.assertEqual(outcome[0]["state"], "stop_failed_quarantined")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(adapter.stopped, [])
 
     def test_reported_adb_unresponsive_uses_same_grace_threshold(self):
         class UnresponsiveAdapter(FakeAdapter):
