@@ -44,6 +44,21 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["running"], 1)
 
 
+    def test_blocked_readiness_prevents_new_dispatch(self):
+        self.agent.capacity_provider = lambda: HostCapacity(
+            "host-1", "android", 0, 0, 0, 0,
+            readiness_status="blocked",
+            readiness_blockers=("KVM is unavailable",),
+        )
+        result = self.agent.run_once()
+        self.assertEqual(result["state"], "readiness_blocked")
+        self.assertEqual(result["dispatch"]["state"], "skipped")
+        self.assertEqual(result["readiness_blockers"], ["KVM is unavailable"])
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["queued"], 1)
+        self.assertEqual(snapshot["states"]["running"], 0)
+        self.assertEqual(snapshot["hosts"][0]["max_instances"], 0)
+
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
