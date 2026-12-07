@@ -658,55 +658,58 @@ def dashboard_summary():
 
 
 @app.post('/api/assignments', status_code=status.HTTP_201_CREATED)
-def assign_account(payload: AssignmentCreate):
+def assign_account(payload: AssignmentCreate, request: Request):
     with connect() as db:
-        account = db.execute('SELECT id,status FROM accounts WHERE id=?', (payload.account_id,)).fetchone()
+        workspace_id = request_workspace_id(request, db)
+        account = db.execute('SELECT id,status FROM accounts WHERE id=? AND workspace_id=?', (payload.account_id, workspace_id)).fetchone()
         if not account:
             raise HTTPException(404, 'Account not found')
         if account['status'] != 'active':
             raise HTTPException(409, 'Only active accounts can be assigned')
-        instance = db.execute('SELECT id,status FROM android_instances WHERE id=?',
-                                (payload.instance_id,)).fetchone()
+        instance = db.execute('SELECT id,status FROM android_instances WHERE id=? AND workspace_id=?',
+                                (payload.instance_id, workspace_id)).fetchone()
         if not instance:
             raise HTTPException(404, 'Android instance not found')
         if instance['status'] != 'online':
             raise HTTPException(409, 'Only online Android instances can receive new assignments')
         try:
             assignment_id = str(uuid4())
-            db.execute('INSERT INTO assignments(id,account_id,instance_id,assigned_at) VALUES(?,?,?,?)',
-                       (assignment_id, payload.account_id, payload.instance_id, now()))
+            db.execute('INSERT INTO assignments(id,account_id,instance_id,assigned_at,workspace_id) VALUES(?,?,?,?,?)',
+                       (assignment_id, payload.account_id, payload.instance_id, now(), workspace_id))
         except IntegrityError as exc:
             raise HTTPException(409, 'Account or instance already has an active assignment') from exc
     return {'id': assignment_id, 'account_id': payload.account_id, 'instance_id': payload.instance_id, 'status': 'assigned'}
 
 @app.get('/api/assignments')
-def list_assignments():
+def list_assignments(request: Request):
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
         rows = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
           a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
           FROM assignments a JOIN accounts ac ON ac.id=a.account_id
           JOIN android_instances i ON i.id=a.instance_id
-          WHERE a.released_at IS NULL ORDER BY a.assigned_at''').fetchall()
+          WHERE a.released_at IS NULL AND a.workspace_id=? ORDER BY a.assigned_at''', (workspace_id,)).fetchall()
     return [dict(row) for row in rows]
 
 
 @app.post('/api/assignments/{assignment_id}/release')
-def release_assignment(assignment_id: str):
+def release_assignment(assignment_id: str, request: Request):
     """Release an active account-to-instance assignment while retaining its history."""
     released_at = now()
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
         cursor = db.execute('''UPDATE assignments SET released_at=?
-            WHERE id=? AND released_at IS NULL''', (released_at, assignment_id))
+            WHERE id=? AND workspace_id=? AND released_at IS NULL''', (released_at, assignment_id, workspace_id))
         if cursor.rowcount == 0:
-            exists = db.execute('SELECT id FROM assignments WHERE id=?', (assignment_id,)).fetchone()
+            exists = db.execute('SELECT id FROM assignments WHERE id=? AND workspace_id=?', (assignment_id, workspace_id)).fetchone()
             if not exists:
                 raise HTTPException(404, 'Assignment not found')
             raise HTTPException(409, 'Assignment has already been released')
         row = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
             a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
             FROM assignments a JOIN accounts ac ON ac.id=a.account_id
-            JOIN android_instances i ON i.id=a.instance_id WHERE a.id=?''',
-            (assignment_id,)).fetchone()
+            JOIN android_instances i ON i.id=a.instance_id WHERE a.id=? AND a.workspace_id=?''',
+            (assignment_id, workspace_id)).fetchone()
     return dict(row)
 
 
@@ -723,9 +726,10 @@ def assignment_history(limit: int = 100):
     return [dict(row) for row in rows]
 
 @app.post('/api/activity', status_code=status.HTTP_201_CREATED)
-def create_activity(payload: ActivityCreate):
+def create_activity(payload: ActivityCreate, request: Request):
     with connect() as db:
-        if not db.execute('SELECT id FROM accounts WHERE id=?', (payload.account_id,)).fetchone():
+        workspace_id = request_workspace_id(request, db)
+        if not db.execute('SELECT id FROM accounts WHERE id=? AND workspace_id=?', (payload.account_id, workspace_id)).fetchone():
             raise HTTPException(404, 'Account not found')
         occurred_at = now()
         if payload.occurred_at:
@@ -744,25 +748,27 @@ def create_activity(payload: ActivityCreate):
             'details': payload.details.strip() if payload.details else None,
             'occurred_at': occurred_at,
             'created_at': now(),
+            'workspace_id': workspace_id,
         }
         db.execute('''INSERT INTO account_activity
-            (id,account_id,activity_type,amount,details,occurred_at,created_at)
-            VALUES(:id,:account_id,:activity_type,:amount,:details,:occurred_at,:created_at)''', record)
+            (id,account_id,activity_type,amount,details,occurred_at,created_at,workspace_id)
+            VALUES(:id,:account_id,:activity_type,:amount,:details,:occurred_at,:created_at,:workspace_id)''', record)
     return record
 
 @app.get('/api/activity')
-def list_activity(account_id: str | None = None, limit: int = 100):
+def list_activity(request: Request, account_id: str | None = None, limit: int = 100):
     if limit < 1 or limit > 500:
         raise HTTPException(422, 'limit must be between 1 and 500')
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
         if account_id:
             rows = db.execute('''SELECT x.*,a.label AS account_label FROM account_activity x
-                JOIN accounts a ON a.id=x.account_id WHERE x.account_id=?
-                ORDER BY x.occurred_at DESC LIMIT ?''', (account_id, limit)).fetchall()
+                JOIN accounts a ON a.id=x.account_id WHERE x.account_id=? AND x.workspace_id=?
+                ORDER BY x.occurred_at DESC LIMIT ?''', (account_id, workspace_id, limit)).fetchall()
         else:
             rows = db.execute('''SELECT x.*,a.label AS account_label FROM account_activity x
-                JOIN accounts a ON a.id=x.account_id
-                ORDER BY x.occurred_at DESC LIMIT ?''', (limit,)).fetchall()
+                JOIN accounts a ON a.id=x.account_id WHERE x.workspace_id=?
+                ORDER BY x.occurred_at DESC LIMIT ?''', (workspace_id, limit)).fetchall()
     return [dict(row) for row in rows]
 
 
