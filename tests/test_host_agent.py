@@ -132,6 +132,33 @@ class HostAgentTests(unittest.TestCase):
         resumed = agent.run_once()
         self.assertEqual(resumed["dispatch"]["state"], "running")
 
+    def test_quarantined_recovery_guest_does_not_block_other_profiles(self):
+        first = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        self.assertEqual(first.run_once()["state"], "running")
+        self.scheduler.enqueue("nest-2", "android", 1, 512, 100)
+
+        class PartiallyUninspectableAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.running.add("nest-1")
+            def is_process_running(self, instance_id):
+                if instance_id == "nest-1":
+                    raise RuntimeError("ADB transport unavailable")
+                return instance_id in self.running
+
+        adapter = PartiallyUninspectableAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-1", "android")
+        agent = HostAgent(worker, lambda: self.capacity, poll_seconds=0.1)
+        result = agent.run_once()
+
+        self.assertEqual(result["recovery"][0]["state"], "quarantined")
+        self.assertEqual(result["dispatch"]["state"], "running")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"]["running"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+        self.assertEqual(adapter.running, {"nest-1", "nest-2"})
+
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
