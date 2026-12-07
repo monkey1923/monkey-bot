@@ -65,6 +65,34 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         adapter._ownership_fds["nest-1"] = handle
         with self.assertRaisesRegex(RuntimeError, "process identity is not owned"):
             adapter.is_process_running("nest-1")
+    def test_shutdown_refuses_reused_pid_with_different_start_time(self):
+        import json
+        import fcntl
+
+        proc_root = Path(self.tempdir.name) / "proc-pid-reuse-stop"
+        process_dir = proc_root / "4322"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
+        )
+        fields = ["S"] + ["0"] * 18 + ["200"]
+        (process_dir / "stat").write_text("4322 (emulator) " + " ".join(fields), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=Path(self.tempdir.name) / "pid-reuse-stop-locks",
+        )
+        handle = adapter._ownership_path("Test_Device").open("w+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 4322, "start_ticks": 100}) + "\\n")
+        handle.flush()
+        adapter._ownership_fds["nest-1"] = handle
+        with patch("app.android_emulator_adapter.os.kill") as kill:
+            with self.assertRaisesRegex(RuntimeError, "persistent owner"):
+                adapter.stop("nest-1")
+        kill.assert_not_called()
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_check_lists_configured_avds(self, run):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
