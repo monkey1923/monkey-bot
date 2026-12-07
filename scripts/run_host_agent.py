@@ -119,6 +119,32 @@ def main() -> int:
         avd_names = list(report.get("avds", []))
 
     adb_path = config.get("adb_path") or report.get("adb_path")
+    # Register the probe result before adapter validation. A host missing its
+    # emulator, ADB, AVDs, or KVM must still report why it is blocked centrally.
+    coordinator_url = config.get("coordinator_url")
+    if coordinator_url:
+        api_token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "")
+        if not api_token:
+            print("MONKEY_BOT_HOST_TOKEN is required when coordinator_url is configured. Issue it using the admin-only host credential endpoint.", file=sys.stderr)
+            return 2
+        scheduler = RemoteScheduler(coordinator_url, api_token)
+    else:
+        scheduler = InstanceScheduler(
+            config["scheduler_db"],
+            active_limit=int(config.get("active_limit", 160)),
+            lease_seconds=int(config.get("lease_seconds", 90)),
+            heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
+        )
+    initial_capacity = capacity_from_probe(host_id, runtime_platform, report)
+    initial_ceiling = min(initial_capacity.max_instances, len(avd_names))
+    initial_capacity = replace(
+        initial_capacity,
+        max_instances=initial_ceiling,
+        memory_mb=min(initial_capacity.memory_mb, initial_ceiling * int(float(config.get("memory_per_guest_gb", 1.5)) * 1024)),
+        storage_mb=min(initial_capacity.storage_mb, initial_ceiling * int(float(config.get("disk_per_guest_gb", 4.0)) * 1024)),
+    )
+    scheduler.register_host(initial_capacity)
+
     adapter_status = {
         "available": bool(report.get("emulator_path") and adb_path
                           and Path(adb_path).is_file() and avd_names),
@@ -147,22 +173,6 @@ def main() -> int:
         print(f"Android runtime is not ready: {actual_status.get('reason')}", file=sys.stderr)
         return 2
 
-    coordinator_url = config.get("coordinator_url")
-    if coordinator_url:
-        api_token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "")
-        if not api_token:
-            print("MONKEY_BOT_HOST_TOKEN is required when coordinator_url is configured. Issue it using the admin-only host credential endpoint.", file=sys.stderr)
-            return 2
-        # Remote hosts share the central API's scheduler database. The local
-        # SQLite path is used only when no coordinator URL is configured.
-        scheduler = RemoteScheduler(coordinator_url, api_token)
-    else:
-        scheduler = InstanceScheduler(
-            config["scheduler_db"],
-            active_limit=int(config.get("active_limit", 160)),
-            lease_seconds=int(config.get("lease_seconds", 90)),
-            heartbeat_timeout=int(config.get("heartbeat_timeout", 60)),
-        )
 
     def capacity_provider():
         fresh_report = probe_host(
