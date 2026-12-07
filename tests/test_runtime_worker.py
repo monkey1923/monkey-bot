@@ -326,6 +326,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
         self.assertEqual(original.run_once()["state"], "running")
         adapter.started.clear()
+        adapter.running.clear()
         restarted = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
         recovered = restarted.recover_owned_leases()
         self.assertEqual(recovered[0]["state"], "process_absent_requeued")
