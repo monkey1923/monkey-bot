@@ -264,7 +264,12 @@ def main() -> int:
             storage_mb=min(capacity.storage_mb, ceiling * int(float(config.get("disk_per_guest_gb", 4.0)) * 1024)),
         )
 
-    worker = RuntimeWorker(scheduler, adapter, host_id, runtime_platform)
+    worker = RuntimeWorker(
+        scheduler, adapter, host_id, runtime_platform,
+        health_check_interval_seconds=float(config.get("health_check_interval_seconds", 60)),
+        max_health_checks_per_tick=int(config.get("max_health_checks_per_tick", 4)),
+        max_consecutive_health_failures=int(config.get("max_consecutive_health_failures", 3)),
+    )
 
     # A single lease-guarded capture service feeds the remote relay and, when
     # separately enabled, the localhost-only preview endpoint.
