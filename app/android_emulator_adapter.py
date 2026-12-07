@@ -182,27 +182,36 @@ class AndroidEmulatorAdapter:
             return False
         return result.returncode == 0 and result.stdout.strip() == "1"
 
-    def is_healthy(self, instance_id: str) -> bool:
-        """Verify Android answers an ADB shell round trip and reports boot complete."""
+    def health_status(self, instance_id: str) -> str:
+        """Classify process, ADB transport, and Android boot health separately."""
+        if not self.is_process_running(instance_id):
+            return "process_absent"
         if not self.adb_path or not Path(self.adb_path).is_file():
-            raise RuntimeError("ADB executable is unavailable; cannot verify Android health")
+            return "adb_unavailable"
         if self.serial_for_instance is not None:
             serial = self.serial_for_instance(instance_id)
         elif self.port_for_instance is not None:
             serial = f"emulator-{self.port_for_instance(instance_id)}"
         else:
-            raise RuntimeError("No ADB serial mapping or console-port mapping is configured for this instance")
+            return "adb_unavailable"
         if not serial or not serial.startswith("emulator-"):
-            raise ValueError("ADB serial must be an emulator-<port> identifier")
+            return "adb_unavailable"
         try:
             result = subprocess.run(
-                [self.adb_path, "-s", serial, "shell", "sh", "-c",
-                 'test "$(getprop sys.boot_completed)" = "1" && echo MONKEY_BOT_OK'],
+                [self.adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"],
                 capture_output=True, text=True, timeout=5, check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            return False
-        return result.returncode == 0 and "MONKEY_BOT_OK" in result.stdout.split()
+            return "adb_unresponsive"
+        if result.returncode != 0:
+            return "adb_unresponsive"
+        if result.stdout.strip() != "1":
+            return "android_not_booted"
+        return "healthy"
+
+    def is_healthy(self, instance_id: str) -> bool:
+        """Compatibility boolean wrapper around the detailed runtime health check."""
+        return self.health_status(instance_id) == "healthy"
 
     def wait_until_booted(self, instance_id: str, timeout: float = 180,
                           poll_interval: float = 3) -> bool:
