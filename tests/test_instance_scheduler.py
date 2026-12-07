@@ -194,7 +194,7 @@ class InstanceSchedulerTests(unittest.TestCase):
         by_id = {guest["instance_id"]: guest for guest in snapshot["guest_statuses"]}
         self.assertEqual(by_id["guest-running"]["state"], "orphaned")
         self.assertEqual(by_id["guest-running"]["host_id"], "status-host")
-        self.assertEqual(by_id["guest-running"]["lease_seconds_remaining"], None)
+        self.assertEqual(by_id["guest-running"]["lease_seconds_remaining"], 0)
         self.assertEqual(by_id["guest-queued"]["state"], "queued")
         self.assertGreaterEqual(by_id["guest-running"]["state_age_seconds"], 0)
 
