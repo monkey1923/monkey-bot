@@ -105,7 +105,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         (process_dir / "cmdline").write_bytes(
-            b"/opt/android/emulator\0-avd\0Other_Device\0-port\05590\0"
+            b"/opt/android/emulator\0-avd\0Other_Device" + b"\0-port\0" + b"5590\0"
         )
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
