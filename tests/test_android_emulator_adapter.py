@@ -86,7 +86,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         handle = adapter._ownership_path("Test_Device").open("w+", encoding="utf-8")
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        handle.write(json.dumps({"instance_id": "nest-1", "pid": 4322, "start_ticks": 100}) + "\\n")
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 4322, "start_ticks": 100}) + "\n")
         handle.flush()
         adapter._ownership_fds["nest-1"] = handle
         with patch("app.android_emulator_adapter.os.kill") as kill:
