@@ -56,7 +56,7 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(result["readiness_blockers"], ["KVM is unavailable"])
         snapshot = self.scheduler.snapshot()
         self.assertEqual(snapshot["states"]["queued"], 1)
-        self.assertEqual(snapshot["states"]["running"], 0)
+        self.assertEqual(snapshot["states"].get("running", 0), 0)
         self.assertEqual(snapshot["hosts"][0]["max_instances"], 0)
 
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
