@@ -25,6 +25,8 @@ class HostCapacity:
     memory_mb: int
     storage_mb: int
     max_instances: int
+    readiness_status: str = "unknown"
+    readiness_blockers: tuple[str, ...] = ()
 
 
 class InstanceScheduler:
@@ -71,6 +73,13 @@ class InstanceScheduler:
                     last_seen REAL NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE IF NOT EXISTS runtime_host_readiness (
+                    host_id TEXT PRIMARY KEY,
+                    readiness_status TEXT NOT NULL,
+                    blockers_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS instance_profiles (
                     instance_id TEXT PRIMARY KEY,
                     platform TEXT NOT NULL,
@@ -116,6 +125,16 @@ class InstanceScheduler:
                   max_instances=excluded.max_instances, last_seen=excluded.last_seen,
                   enabled=1
             """, (capacity.host_id, capacity.platform, *values, now))
+            import json
+            blockers = list(capacity.readiness_blockers)
+            status = capacity.readiness_status if capacity.readiness_status in {"ready", "blocked", "unknown"} else "unknown"
+            db.execute("""
+                INSERT INTO runtime_host_readiness(host_id,readiness_status,blockers_json,updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(host_id) DO UPDATE SET
+                  readiness_status=excluded.readiness_status,
+                  blockers_json=excluded.blockers_json, updated_at=excluded.updated_at
+            """, (capacity.host_id, status, json.dumps(blockers[:30]), now))
 
     def heartbeat(self, host_id: str) -> bool:
         self._validate_id(host_id, "host_id")
@@ -418,14 +437,23 @@ class InstanceScheduler:
                 )
             }
             hosts = db.execute("""
-                SELECT host_id, platform, cpu_slots, memory_mb, storage_mb,
-                       max_instances, last_seen, enabled
-                FROM runtime_hosts ORDER BY host_id
+                SELECT h.host_id, h.platform, h.cpu_slots, h.memory_mb, h.storage_mb,
+                       h.max_instances, h.last_seen, h.enabled,
+                       COALESCE(r.readiness_status, 'unknown') readiness_status,
+                       COALESCE(r.blockers_json, '[]') readiness_blockers_json,
+                       r.updated_at readiness_updated_at
+                FROM runtime_hosts h LEFT JOIN runtime_host_readiness r ON r.host_id=h.host_id
+                ORDER BY h.host_id
             """).fetchall()
             host_items = []
             current = self.clock()
             for row in hosts:
                 item = dict(row)
+                import json
+                try:
+                    item["readiness_blockers"] = json.loads(item.pop("readiness_blockers_json"))
+                except (TypeError, ValueError):
+                    item["readiness_blockers"] = ["Stored readiness report is invalid."]
                 usage = db.execute("""
                     SELECT COALESCE(SUM(cpu_slots),0) cpu_used,
                            COALESCE(SUM(memory_mb),0) memory_used,
