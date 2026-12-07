@@ -143,6 +143,20 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(recovered[0]["state"], "process_absent_requeued")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_running_guest_is_stopped_when_process_health_probe_errors(self):
+        class ProbeErrorAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                raise RuntimeError("adb transport unavailable")
+
+        adapter = ProbeErrorAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        outcomes = worker.maintain_running()
+        self.assertEqual(outcomes[0]["state"], "process_probe_failed")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertFalse(worker.is_active("nest-a"))
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_worker_session_is_available_only_for_acknowledged_guests(self):
         class Device:
             def tap(self, *args):
