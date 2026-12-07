@@ -103,10 +103,15 @@ class RuntimeWorker:
                 process_running = bool(is_running(instance_id))
             except Exception as exc:
                 # An inspection failure is not evidence that the guest is gone.
-                # Keep its lease reserved and block dispatch until a later probe.
+                # Quarantine this profile (which continues consuming its host and
+                # fleet capacity) so unrelated profiles can use remaining capacity.
+                quarantined = self.scheduler.quarantine_lease(
+                    instance_id, token, self.host_id,
+                    f"process inspection failed during recovery: {type(exc).__name__}",
+                )
                 outcomes.append({
                     "instance_id": instance_id,
-                    "state": "blocked",
+                    "state": "quarantined" if quarantined else "blocked",
                     "reason": f"process inspection failed: {type(exc).__name__}",
                 })
                 continue
