@@ -464,8 +464,17 @@ class AndroidEmulatorAdapter:
                 record = json.loads(handle.read() or "{}")
             except json.JSONDecodeError as exc:
                 raise RuntimeError(f"AVD {avd_name} ownership metadata is invalid") from exc
-            if record.get("instance_id") != instance_id or record.get("pid") != matches[0]:
-                raise RuntimeError(f"AVD {avd_name} process is not owned by {instance_id}")
+            if (
+                record.get("instance_id") != instance_id
+                or record.get("pid") != matches[0]
+                or (
+                    record.get("start_ticks") is not None
+                    and record.get("start_ticks") != self._process_start_time(matches[0])
+                )
+            ):
+                raise RuntimeError(
+                    f"AVD {avd_name} process identity is not owned by {instance_id}"
+                )
             return True
 
         _, pid = self._claim_avd(instance_id, avd_name)
@@ -520,6 +529,10 @@ class AndroidEmulatorAdapter:
                     record.get("instance_id") != instance_id
                     or not isinstance(owned_pid, int)
                     or matches != [owned_pid]
+                    or (
+                        record.get("start_ticks") is not None
+                        and record.get("start_ticks") != self._process_start_time(owned_pid)
+                    )
                 ):
                     raise RuntimeError(
                         f"AVD {avd_name} process does not match the persistent owner; "
