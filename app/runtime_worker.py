@@ -204,15 +204,14 @@ class RuntimeWorker:
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
-            is_healthy = getattr(self.adapter, "is_healthy", None)
-            is_running = getattr(self.adapter, "is_process_running", None)
-            probe = is_healthy if callable(is_healthy) else is_running
+            health_probe = getattr(self.adapter, "is_healthy", None)
+            process_probe = getattr(self.adapter, "is_process_running", None)
+            probe = health_probe if callable(health_probe) else process_probe
+            probe_name = "health" if callable(health_probe) else "process"
             if callable(probe):
                 try:
-                    process_running = bool(probe(instance_id))
+                    guest_ok = bool(probe(instance_id))
                 except Exception as exc:
-                    # A failed Android shell health check (or process probe) is
-                    # not proof of a healthy guest. Stop it and resolve the lease.
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
@@ -221,24 +220,46 @@ class RuntimeWorker:
                     if stop_error is None:
                         self.scheduler.release(
                             instance_id, token,
-                            f"runtime process probe failed: {type(exc).__name__}",
+                            f"runtime {probe_name} probe failed: {type(exc).__name__}",
                             host_id=self.host_id,
                         )
-                        state = "process_probe_failed"
+                        state = f"{probe_name}_probe_failed"
                     else:
                         self.scheduler.quarantine_lease(
                             instance_id, token, self.host_id,
-                            f"process probe failed and guest stop failed: {type(stop_error).__name__}",
+                            f"{probe_name} probe failed and guest stop failed: {type(stop_error).__name__}",
                         )
                         state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
-                if not process_running:
-                    self.scheduler.release(instance_id, token, "runtime process exited",
-                                            host_id=self.host_id)
+                if not guest_ok:
+                    if probe_name == "process":
+                        self.scheduler.release(
+                            instance_id, token, "runtime process exited",
+                            host_id=self.host_id,
+                        )
+                        state = "process_exited"
+                    else:
+                        stop_error = None
+                        try:
+                            self.adapter.stop(instance_id)
+                        except Exception as stop_exc:
+                            stop_error = stop_exc
+                        if stop_error is None:
+                            self.scheduler.release(
+                                instance_id, token, "Android shell health check failed",
+                                host_id=self.host_id,
+                            )
+                            state = "health_probe_failed"
+                        else:
+                            self.scheduler.quarantine_lease(
+                                instance_id, token, self.host_id,
+                                f"Android health check failed and guest stop failed: {type(stop_error).__name__}",
+                            )
+                            state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
-                    outcomes.append({"instance_id": instance_id, "state": "process_exited"})
+                    outcomes.append({"instance_id": instance_id, "state": state})
                     continue
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
