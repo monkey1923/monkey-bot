@@ -253,6 +253,16 @@ class AndroidEmulatorAdapter:
                         os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+                    # Never release the AVD lock until process disappearance is
+                    # confirmed. A failed SIGKILL or inaccessible /proc must
+                    # leave the profile quarantined behind its ownership claim.
+                    kill_deadline = time.monotonic() + 5
+                    while time.monotonic() < kill_deadline and (self.proc_root / str(pid)).exists():
+                        time.sleep(0.1)
+                    if (self.proc_root / str(pid)).exists():
+                        raise RuntimeError(
+                            f"Emulator process {pid} did not exit; AVD ownership remains reserved"
+                        )
         self._release_avd_claim(instance_id, avd_name)
     def is_booted(self, instance_id: str) -> bool:
         """Perform one non-blocking boot-complete probe for the worker loop."""
