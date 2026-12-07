@@ -325,7 +325,7 @@ class InstanceScheduler:
                     SET state='queued', host_id=NULL, lease_token=NULL, lease_expires=NULL,
                         updated_at=?, last_error=?,
                         failure_count=failure_count + 1,
-                        retry_after=? + MIN(900, 30 * (2 ^ MIN(failure_count, 5)))
+                        retry_after=? + MIN(900, 30 * (1 << MIN(failure_count, 5)))
                     WHERE instance_id=? AND lease_token=?
                       AND state IN ('starting','running','stopping','orphaned')
                       AND (? IS NULL OR host_id=?)
@@ -351,7 +351,7 @@ class InstanceScheduler:
                     lease_expires=NULL, updated_at=?,
                     last_error='startup lease expired before acknowledgement',
                     failure_count=failure_count + 1,
-                    retry_after=? + MIN(900, 30 * (2 ^ MIN(failure_count, 5)))
+                    retry_after=? + MIN(900, 30 * (1 << MIN(failure_count, 5)))
                 WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
             """, (now, now, now)).rowcount
