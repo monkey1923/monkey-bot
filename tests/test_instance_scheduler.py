@@ -559,6 +559,31 @@ class InstanceSchedulerTests(unittest.TestCase):
                 clock=self.clock,
             )
 
+
+    def test_lease_recovery_counters_persist_across_scheduler_reopen(self):
+        self.scheduler.enqueue("recovery-nest", "android")
+        self.scheduler.register_host(HostCapacity("recovery-host", "android", 4, 4096, 1000, 2))
+        assignment = self.scheduler.schedule(host_id="recovery-host")[0]
+        token = assignment["lease_token"]
+        self.assertTrue(self.scheduler.set_lease_startup_time(
+            "recovery-nest", token, self.clock()
+        ))
+        self.assertEqual(self.scheduler.record_lease_restart("recovery-nest", token), 1)
+        reopened = InstanceScheduler(self.database, clock=self.clock)
+        state = reopened.lease_recovery_state("recovery-nest", token)
+        self.assertEqual(state["restart_attempts"], 1)
+        self.assertEqual(state["startup_started_at"], self.clock())
+        self.assertEqual(reopened.record_lease_restart("recovery-nest", token), 2)
+
+    def test_lease_recovery_state_is_scoped_to_current_lease_token(self):
+        self.scheduler.enqueue("token-nest", "android")
+        self.scheduler.register_host(HostCapacity("token-host", "android", 4, 4096, 1000, 2))
+        first = self.scheduler.schedule(host_id="token-host")[0]
+        self.assertEqual(self.scheduler.record_lease_restart(
+            "token-nest", first["lease_token"]), 1)
+        self.assertEqual(self.scheduler.lease_recovery_state(
+            "token-nest", "not-the-lease-token")["restart_attempts"], 0)
+
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
         reopened = InstanceScheduler(
