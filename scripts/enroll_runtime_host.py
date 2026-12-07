@@ -80,7 +80,7 @@ def main() -> int:
             flags |= os.O_NOFOLLOW
         fd = os.open(destination, flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("MONKEY_BOT_HOST_TOKEN=" + token + "\\n")
+            handle.write("MONKEY_BOT_HOST_TOKEN=" + token + "\n")
         os.chmod(destination, stat.S_IRUSR | stat.S_IWUSR)
     except FileExistsError:
         print(f"Refusing to overwrite existing secret file: {destination}", file=sys.stderr)
