@@ -145,6 +145,21 @@ class RuntimeWorker:
         self._running_leases[instance_id] = token
         return {"state": "running", "instance_id": instance_id, "host_id": self.host_id}
 
+    def maintain_starting(self) -> list[dict[str, str]]:
+        """Renew startup leases without advancing boot probes while readiness is blocked."""
+        outcomes = []
+        for instance_id, token in list(self._starting_leases.items()):
+            if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                outcomes.append({"instance_id": instance_id, "state": "renewed"})
+                continue
+            try:
+                self.adapter.stop(instance_id)
+            finally:
+                self.scheduler.release(instance_id, token, "startup lease renewal failed",
+                                       host_id=self.host_id)
+                self._starting_leases.pop(instance_id, None)
+            outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
+        return outcomes
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
