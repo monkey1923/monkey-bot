@@ -1,6 +1,10 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from app.host_capacity import capacity_from_probe
+from app.instance_scheduler import HostCapacity, InstanceScheduler
 
 
 class HostCapacityProbeTests(unittest.TestCase):
@@ -57,6 +61,35 @@ class HostCapacityProbeTests(unittest.TestCase):
         del report["runtime_ready"]
         capacity = capacity_from_probe("legacy-report", "android", report)
         self.assertEqual(capacity.max_instances, 0)
+
+    def test_scheduler_snapshot_retains_host_readiness_blockers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scheduler = InstanceScheduler(Path(temp) / "scheduler.sqlite3")
+            capacity = capacity_from_probe("host-blocked", "android", {
+                "runtime_ready": False,
+                "emulator_path": None,
+                "adb_path": None,
+                "avds": [],
+                "kvm_accessible": False,
+                "readiness_blockers": ["Android Emulator executable was not found.", "KVM is not accessible."],
+                "estimated_safe_guest_ceiling": 0,
+                "planning_assumptions": {"cpu_bound": 0, "memory_per_guest_gb": 1.5, "disk_per_guest_gb": 4.0},
+            })
+            scheduler.register_host(capacity)
+            host = scheduler.snapshot()["hosts"][0]
+            self.assertEqual(host["readiness_status"], "blocked")
+            self.assertEqual(host["readiness_blockers"], [
+                "Android Emulator executable was not found.", "KVM is not accessible."
+            ])
+            self.assertEqual(host["max_instances"], 0)
+
+    def test_legacy_host_registration_defaults_readiness_to_unknown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scheduler = InstanceScheduler(Path(temp) / "scheduler.sqlite3")
+            scheduler.register_host(HostCapacity("legacy", "android", 2, 2048, 4096, 1))
+            host = scheduler.snapshot()["hosts"][0]
+            self.assertEqual(host["readiness_status"], "unknown")
+            self.assertEqual(host["readiness_blockers"], [])
 
 
 if __name__ == "__main__":
