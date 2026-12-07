@@ -60,6 +60,17 @@ CREATE TABLE IF NOT EXISTS runtime_host_credentials (
  created_at TEXT NOT NULL,
  revoked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS runtime_host_enrollments (
+ id TEXT PRIMARY KEY,
+ host_id TEXT NOT NULL,
+ code_hash TEXT NOT NULL UNIQUE,
+ created_at TEXT NOT NULL,
+ expires_at TEXT NOT NULL,
+ consumed_at TEXT,
+ revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS runtime_host_enrollments_by_host
+ ON runtime_host_enrollments(host_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS accounts (
  id TEXT PRIMARY KEY, label TEXT NOT NULL, game_server TEXT,
  account_reference TEXT, status TEXT NOT NULL DEFAULT 'active'
