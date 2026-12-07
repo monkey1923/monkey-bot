@@ -231,6 +231,8 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(result[0]["state"], "health_probe_failed")
         self.assertEqual(adapter.health_checks, 1)
         self.assertEqual(adapter.stopped, ["nest-a"])
+        guest = next(item for item in self.scheduler.snapshot()["guest_statuses"] if item["instance_id"] == "nest-a")
+        self.assertEqual(guest["runtime_health"], "unresponsive")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
     def test_running_guest_is_stopped_when_process_health_probe_errors(self):
