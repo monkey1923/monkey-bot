@@ -107,6 +107,31 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(blocked["starting_renewals"][0]["state"], "renewed")
         self.assertEqual(blocked["dispatch"]["state"], "skipped")
         self.assertIn("nest-1", worker._starting_leases)
+    def test_incomplete_recovery_blocks_new_guest_dispatch(self):
+        class CannotInspectAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                raise AssertionError("probe must not be called for unsupported adapter")
+
+        adapter = CannotInspectAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-1", "android")
+        # Simulate a coordinator lease left by a previous worker, while this
+        # adapter cannot inspect process state to determine whether it is live.
+        class UnsupportedRecoveryWorker(RuntimeWorker):
+            def recover_owned_leases(self):
+                return [{"state": "blocked", "reason": "process inspection unavailable"}]
+
+        worker = UnsupportedRecoveryWorker(self.scheduler, adapter, "host-1", "android")
+        agent = HostAgent(worker, lambda: self.capacity, poll_seconds=0.1)
+        result = agent.run_once()
+        self.assertEqual(result["dispatch"]["state"], "skipped")
+        self.assertIn("recovery", result)
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        self.assertEqual(self.scheduler.snapshot()["states"].get("running", 0), 0)
+        # A subsequent successful recovery permits dispatch again.
+        worker.recover_owned_leases = lambda: []
+        resumed = agent.run_once()
+        self.assertEqual(resumed["dispatch"]["state"], "running")
+
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
