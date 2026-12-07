@@ -773,7 +773,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(first[0]["state"], "temporarily_unresponsive")
         self.assertEqual(
             self.scheduler.lease_recovery_state("nest-a",
-                self.scheduler.snapshot()["instances"][0]["lease_token"])["health_failures"],
+                self.scheduler.leases_for_host("host-a")[0]["lease_token"])["health_failures"],
             1,
         )
 
