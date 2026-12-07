@@ -353,7 +353,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process.poll.return_value = None
         self.adapter._processes["nest-1"] = process
 
-        with self.assertRaisesRegex(RuntimeError, "ownership lock is missing"):
+        with self.assertRaisesRegex(RuntimeError, "no ownership lock"):
             self.adapter.stop("nest-1")
 
         process.terminate.assert_not_called()
@@ -369,7 +369,8 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process.poll.return_value = None
         process.pid = 1234
         popen.return_value = process
-        self.adapter.start("nest-1")
+        with patch.object(self.adapter, "check", return_value={"available": True, "avds": ["Test_Device"]}):
+            self.adapter.start("nest-1")
 
         handle = self.adapter._ownership_fds["nest-1"]
         handle.seek(0)
