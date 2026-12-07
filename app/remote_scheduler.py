@@ -22,6 +22,7 @@ class RemoteScheduler:
         self.api_token = api_token
         self.timeout = timeout
         self.opener = opener
+        self.agent_ownership_token: str | None = None
         parsed = urlsplit(self.base_url)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname:
             raise ValueError("base_url must be an absolute HTTP(S) URL")
@@ -43,6 +44,8 @@ class RemoteScheduler:
             "Authorization": f"Bearer {self.api_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            **({"X-Monkey-Agent-Ownership": self.agent_ownership_token}
+               if self.agent_ownership_token else {}),
             **(extra_headers or {}),
         })
         try:
@@ -72,6 +75,10 @@ class RemoteScheduler:
     def heartbeat(self, host_id: str) -> bool:
         self._request("POST", f"/api/runtime/hosts/{host_id}/heartbeat")
         return True
+
+    def set_agent_ownership_token(self, owner_token: str | None) -> None:
+        """Fence all subsequent host-control requests with the current owner token."""
+        self.agent_ownership_token = owner_token or None
 
     def acquire_host_agent_ownership(self, host_id: str, owner_token: str,
                                     ttl_seconds: int = 30) -> bool:
