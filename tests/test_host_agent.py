@@ -46,7 +46,8 @@ class HostAgentTests(unittest.TestCase):
 
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
-        self.assertEqual(first_worker.run_once()["state"], "running")
+        first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
+        self.assertEqual(first_agent.run_once()["dispatch"]["state"], "running")
         restarted_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         restarted_agent = HostAgent(restarted_worker, lambda: self.capacity, poll_seconds=0.1)
         result = restarted_agent.run_once()
