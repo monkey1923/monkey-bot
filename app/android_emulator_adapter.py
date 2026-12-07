@@ -142,7 +142,7 @@ class AndroidEmulatorAdapter:
             # No process is using this AVD. Stale metadata can safely be replaced.
             handle.seek(0)
             handle.truncate()
-            handle.write(json.dumps({"instance_id": instance_id, "pid": None}) + "\\n")
+            handle.write(json.dumps({"instance_id": instance_id, "pid": None}) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
             self._ownership_fds[instance_id] = handle
@@ -155,7 +155,7 @@ class AndroidEmulatorAdapter:
         handle = self._ownership_fds[instance_id]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": instance_id, "pid": pid}) + "\\n")
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid}) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
