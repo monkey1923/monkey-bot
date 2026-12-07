@@ -515,6 +515,22 @@ class InstanceScheduler:
                         else "offline"
                     )
                 orphaned_profiles.append(orphan)
+            guest_statuses = []
+            for row in db.execute("""
+                SELECT instance_id, platform, state, host_id, updated_at,
+                       lease_expires, last_error
+                FROM instance_profiles
+                ORDER BY state, host_id, instance_id
+            """).fetchall():
+                guest = dict(row)
+                guest["state_age_seconds"] = max(
+                    0, int(current - float(guest["updated_at"]))
+                )
+                expiry = guest.pop("lease_expires")
+                guest["lease_seconds_remaining"] = (
+                    max(0, int(float(expiry) - current)) if expiry is not None else None
+                )
+                guest_statuses.append(guest)
             total = sum(counts.values())
             active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
@@ -526,6 +542,7 @@ class InstanceScheduler:
                 "queued_profiles": counts.get("queued", 0),
                 "orphaned_profiles": counts.get("orphaned", 0),
                 "orphaned_instances": orphaned_profiles,
+                "guest_statuses": guest_statuses,
                 "available_active_slots": max(0, self.active_limit - active),
                 "states": counts,
                 "hosts": host_items,
