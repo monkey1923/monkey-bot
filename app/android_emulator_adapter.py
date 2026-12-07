@@ -330,8 +330,33 @@ class AndroidEmulatorAdapter:
             # Otherwise acquire the persistent claim before touching a process
             # left by a previous agent.
             if instance_id not in self._ownership_fds:
-                self._claim_avd(instance_id, avd_name)
-            for pid in self._matching_pids(avd_name):
+                _, owned_pid = self._claim_avd(instance_id, avd_name)
+            else:
+                handle = self._ownership_fds[instance_id]
+                handle.seek(0)
+                try:
+                    record = json.loads(handle.read() or "{}")
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(
+                        f"AVD {avd_name} ownership metadata is invalid; refusing shutdown"
+                    ) from exc
+                matches = self._matching_pids(avd_name)
+                if len(matches) > 1:
+                    raise RuntimeError(
+                        f"AVD {avd_name} has multiple matching emulator processes; "
+                        "ownership is ambiguous and requires operator review"
+                    )
+                owned_pid = record.get("pid")
+                if (
+                    record.get("instance_id") != instance_id
+                    or not isinstance(owned_pid, int)
+                    or matches != [owned_pid]
+                ):
+                    raise RuntimeError(
+                        f"AVD {avd_name} process does not match the persistent owner; "
+                        "refusing shutdown"
+                    )
+            for pid in ([owned_pid] if owned_pid is not None else []):
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
