@@ -209,6 +209,34 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
+    def test_console_port_claim_rejects_reused_pid_with_different_start_time(self):
+        import json
+        import fcntl
+
+        ownership = Path(self.tempdir.name) / "port-pid-reuse"
+        ownership.mkdir()
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            ownership_dir=ownership,
+            proc_root=Path(self.tempdir.name) / "proc-port-reuse",
+        )
+        port = 5570
+        handle = adapter._port_ownership_path(port).open("w+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.write(json.dumps({
+            "instance_id": "nest-1", "pid": 4321, "port": port, "start_ticks": 100
+        }) + "\\n")
+        handle.flush()
+        with patch.object(adapter, "_matching_port_pids", return_value=[4321]), \\
+             patch.object(adapter, "_process_start_time", return_value=200):
+            with self.assertRaisesRegex(RuntimeError, "another or unverified profile"):
+                adapter._claim_console_port("nest-1", port)
+        self.assertNotIn("nest-1", adapter._port_fds)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
     def test_console_port_lock_blocks_second_adapter_process(self, run, popen):
         run.return_value = MagicMock(stdout="Test_Device\nOther_Device\n", returncode=0)
         first_process = MagicMock()
