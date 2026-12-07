@@ -102,6 +102,14 @@ class InstanceScheduler:
                     workspace_id TEXT PRIMARY KEY,
                     last_scheduled_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS workspace_limits (
+                    workspace_id TEXT PRIMARY KEY,
+                    max_profiles INTEGER,
+                    max_active INTEGER,
+                    updated_at REAL NOT NULL,
+                    CHECK(max_profiles IS NULL OR max_profiles >= 0),
+                    CHECK(max_active IS NULL OR max_active >= 0)
+                );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
                     ON instance_profiles(state, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_instances_host
@@ -172,6 +180,46 @@ class InstanceScheduler:
             )
             return cur.rowcount == 1
 
+    def set_workspace_limits(
+        self, workspace_id: str, max_profiles: int | None = None,
+        max_active: int | None = None,
+    ) -> None:
+        """Set optional per-workspace profile and concurrent-active ceilings."""
+        self._validate_id(workspace_id, "workspace_id")
+        if max_profiles is not None and max_profiles < 0:
+            raise ValueError("max_profiles cannot be negative")
+        if max_active is not None and max_active < 0:
+            raise ValueError("max_active cannot be negative")
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO workspace_limits(workspace_id,max_profiles,max_active,updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(workspace_id) DO UPDATE SET
+                  max_profiles=excluded.max_profiles,
+                  max_active=excluded.max_active,
+                  updated_at=excluded.updated_at
+            """, (workspace_id, max_profiles, max_active, self.clock()))
+
+    def workspace_usage(self, workspace_id: str) -> dict[str, int | None]:
+        """Return profile/active usage alongside configured workspace ceilings."""
+        self._validate_id(workspace_id, "workspace_id")
+        with self._connect() as db:
+            counts = db.execute("""
+                SELECT COUNT(*) profiles,
+                       SUM(CASE WHEN state IN (?, ?, ?, ?) THEN 1 ELSE 0 END) active
+                FROM instance_profiles WHERE workspace_id=?
+            """, (*ACTIVE_STATES, workspace_id)).fetchone()
+            limits = db.execute(
+                "SELECT max_profiles,max_active FROM workspace_limits WHERE workspace_id=?",
+                (workspace_id,)
+            ).fetchone()
+        return {
+            "profiles": int(counts["profiles"] or 0),
+            "active": int(counts["active"] or 0),
+            "max_profiles": limits["max_profiles"] if limits else None,
+            "max_active": limits["max_active"] if limits else None,
+        }
+
     def enqueue(
         self, instance_id: str, platform: str, cpu_slots: int = 1,
         memory_mb: int = 1024, storage_mb: int = 0,
@@ -191,6 +239,20 @@ class InstanceScheduler:
             if exists:
                 db.commit()
                 return
+            workspace_limit = db.execute(
+                "SELECT max_profiles FROM workspace_limits WHERE workspace_id=?",
+                (workspace_id,)
+            ).fetchone()
+            if workspace_limit and workspace_limit["max_profiles"] is not None:
+                workspace_total = db.execute(
+                    "SELECT COUNT(*) FROM instance_profiles WHERE workspace_id=?",
+                    (workspace_id,)
+                ).fetchone()[0]
+                if workspace_total >= workspace_limit["max_profiles"]:
+                    db.rollback()
+                    raise ValueError(
+                        f"workspace profile limit reached ({workspace_limit['max_profiles']})"
+                    )
             total = db.execute("SELECT COUNT(*) FROM instance_profiles").fetchone()[0]
             if total >= self.total_capacity_limit:
                 db.rollback()
@@ -239,6 +301,12 @@ class InstanceScheduler:
                 ACTIVE_STATES,
             ).fetchone()[0]
             global_slots = max(0, self.active_limit - active)
+            workspace_active_caps = {
+                row["workspace_id"]: row["max_active"]
+                for row in db.execute(
+                    "SELECT workspace_id,max_active FROM workspace_limits WHERE max_active IS NOT NULL"
+                ).fetchall()
+            }
             if global_slots == 0:
                 db.commit()
                 return []
@@ -289,6 +357,15 @@ class InstanceScheduler:
                     """, params).fetchone()
                     if item is None:
                         break
+                    workspace_cap = workspace_active_caps.get(item["workspace_id"])
+                    if workspace_cap is not None:
+                        workspace_active = db.execute(
+                            "SELECT COUNT(*) FROM instance_profiles WHERE workspace_id=? AND state IN (?, ?, ?, ?)",
+                            (item["workspace_id"], *ACTIVE_STATES)
+                        ).fetchone()[0]
+                        if workspace_active >= workspace_cap:
+                            skipped_ids.add(item["instance_id"])
+                            continue
                     if (used["cpu"] + item["cpu_slots"] > host["cpu_slots"]
                         or used["memory"] + item["memory_mb"] > host["memory_mb"]
                         or used["storage"] + item["storage_mb"] > host["storage_mb"]):
