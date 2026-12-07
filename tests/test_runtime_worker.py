@@ -48,6 +48,54 @@ class RuntimeWorkerTests(unittest.TestCase):
         )
         self.scheduler.enqueue("nest-a", "android", 1, 512, 100)
 
+
+    def test_agent_restart_reattaches_running_guest_without_relaunch(self):
+        adapter = FakeAdapter()
+        first_worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(first_worker.run_once()["state"], "running")
+        self.assertEqual(adapter.started, ["nest-a"])
+
+        replacement_worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        recovered = replacement_worker.recover_owned_leases()
+        self.assertEqual(recovered, [{"instance_id": "nest-a", "state": "reattached"}])
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
+    def test_agent_restart_preserves_original_startup_deadline(self):
+        class NeverBootsAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+
+        adapter = NeverBootsAdapter()
+        first_worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            startup_timeout_seconds=10,
+        )
+        self.assertEqual(first_worker.run_once()["state"], "booting")
+        original = self.scheduler.lease_recovery_state(
+            "nest-a", self.scheduler.leases_for_host("host-a")[0]["lease_token"]
+        )["startup_started_at"]
+        self.clock.value += 6
+
+        replacement_worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            startup_timeout_seconds=10,
+        )
+        recovered = replacement_worker.recover_owned_leases()
+        self.assertEqual(recovered[0]["state"], "booting")
+        self.assertEqual(
+            self.scheduler.lease_recovery_state(
+                "nest-a", self.scheduler.leases_for_host("host-a")[0]["lease_token"]
+            )["startup_started_at"],
+            original,
+        )
+        self.clock.value += 4
+        outcome = replacement_worker.maintain_starting()
+        self.assertEqual(outcome[0]["state"], "startup_timeout")
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_worker_launches_and_acknowledges_guest(self):
         adapter = FakeAdapter()
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
