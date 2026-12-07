@@ -83,6 +83,24 @@ def probe_host(
         readiness_blockers.append("No Android Virtual Devices were discovered.")
     if not kvm_accessible:
         readiness_blockers.append("KVM is not accessible; hardware acceleration is unavailable.")
+    if total_mem is None or available_mem is None:
+        readiness_blockers.append("Available system memory could not be measured.")
+    elif available_gb < memory_per_guest_gb:
+        readiness_blockers.append(
+            f"Insufficient available RAM: {available_gb:.2f} GB available; "
+            f"at least {memory_per_guest_gb:.2f} GB is budgeted for one guest."
+        )
+    if free_disk_gb < disk_per_guest_gb:
+        readiness_blockers.append(
+            f"Insufficient free disk: {free_disk_gb:.2f} GB available; "
+            f"at least {disk_per_guest_gb:.2f} GB is budgeted for one guest."
+        )
+    if cpu_bound < 1:
+        readiness_blockers.append("No CPU capacity is available under the conservative host budget.")
+    if avd_error:
+        readiness_blockers.append(
+            f"Android Virtual Device discovery failed ({avd_error}); check the emulator installation."
+        )
     return {
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -99,6 +117,11 @@ def probe_host(
         "avds": avds,
         "runtime_ready": not readiness_blockers,
         "readiness_blockers": readiness_blockers,
+        "readiness_summary": (
+            "Ready for conservative guest scheduling."
+            if not readiness_blockers
+            else "Not ready: " + " ".join(readiness_blockers)
+        ),
         "hardware_acceleration_ready": kvm_accessible,
         "avd_discovery_error": avd_error,
         "planning_assumptions": {
