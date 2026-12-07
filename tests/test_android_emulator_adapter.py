@@ -348,6 +348,18 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertIn(signal.SIGKILL, [call.args[1] for call in kill.call_args_list])
         self.assertIn("nest-1", adapter._ownership_fds)
 
+    def test_stop_refuses_active_process_without_ownership_lock(self):
+        process = MagicMock()
+        process.poll.return_value = None
+        self.adapter._processes["nest-1"] = process
+
+        with self.assertRaisesRegex(RuntimeError, "ownership lock is missing"):
+            self.adapter.stop("nest-1")
+
+        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
+        self.assertIn("nest-1", self.adapter._processes)
+
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
