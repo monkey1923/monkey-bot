@@ -294,6 +294,10 @@ class AndroidEmulatorAdapter:
         avd_name = self.avd_for_instance(instance_id)
         process = self._processes.get(instance_id)
         if process is not None:
+            if process.poll() is None and instance_id not in self._ownership_fds:
+                raise RuntimeError(
+                    f"Refusing to stop emulator for {instance_id}: ownership lock is missing"
+                )
             if process.poll() is None:
                 process.terminate()
                 try:
