@@ -130,15 +130,21 @@ class AndroidEmulatorAdapter:
             except json.JSONDecodeError:
                 record = {"invalid": True}
             matches = self._matching_pids(avd_name)
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"AVD {avd_name} has multiple matching emulator processes; "
+                    "ownership is ambiguous and requires operator review"
+                )
             if matches:
                 owner = record.get("instance_id")
-                if owner != instance_id or record.get("pid") not in matches:
+                recorded_pid = record.get("pid")
+                if owner != instance_id or recorded_pid != matches[0]:
                     raise RuntimeError(
                         f"AVD {avd_name} already has an emulator process; ownership is "
                         "unknown or belongs to another profile"
                     )
                 self._ownership_fds[instance_id] = handle
-                return handle, matches[0]
+                return handle, recorded_pid
             # No process is using this AVD. Stale metadata can safely be replaced.
             handle.seek(0)
             handle.truncate()
