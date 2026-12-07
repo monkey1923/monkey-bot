@@ -119,6 +119,23 @@ class AndroidEmulatorAdapter:
                 matches.append(int(entry.name))
         return matches
 
+    def _process_start_time(self, pid: int) -> str:
+        """Return Linux /proc start-time ticks to distinguish a reused PID."""
+        try:
+            stat = (self.proc_root / str(pid) / "stat").read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"Process {pid} disappeared during ownership validation") from exc
+        except OSError as exc:
+            raise RuntimeError(f"Cannot verify start time for process {pid}") from exc
+        # comm is parenthesized and may itself contain spaces or parentheses.
+        closing = stat.rfind(")")
+        if closing < 0:
+            raise RuntimeError(f"Invalid /proc stat data for process {pid}")
+        fields = stat[closing + 1:].split()
+        if len(fields) <= 19:
+            raise RuntimeError(f"Incomplete /proc stat data for process {pid}")
+        return fields[19]
+
     def _ownership_path(self, avd_name: str) -> Path:
         digest = hashlib.sha256(avd_name.encode("utf-8")).hexdigest()
         return self.ownership_dir / f"{digest}.lock"
@@ -147,7 +164,10 @@ class AndroidEmulatorAdapter:
             if matches:
                 owner = record.get("instance_id")
                 recorded_pid = record.get("pid")
-                if owner != instance_id or recorded_pid != matches[0]:
+                recorded_start_time = record.get("start_time")
+                current_start_time = self._process_start_time(matches[0])
+                if (owner != instance_id or recorded_pid != matches[0]
+                        or recorded_start_time != current_start_time):
                     raise RuntimeError(
                         f"AVD {avd_name} already has an emulator process; ownership is "
                         "unknown or belongs to another profile"
@@ -170,7 +190,10 @@ class AndroidEmulatorAdapter:
         handle = self._ownership_fds[instance_id]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": instance_id, "pid": pid}) + "\n")
+        start_time = self._process_start_time(pid)
+        handle.write(json.dumps({
+            "instance_id": instance_id, "pid": pid, "start_time": start_time
+        }) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
