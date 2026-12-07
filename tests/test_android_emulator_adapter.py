@@ -86,11 +86,17 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         (process_dir / "cmdline").write_bytes(
             b"/opt/android/emulator\0-avd\0Test_Device\0"
         )
+        ownership = Path(self.tempdir.name) / "reattach-default-ownership"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4321}), encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary,
             avd_home=self.avd_home,
             proc_root=proc_root,
+            ownership_dir=ownership,
         )
         self.assertTrue(adapter.is_process_running("nest-1"))
         with patch("app.android_emulator_adapter.subprocess.run") as run, \
