@@ -69,7 +69,19 @@ class HostAgent:
                 for item in recovery
             )
         renewals = self.worker.maintain_running()
-        dispatch = self.worker.run_once()
+        recovery_blocked = any(
+            item.get("state") in {"blocked", "unsupported"}
+            for item in recovery
+        )
+        if recovery_blocked:
+            # Unknown pre-existing guests may still consume host resources.
+            # Do not allocate another guest until recovery can reconcile them.
+            dispatch = {
+                "state": "skipped",
+                "reason": "host lease recovery is incomplete",
+            }
+        else:
+            dispatch = self.worker.run_once()
         screen_result = {"state": "deferred"}
         now = time.monotonic()
         if self.screen_capture_service is not None and now >= self._next_screen_poll:
