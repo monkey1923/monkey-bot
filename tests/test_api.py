@@ -119,7 +119,7 @@ class RegistryTests(unittest.TestCase):
         }).status_code, 202)
         owner = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-a']})
         other = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-b']})
-        assignment = owner.post('/api/runtime/schedule', params={'host_id':'host-a'}).json()['assignments'][0]
+        assignment = owner.post('/api/runtime/hosts/host-a/claim').json()['assignments'][0]
         lease_headers = {'X-Monkey-Lease': assignment['lease_token']}
         path = '/api/runtime/instances/lease-owner-test'
         self.assertEqual(other.post(path + '/started', headers=lease_headers).status_code, 409)
@@ -139,7 +139,7 @@ class RegistryTests(unittest.TestCase):
             'instance_id':'orphan-api-test','platform':'android','cpu_slots':1,
             'memory_mb':512,'storage_mb':10
         })
-        assignment = host.post('/api/runtime/schedule', params={'host_id':'former-host'}).json()['assignments'][0]
+        assignment = host.post('/api/runtime/hosts/former-host/claim').json()['assignments'][0]
         lease_headers = {'X-Monkey-Lease':assignment['lease_token']}
         path = '/api/runtime/instances/orphan-api-test'
         self.assertEqual(host.post(path+'/started', headers=lease_headers).status_code, 200)
@@ -169,11 +169,11 @@ class RegistryTests(unittest.TestCase):
     def test_runtime_host_cannot_manage_host_credentials_or_register_other_hosts(self):
         token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
         host = TestClient(app, headers={'Authorization': 'Bearer ' + token})
-        self.assertEqual(host.post('/api/runtime/hosts/host-b/credential').status_code, 403)
-        self.assertEqual(host.delete('/api/runtime/hosts/host-a/credential').status_code, 403)
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/credential').status_code, 401)
+        self.assertEqual(host.delete('/api/runtime/hosts/host-a/credential').status_code, 401)
         body = {'host_id':'host-b','platform':'android','cpu_slots':4,
                 'memory_mb':4096,'storage_mb':10000,'max_instances':2}
-        self.assertEqual(host.post('/api/runtime/hosts', json=body).status_code, 403)
+        self.assertEqual(host.post('/api/runtime/hosts', json=body).status_code, 401)
 
     def test_runtime_host_enrollment_code_is_one_time_and_host_scoped(self):
         issued = self.client.post('/api/admin/runtime/hosts/enroll-a/enrollment-code')
@@ -580,8 +580,8 @@ class RegistryTests(unittest.TestCase):
         })
         self.assertEqual(queued_a.status_code, 202)
         self.assertEqual(queued_b.status_code, 202)
-        scheduled_a = host_a.post('/api/runtime/schedule?limit=1&host_id=recovery-a')
-        scheduled_b = host_b.post('/api/runtime/schedule?limit=1&host_id=recovery-b')
+        scheduled_a = host_a.post('/api/runtime/hosts/recovery-a/claim?limit=1')
+        scheduled_b = host_b.post('/api/runtime/hosts/recovery-b/claim?limit=1')
         self.assertEqual(scheduled_a.status_code, 200)
         self.assertEqual(scheduled_b.status_code, 200)
         assignment_a = scheduled_a.json()['assignments'][0]
