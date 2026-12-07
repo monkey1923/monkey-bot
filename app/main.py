@@ -358,13 +358,17 @@ def accept_workspace_invite(payload: WorkspaceInviteAccept, request: Request):
             raise HTTPException(409, 'Invitation expiry is invalid.') from exc
         if expires <= current:
             raise HTTPException(410, 'Invitation has expired.')
+        # Claim the invitation before creating membership. The conditional update
+        # makes acceptance single-use even when two requests race.
+        claimed = db.execute(
+            'UPDATE workspace_invites SET accepted_at=? WHERE id=? AND accepted_at IS NULL',
+            (now(), invite['id'])
+        )
+        if claimed.rowcount != 1:
+            raise HTTPException(409, 'Invitation has already been accepted.')
         db.execute(
             'INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_id,role,created_at) VALUES(?,?,?,?)',
             (invite['workspace_id'], user_id, invite['role'], now())
-        )
-        db.execute(
-            'UPDATE workspace_invites SET accepted_at=? WHERE id=? AND accepted_at IS NULL',
-            (now(), invite['id'])
         )
         membership = db.execute(
             'SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
