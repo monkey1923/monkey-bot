@@ -204,23 +204,37 @@ class RuntimeWorker:
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
+            detailed_probe = getattr(self.adapter, "health_status", None)
             health_probe = getattr(self.adapter, "is_healthy", None)
             process_probe = getattr(self.adapter, "is_process_running", None)
-            probe = health_probe if callable(health_probe) else process_probe
-            probe_name = "health" if callable(health_probe) else "process"
+            probe = detailed_probe if callable(detailed_probe) else (
+                health_probe if callable(health_probe) else process_probe
+            )
+            probe_name = "health" if callable(detailed_probe) or callable(health_probe) else "process"
             record_health = getattr(self.scheduler, "record_guest_health", None)
             if callable(probe):
                 try:
-                    guest_ok = bool(probe(instance_id))
-                    if callable(record_health):
-                        record_health(
-                            instance_id,
-                            "healthy" if guest_ok else ("unresponsive" if probe_name == "health" else "process_absent"),
-                            None if guest_ok else ("Android shell did not return the expected boot response" if probe_name == "health" else "Emulator process is not running"),
+                    probe_result = probe(instance_id)
+                    if callable(detailed_probe):
+                        health_state = str(probe_result)
+                        guest_ok = health_state == "healthy"
+                    else:
+                        guest_ok = bool(probe_result)
+                        health_state = "healthy" if guest_ok else (
+                            "unresponsive" if probe_name == "health" else "process_absent"
                         )
+                    if callable(record_health):
+                        detail = None if guest_ok else {
+                            "process_absent": "Emulator process is not running",
+                            "adb_unavailable": "ADB executable or serial mapping is unavailable",
+                            "adb_unresponsive": "ADB shell command failed or timed out",
+                            "android_not_booted": "Android boot-complete property is not set",
+                            "unresponsive": "Android shell did not return the expected boot response",
+                        }.get(health_state, "Runtime health check failed")
+                        record_health(instance_id, health_state, detail)
                 except Exception as exc:
                     if callable(record_health):
-                        record_health(instance_id, "unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
+                        record_health(instance_id, "adb_unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
@@ -243,7 +257,7 @@ class RuntimeWorker:
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
                 if not guest_ok:
-                    if probe_name == "process":
+                    if health_state == "process_absent" or probe_name == "process":
                         self.scheduler.release(
                             instance_id, token, "runtime process exited",
                             host_id=self.host_id,
