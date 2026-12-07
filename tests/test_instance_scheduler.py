@@ -64,6 +64,42 @@ class InstanceSchedulerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
             small.enqueue("small-overflow", "android")
 
+    def test_paused_profile_is_not_scheduled_until_resumed(self):
+        self.scheduler.register_host(
+            HostCapacity("host-pause", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-paused", "android", 1, 512, 100)
+        self.assertTrue(self.scheduler.set_profile_paused("nest-paused", True))
+        self.assertEqual(self.scheduler.schedule(host_id="host-pause"), [])
+        guest = next(g for g in self.scheduler.snapshot()["guest_statuses"]
+                     if g["instance_id"] == "nest-paused")
+        self.assertTrue(guest["paused"])
+        self.assertTrue(self.scheduler.set_profile_paused("nest-paused", False))
+        self.assertEqual(
+            self.scheduler.schedule(host_id="host-pause")[0]["instance_id"],
+            "nest-paused",
+        )
+
+    def test_manual_retry_clears_cooldown_but_respects_pause(self):
+        self.scheduler.register_host(
+            HostCapacity("host-manual", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-manual", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule(host_id="host-manual")[0]
+        self.assertTrue(self.scheduler.release(
+            "nest-manual", assignment["lease_token"], "launch failed",
+            host_id="host-manual",
+        ))
+        self.assertTrue(self.scheduler.set_profile_paused("nest-manual", True))
+        self.assertFalse(self.scheduler.retry_profile_now("nest-manual"))
+        self.assertFalse(self.scheduler.schedule(host_id="host-manual"))
+        self.assertTrue(self.scheduler.set_profile_paused("nest-manual", False))
+        self.assertTrue(self.scheduler.retry_profile_now("nest-manual"))
+        self.assertEqual(
+            self.scheduler.schedule(host_id="host-manual")[0]["instance_id"],
+            "nest-manual",
+        )
+
     def test_failed_guest_uses_persistent_retry_cooldown(self):
         self.scheduler.register_host(
             HostCapacity("host-retry", "android", 8, 8192, 10000, 4)
