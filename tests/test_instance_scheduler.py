@@ -191,6 +191,13 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["online_hosts"], 0)
         self.assertEqual(snapshot["offline_hosts"], 2)
         self.assertEqual(snapshot["hosts"][0]["health"], "offline")
+        live = next(host for host in snapshot["hosts"] if host["host_id"] == "host-live")
+        self.assertEqual(live["instances_used"], 1)
+        self.assertEqual(live["cpu_used"], 1)
+        self.assertEqual(live["memory_used"], 1024)
+        self.assertEqual(live["cpu_available"], 7)
+        self.assertEqual(live["memory_available_mb"], 7168)
+        self.assertEqual(live["instance_slots_available"], 3)
 
     def test_active_instances_lists_only_running_valid_leases_on_fresh_hosts(self):
         self.scheduler.register_host(HostCapacity("host-a", "android", 8, 8192, 10000, 4))
