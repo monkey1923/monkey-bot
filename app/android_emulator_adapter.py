@@ -233,9 +233,13 @@ class AndroidEmulatorAdapter:
                     process.wait(timeout=5)
             self._processes.pop(instance_id, None)
         else:
-            # Reacquire the persistent claim before touching a process left by a
-            # previous agent. Never stop a process owned by a different profile.
-            _, _ = self._claim_avd(instance_id, avd_name)
+            # Reuse a claim already held by this adapter after same-profile
+            # reattachment. A second open/flock of the same lock file can
+            # conflict with the first file description even in this process.
+            # Otherwise acquire the persistent claim before touching a process
+            # left by a previous agent.
+            if instance_id not in self._ownership_fds:
+                self._claim_avd(instance_id, avd_name)
             for pid in self._matching_pids(avd_name):
                 try:
                     os.kill(pid, signal.SIGTERM)
