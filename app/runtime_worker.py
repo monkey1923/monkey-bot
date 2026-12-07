@@ -293,6 +293,7 @@ class RuntimeWorker:
                         )
                         state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
+                    self._next_health_check_at.pop(instance_id, None)
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
                 if not guest_ok:
@@ -321,6 +322,7 @@ class RuntimeWorker:
                             )
                             state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
+                    self._next_health_check_at.pop(instance_id, None)
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
@@ -345,6 +347,7 @@ class RuntimeWorker:
                 )
                 state = "stop_failed_quarantined"
             self._running_leases.pop(instance_id, None)
+                    self._next_health_check_at.pop(instance_id, None)
             self._next_health_check_at.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": state})
         if self._running_leases:
