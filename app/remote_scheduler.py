@@ -73,6 +73,21 @@ class RemoteScheduler:
         self._request("POST", f"/api/runtime/hosts/{host_id}/heartbeat")
         return True
 
+    def acquire_host_agent_ownership(self, host_id: str, owner_token: str,
+                                    ttl_seconds: int = 30) -> bool:
+        result = self._request(
+            "POST", f"/api/runtime/hosts/{host_id}/ownership/acquire",
+            {"owner_token": owner_token, "ttl_seconds": ttl_seconds},
+        )
+        return bool(result.get("acquired"))
+
+    def release_host_agent_ownership(self, host_id: str, owner_token: str) -> bool:
+        result = self._request(
+            "POST", f"/api/runtime/hosts/{host_id}/ownership/release",
+            {"owner_token": owner_token},
+        )
+        return bool(result.get("released"))
+
     def enqueue(self, instance_id: str, platform: str, cpu_slots: int = 1,
                 memory_mb: int = 1024, storage_mb: int = 0) -> None:
         self._request("POST", "/api/runtime/instances/queue", {
