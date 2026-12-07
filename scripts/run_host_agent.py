@@ -46,6 +46,22 @@ def find_avdmanager(sdk_root: str | Path | None) -> str | None:
     return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
 
 
+def register_blocked_host(scheduler, capacity, reason: str) -> None:
+    """Publish a zero-capacity readiness failure without losing probe blockers."""
+    blockers = list(capacity.readiness_blockers)
+    if reason and reason not in blockers:
+        blockers.append(reason)
+    scheduler.register_host(replace(
+        capacity,
+        cpu_slots=0,
+        memory_mb=0,
+        storage_mb=0,
+        max_instances=0,
+        readiness_status="blocked",
+        readiness_blockers=tuple(blockers[:30]),
+    ))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/host-agent.example.json")
@@ -153,11 +169,7 @@ def main() -> int:
     }
     if not adapter_status["available"]:
         reason = adapter_status["reason"]
-        scheduler.register_host(replace(
-            initial_capacity, cpu_slots=0, memory_mb=0, storage_mb=0,
-            max_instances=0, readiness_status="blocked",
-            readiness_blockers=tuple((list(initial_capacity.readiness_blockers) + [reason])[:30]),
-        ))
+        register_blocked_host(scheduler, initial_capacity, reason)
         print(f"Android runtime is not ready: {reason}", file=sys.stderr)
         return 2
     adapter = AndroidEmulatorAdapter(
@@ -178,11 +190,7 @@ def main() -> int:
     actual_status = adapter.check()
     if not actual_status.get("available"):
         reason = str(actual_status.get("reason") or "Android adapter self-check failed")
-        scheduler.register_host(replace(
-            initial_capacity, cpu_slots=0, memory_mb=0, storage_mb=0,
-            max_instances=0, readiness_status="blocked",
-            readiness_blockers=tuple((list(initial_capacity.readiness_blockers) + [reason])[:30]),
-        ))
+        register_blocked_host(scheduler, initial_capacity, reason)
         print(f"Android runtime is not ready: {reason}", file=sys.stderr)
         return 2
 
