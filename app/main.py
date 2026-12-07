@@ -78,10 +78,11 @@ async def require_api_token(request: Request, call_next):
                     '/api/users/me', '/api/users/workspaces', '/api/auth/logout',
                     '/api/auth/accept-invite', '/api/accounts', '/api/instances',
                     '/api/assignments', '/api/activity', '/api/activity/summary',
+                    '/api/users/me/tokens',
                 }
                 allowed_user_prefixes = (
                     '/api/accounts/', '/api/instances/', '/api/assignments/',
-                    '/api/workspaces/',
+                    '/api/workspaces/', '/api/users/me/tokens/',
                 )
                 is_workspace_data_route = (
                     request.url.path in allowed_user_paths or
@@ -400,6 +401,44 @@ def accept_workspace_invite(payload: WorkspaceInviteAccept, request: Request):
             (invite['workspace_id'], user_id)
         ).fetchone()
     return {'workspace_id': invite['workspace_id'], 'role': membership['role'], 'status': 'accepted'}
+
+
+@app.get('/api/users/me/tokens')
+def list_player_tokens(request: Request):
+    """List the current player's active and revoked API sessions without exposing secrets."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        rows = db.execute(
+            '''SELECT id,label,created_at,last_used_at,revoked_at
+               FROM user_api_tokens WHERE user_id=? ORDER BY created_at DESC''',
+            (user_id,)
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.delete('/api/users/me/tokens/{token_id}')
+def revoke_player_token(token_id: str, request: Request):
+    """Revoke only a token owned by the authenticated player; never expose raw tokens."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        cursor = db.execute(
+            '''UPDATE user_api_tokens SET revoked_at=?
+               WHERE id=? AND user_id=? AND revoked_at IS NULL''',
+            (now(), token_id, user_id)
+        )
+        if cursor.rowcount != 1:
+            exists = db.execute(
+                'SELECT id FROM user_api_tokens WHERE id=? AND user_id=?',
+                (token_id, user_id)
+            ).fetchone()
+            if not exists:
+                raise HTTPException(404, 'Player session not found.')
+            raise HTTPException(409, 'Player session has already been revoked.')
+    return {'token_id': token_id, 'revoked': True}
 
 
 @app.get('/api/users/me')
