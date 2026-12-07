@@ -94,6 +94,11 @@ class RemoteScheduler:
         return True
 
 
+    def leases_for_host(self, host_id: str):
+        """Fetch live leases scoped to the authenticated host for restart recovery."""
+        result = self._request("GET", f"/api/runtime/hosts/{host_id}/leases")
+        return result.get("leases", [])
+
     def next_screen_request(self, host_id: str):
         result = self._request("GET", f"/api/runtime/hosts/{host_id}/screen-requests/next", timeout=3.0)
         return result.get("request")
