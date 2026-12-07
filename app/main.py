@@ -42,7 +42,7 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
 
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
-    public_paths = {'/health', '/api/auth/register', '/api/auth/login'}
+    public_paths = {'/health', '/api/auth/register', '/api/auth/login', '/api/runtime/hosts/enroll'}
     if request.url.path in public_paths:
         return await call_next(request)
     instance_heartbeat = (request.method == 'POST' and
@@ -940,6 +940,11 @@ class RuntimeHostRegister(BaseModel):
     readiness_blockers: list[str] = Field(default_factory=list, max_length=30)
 
 
+class RuntimeHostEnrollment(BaseModel):
+    host_id: str = Field(min_length=1, max_length=120)
+    enrollment_code: str = Field(min_length=20, max_length=200)
+
+
 class RuntimeInstanceEnqueue(BaseModel):
     instance_id: str = Field(min_length=1, max_length=120)
     platform: str = Field(min_length=1, max_length=40)
@@ -950,6 +955,57 @@ class RuntimeInstanceEnqueue(BaseModel):
 class WorkspaceRuntimeLimits(BaseModel):
     max_profiles: int | None = Field(default=None, ge=0, le=500)
     max_active: int | None = Field(default=None, ge=0, le=500)
+
+
+@app.post('/api/admin/runtime/hosts/{host_id}/enrollment-code')
+def create_runtime_host_enrollment_code(host_id: str, request: Request):
+    """Issue a short-lived, one-use code for enrolling one named runtime host."""
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
+    code = secrets.token_urlsafe(32)
+    timestamp = datetime.now(timezone.utc)
+    created_at = timestamp.isoformat()
+    expires_at = (timestamp.replace(microsecond=0) + __import__('datetime').timedelta(minutes=30)).isoformat()
+    with connect() as db:
+        db.execute(
+            '''UPDATE runtime_host_enrollments SET revoked_at=?
+               WHERE host_id=? AND consumed_at IS NULL AND revoked_at IS NULL''',
+            (created_at, host_id),
+        )
+        db.execute(
+            '''INSERT INTO runtime_host_enrollments
+               (id,host_id,code_hash,created_at,expires_at,consumed_at,revoked_at)
+               VALUES(?,?,?,?,?,NULL,NULL)''',
+            (str(uuid4()), host_id, hashlib.sha256(code.encode('utf-8')).hexdigest(),
+             created_at, expires_at),
+        )
+    return {'host_id': host_id, 'enrollment_code': code, 'expires_at': expires_at}
+
+
+@app.post('/api/runtime/hosts/enroll')
+def enroll_runtime_host(payload: RuntimeHostEnrollment):
+    """Atomically consume a one-use enrollment code and issue a host-scoped credential."""
+    code_hash = hashlib.sha256(payload.enrollment_code.encode('utf-8')).hexdigest()
+    timestamp = now()
+    with connect() as db:
+        cursor = db.execute(
+            '''UPDATE runtime_host_enrollments SET consumed_at=?
+               WHERE host_id=? AND code_hash=? AND consumed_at IS NULL
+               AND revoked_at IS NULL AND expires_at>?''',
+            (timestamp, payload.host_id, code_hash, timestamp),
+        )
+        if cursor.rowcount != 1:
+            raise HTTPException(401, 'Enrollment code is invalid, expired, revoked, or already used.')
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+        db.execute(
+            '''INSERT INTO runtime_host_credentials(host_id,token_hash,created_at,revoked_at)
+               VALUES(?,?,?,NULL)
+               ON CONFLICT(host_id) DO UPDATE SET token_hash=excluded.token_hash,
+               created_at=excluded.created_at, revoked_at=NULL''',
+            (payload.host_id, token_hash, timestamp),
+        )
+    return {'host_id': payload.host_id, 'host_token': token}
 
 
 @app.post('/api/runtime/hosts/{host_id}/credential')
