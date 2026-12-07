@@ -79,6 +79,16 @@ Set `MONKEY_BOT_API_TOKEN` to a long, random secret before starting the service.
 
 The registry stores account labels and optional reference text only. Do not put game passwords, email passwords, recovery codes, verification codes, VPN credentials, or access tokens in account records or notes.
 
+## Android host preflight (read-only)
+
+Before starting the Linux runtime host agent, run:
+
+```bash
+python scripts/run_host_agent.py --config config/host-agent.example.json --check
+```
+
+The report includes the discovered Android Emulator and ADB executables, configured AVDs, CPU/RAM/disk planning bounds, KVM accessibility, host architecture, and explicit readiness blockers. The preflight does not install packages, download system images, create AVDs, or launch guests. The check exits successfully only when the emulator executable, ADB executable, and at least one AVD are available. Missing KVM is reported separately as a hardware-acceleration blocker; a positive resource estimate is not a load test or a promise that the host can run a particular fleet size.
+
 ## Host heartbeat agent (Linux prototype)
 
 A small Python check-in client is available at `scripts/instance_heartbeat.py`. It reports host-side instance health only; it does not automate or interact with the game. It requires Python 3.10+ and the standard library.
