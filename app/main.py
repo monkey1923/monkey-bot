@@ -328,7 +328,8 @@ def workspace_capacity(workspace_id: str, request: Request):
         'configured_profile_limit': profile_limit,
         'configured_active_limit': active_limit,
         'profile_slots_remaining_global': max(0, profile_limit - fleet_profiles),
-        'note': 'Configured limits are fleet ceilings, not reserved per-workspace quotas. Actual running capacity depends on healthy host resources.'
+        'runtime_scheduler': get_scheduler().workspace_usage(workspace_id),
+        'note': 'Workspace runtime limits are enforced when profiles are queued and dispatched. Actual running capacity also depends on healthy host resources.'
     }
 
 
@@ -946,6 +947,10 @@ class RuntimeInstanceEnqueue(BaseModel):
     memory_mb: int = Field(default=1024, ge=1, le=2_000_000)
     storage_mb: int = Field(default=0, ge=0, le=10_000_000)
 
+class WorkspaceRuntimeLimits(BaseModel):
+    max_profiles: int | None = Field(default=None, ge=0, le=500)
+    max_active: int | None = Field(default=None, ge=0, le=500)
+
 
 @app.post('/api/runtime/hosts/{host_id}/credential')
 def issue_runtime_host_credential(host_id: str):
@@ -969,6 +974,24 @@ def revoke_runtime_host_credential(host_id: str):
     if not cursor.rowcount:
         raise HTTPException(404, 'Active host credential not found')
     return {'host_id': host_id, 'revoked': True}
+
+
+@app.put('/api/admin/workspaces/{workspace_id}/runtime-limits')
+def set_workspace_runtime_limits(workspace_id: str, payload: WorkspaceRuntimeLimits, request: Request):
+    """Set workspace quotas; fleet administrators only."""
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
+    if payload.max_profiles is None and payload.max_active is None:
+        raise HTTPException(422, 'Set at least one workspace limit.')
+    get_scheduler().set_workspace_limits(
+        workspace_id, max_profiles=payload.max_profiles,
+        max_active=payload.max_active,
+    )
+    return {
+        'workspace_id': workspace_id,
+        **get_scheduler().workspace_usage(workspace_id),
+        'updated': True,
+    }
 
 
 @app.get('/api/runtime/capacity-estimate')
