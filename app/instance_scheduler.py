@@ -94,6 +94,7 @@ class InstanceScheduler:
                     last_error TEXT,
                     failure_count INTEGER NOT NULL DEFAULT 0,
                     retry_after REAL,
+                    paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
                     FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
@@ -115,6 +116,8 @@ class InstanceScheduler:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
             if "retry_after" not in columns:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN retry_after REAL")
+            if "paused" not in columns:
+                db.execute("ALTER TABLE instance_profiles ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _validate_id(value: str, label: str) -> None:
@@ -192,6 +195,27 @@ class InstanceScheduler:
             """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now))
             db.commit()
 
+    def set_profile_paused(self, instance_id: str, paused: bool) -> bool:
+        """Pause or resume a queued profile without interrupting active guests."""
+        self._validate_id(instance_id, "instance_id")
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles SET paused=?, updated_at=?
+                WHERE instance_id=? AND state='queued'
+            """, (1 if paused else 0, self.clock(), instance_id))
+            return cur.rowcount == 1
+
+    def retry_profile_now(self, instance_id: str) -> bool:
+        """Clear a queued profile's cooldown; does not override an operator pause."""
+        self._validate_id(instance_id, "instance_id")
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET retry_after=NULL, updated_at=?
+                WHERE instance_id=? AND state='queued' AND paused=0
+            """, (self.clock(), instance_id))
+            return cur.rowcount == 1
+
     def schedule(self, limit: int = 1, host_id: str | None = None) -> list[dict[str, Any]]:
         """Assign queued profiles to fresh hosts, respecting all capacity limits."""
         if limit < 1:
@@ -238,7 +262,7 @@ class InstanceScheduler:
                     continue
                 queue = db.execute("""
                     SELECT * FROM instance_profiles
-                    WHERE state='queued' AND platform=?
+                    WHERE state='queued' AND platform=? AND paused=0
                       AND (retry_after IS NULL OR retry_after <= ?)
                     ORDER BY updated_at, instance_id LIMIT ?
                 """, (host["platform"], now, room * 4)).fetchall()
@@ -568,7 +592,7 @@ class InstanceScheduler:
             guest_statuses = []
             for row in db.execute("""
                 SELECT p.instance_id, p.platform, p.state, p.host_id, p.updated_at,
-                       p.lease_expires, p.last_error, p.failure_count, p.retry_after,
+                       p.lease_expires, p.last_error, p.failure_count, p.retry_after, p.paused,
                        COALESCE(g.status, 'unknown') runtime_health,
                        g.detail runtime_health_detail, g.checked_at runtime_health_checked_at
                 FROM instance_profiles p
@@ -579,6 +603,7 @@ class InstanceScheduler:
                 guest["state_age_seconds"] = max(
                     0, int(current - float(guest["updated_at"]))
                 )
+                guest["paused"] = bool(guest.get("paused", 0))
                 guest["retry_seconds_remaining"] = (
                     max(0, int(float(guest["retry_after"]) - current))
                     if guest.get("retry_after") is not None else 0
