@@ -95,10 +95,15 @@ class InstanceScheduler:
                     failure_count INTEGER NOT NULL DEFAULT 0,
                     retry_after REAL,
                     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
                     FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id)
                 );
+                CREATE TABLE IF NOT EXISTS workspace_dispatch (
+                    workspace_id TEXT PRIMARY KEY,
+                    last_scheduled_at REAL NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
-                    ON instance_profiles(state, updated_at);
+                    ON instance_profiles(state, paused, workspace_id, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_instances_host
                     ON instance_profiles(host_id, state);
                 CREATE TABLE IF NOT EXISTS runtime_guest_health (
@@ -118,6 +123,9 @@ class InstanceScheduler:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN retry_after REAL")
             if "paused" not in columns:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
+            if "workspace_id" not in columns:
+                db.execute("ALTER TABLE instance_profiles ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_instances_workspace_queue ON instance_profiles(workspace_id,state,paused,updated_at)")
 
     @staticmethod
     def _validate_id(value: str, label: str) -> None:
@@ -167,9 +175,11 @@ class InstanceScheduler:
     def enqueue(
         self, instance_id: str, platform: str, cpu_slots: int = 1,
         memory_mb: int = 1024, storage_mb: int = 0,
+        workspace_id: str = "default",
     ) -> None:
         self._validate_id(instance_id, "instance_id")
         self._validate_id(platform, "platform")
+        self._validate_id(workspace_id, "workspace_id")
         if cpu_slots < 1 or memory_mb < 1 or storage_mb < 0:
             raise ValueError("instance resource requirements are invalid")
         now = self.clock()
@@ -190,9 +200,9 @@ class InstanceScheduler:
             db.execute("""
                 INSERT INTO instance_profiles
                 (instance_id, platform, cpu_slots, memory_mb, storage_mb,
-                 state, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'queued', ?)
-            """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now))
+                 state, updated_at, workspace_id)
+                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)
+            """, (instance_id, platform, cpu_slots, memory_mb, storage_mb, now, workspace_id))
             db.commit()
 
     def set_profile_paused(self, instance_id: str, paused: bool) -> bool:
@@ -260,18 +270,29 @@ class InstanceScheduler:
                            min(limit, global_slots) - len(assignments))
                 if room <= 0:
                     continue
-                queue = db.execute("""
-                    SELECT * FROM instance_profiles
-                    WHERE state='queued' AND platform=? AND paused=0
-                      AND (retry_after IS NULL OR retry_after <= ?)
-                    ORDER BY updated_at, instance_id LIMIT ?
-                """, (host["platform"], now, room * 4)).fetchall()
-                for item in queue:
-                    if len(assignments) >= min(limit, global_slots):
+                skipped_ids: set[str] = set()
+                while used["amount"] < host["max_instances"] and len(assignments) < min(limit, global_slots):
+                    excluded = ""
+                    params: list[Any] = [host["platform"], now]
+                    if skipped_ids:
+                        excluded = " AND instance_id NOT IN (" + ",".join("?" for _ in skipped_ids) + ")"
+                        params.extend(sorted(skipped_ids))
+                    item = db.execute(f"""
+                        SELECT * FROM instance_profiles
+                        WHERE state='queued' AND platform=? AND paused=0
+                          AND (retry_after IS NULL OR retry_after <= ?){excluded}
+                        ORDER BY
+                          COALESCE((SELECT last_scheduled_at FROM workspace_dispatch d
+                                    WHERE d.workspace_id=instance_profiles.workspace_id), 0),
+                          updated_at, instance_id
+                        LIMIT 1
+                    """, params).fetchone()
+                    if item is None:
                         break
                     if (used["cpu"] + item["cpu_slots"] > host["cpu_slots"]
                         or used["memory"] + item["memory_mb"] > host["memory_mb"]
                         or used["storage"] + item["storage_mb"] > host["storage_mb"]):
+                        skipped_ids.add(item["instance_id"])
                         continue
                     token = uuid.uuid4().hex
                     expires = now + self.lease_seconds
@@ -289,11 +310,19 @@ class InstanceScheduler:
                             "lease_token": token,
                             "lease_expires": expires,
                         })
+                        db.execute("""
+                            INSERT INTO workspace_dispatch(workspace_id,last_scheduled_at)
+                            VALUES(?,?)
+                            ON CONFLICT(workspace_id) DO UPDATE SET
+                              last_scheduled_at=excluded.last_scheduled_at
+                        """, (item["workspace_id"], now + len(assignments) * 0.000001))
                         used = dict(used)
                         used["cpu"] += item["cpu_slots"]
                         used["memory"] += item["memory_mb"]
                         used["storage"] += item["storage_mb"]
                         used["amount"] += 1
+                    else:
+                        skipped_ids.add(item["instance_id"])
             db.commit()
         return assignments
 
