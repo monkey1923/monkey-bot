@@ -343,7 +343,8 @@ class RuntimeWorkerTests(unittest.TestCase):
                 raise RuntimeError("adb stop command failed")
 
         adapter = UnstoppableAdapter()
-        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android",
+                               max_consecutive_health_failures=1)
         self.assertEqual(worker.run_once()["state"], "running")
         outcome = worker.maintain_running()
         self.assertEqual(outcome[0]["state"], "stop_failed_quarantined")
