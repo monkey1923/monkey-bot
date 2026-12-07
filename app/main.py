@@ -42,8 +42,9 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
 
 @app.middleware('http')
 async def require_api_token(request: Request, call_next):
-    # Keep health public for uptime checks; protect all data APIs and API docs.
-    # Instance heartbeats use their own per-instance credential, not the admin token.
+    public_paths = {'/health', '/api/auth/register', '/api/auth/login'}
+    if request.url.path in public_paths:
+        return await call_next(request)
     instance_heartbeat = (request.method == 'POST' and
         request.url.path.startswith('/api/instances/') and
         (request.url.path.endswith('/heartbeat') or
@@ -53,24 +54,44 @@ async def require_api_token(request: Request, call_next):
     }
     if protected:
         configured_token = os.getenv('MONKEY_BOT_API_TOKEN', '')
-        if not configured_token:
-            return JSONResponse(
-                status_code=503,
-                content={'detail': 'API authentication is not configured. Set MONKEY_BOT_API_TOKEN.'}
-            )
         supplied = request.headers.get('authorization', '')
-        expected = f'Bearer {configured_token}'
-        if not hmac.compare_digest(supplied, expected):
-            host_token = supplied[7:] if supplied.startswith('Bearer ') else ''
-            host_hash = hashlib.sha256(host_token.encode('utf-8')).hexdigest() if host_token else ''
+        expected = f'Bearer {configured_token}' if configured_token else ''
+        if configured_token and hmac.compare_digest(supplied, expected):
+            request.state.auth_kind = 'admin'
+        else:
+            bearer = supplied[7:] if supplied.startswith('Bearer ') else ''
+            bearer_hash = hashlib.sha256(bearer.encode('utf-8')).hexdigest() if bearer else ''
             with connect() as db:
-                credential = db.execute(
+                host_credential = db.execute(
                     'SELECT host_id FROM runtime_host_credentials WHERE token_hash=? AND revoked_at IS NULL',
-                    (host_hash,)
-                ).fetchone() if host_hash else None
-            if not credential or not await _host_token_can_access(request, credential['host_id']):
-                return JSONResponse(status_code=401, content={'detail': 'Missing or invalid bearer token'})
-            request.state.runtime_host_id = credential['host_id']
+                    (bearer_hash,)
+                ).fetchone() if bearer_hash else None
+                user_credential = db.execute(
+                    'SELECT id,user_id FROM user_api_tokens WHERE token_hash=? AND revoked_at IS NULL',
+                    (bearer_hash,)
+                ).fetchone() if bearer_hash else None
+            if host_credential and await _host_token_can_access(request, host_credential['host_id']):
+                request.state.runtime_host_id = host_credential['host_id']
+                request.state.auth_kind = 'runtime_host'
+            elif user_credential:
+                allowed_user_paths = {'/api/users/me', '/api/users/workspaces', '/api/auth/logout'}
+                if request.url.path not in allowed_user_paths:
+                    return JSONResponse(status_code=403, content={
+                        'detail': 'Player access to fleet data is not enabled until workspace isolation is complete.'
+                    })
+                request.state.user_id = user_credential['user_id']
+                request.state.user_token_id = user_credential['id']
+                request.state.auth_kind = 'player'
+                with connect() as db:
+                    db.execute(
+                        'UPDATE user_api_tokens SET last_used_at=? WHERE id=?',
+                        (now(), user_credential['id'])
+                    )
+            else:
+                detail = 'Missing or invalid bearer token'
+                if not configured_token:
+                    detail = 'API administrator authentication is not configured.'
+                return JSONResponse(status_code=401, content={'detail': detail})
     return await call_next(request)
 
 scheduler: InstanceScheduler | None = None
@@ -130,6 +151,135 @@ class ActivityCreate(BaseModel):
     amount: float | None = Field(default=None, ge=0, le=1_000_000_000_000)
     details: str | None = Field(default=None, max_length=1000)
     occurred_at: str | None = Field(default=None, max_length=40)
+
+class PlayerRegister(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=12, max_length=256)
+    workspace_name: str = Field(min_length=1, max_length=80)
+
+
+class PlayerLogin(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _password_hash(password: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    iterations = 310_000
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, iterations)
+    return f"pbkdf2_sha256\u0024{iterations}\u0024{salt.hex()}\u0024{digest.hex()}"
+
+
+def _password_matches(password: str, encoded: str) -> bool:
+    try:
+        algorithm, iterations, salt_hex, expected_hex = encoded.split('\u0024', 3)
+        if algorithm != 'pbkdf2_sha256':
+            return False
+        actual = hashlib.pbkdf2_hmac(
+            'sha256', password.encode('utf-8'), bytes.fromhex(salt_hex), int(iterations)
+        ).hex()
+        return hmac.compare_digest(actual, expected_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def _new_player_token(db, user_id: str, label: str = 'web login') -> str:
+    token = 'mbu_' + secrets.token_urlsafe(36)
+    db.execute(
+        'INSERT INTO user_api_tokens(id,user_id,token_hash,label,created_at) VALUES(?,?,?,?,?)',
+        (str(uuid4()), user_id, hashlib.sha256(token.encode('utf-8')).hexdigest(), label, now())
+    )
+    return token
+
+
+@app.post('/api/auth/register', status_code=status.HTTP_201_CREATED)
+def register_player(payload: PlayerRegister):
+    if os.getenv('MONKEY_BOT_ALLOW_SIGNUP', 'false').lower() not in {'1', 'true', 'yes'}:
+        raise HTTPException(403, 'New player registration is currently invite-only.')
+    email = payload.email.strip().lower()
+    workspace_name = payload.workspace_name.strip()
+    if not email or '@' not in email or not workspace_name:
+        raise HTTPException(422, 'A valid email and non-blank workspace name are required.')
+    user_id, workspace_id = str(uuid4()), str(uuid4())
+    with connect() as db:
+        try:
+            db.execute(
+                'INSERT INTO users(id,email,password_hash,created_at,updated_at) VALUES(?,?,?,?,?)',
+                (user_id, email, _password_hash(payload.password), now(), now())
+            )
+        except IntegrityError as exc:
+            raise HTTPException(409, 'An account with that email already exists.') from exc
+        db.execute(
+            'INSERT INTO workspaces(id,name,created_at) VALUES(?,?,?)',
+            (workspace_id, workspace_name, now())
+        )
+        db.execute(
+            'INSERT INTO workspace_memberships(workspace_id,user_id,role,created_at) VALUES(?,?,?,?)',
+            (workspace_id, user_id, 'owner', now())
+        )
+        token = _new_player_token(db, user_id)
+    return {
+        'user': {'id': user_id, 'email': email},
+        'workspace': {'id': workspace_id, 'name': workspace_name, 'role': 'owner'},
+        'access_token': token, 'token_type': 'bearer',
+    }
+
+
+@app.post('/api/auth/login')
+def login_player(payload: PlayerLogin):
+    email = payload.email.strip().lower()
+    with connect() as db:
+        user = db.execute(
+            "SELECT id,email,password_hash,status FROM users WHERE email=? COLLATE NOCASE",
+            (email,)
+        ).fetchone()
+        if not user or user['status'] != 'active' or not _password_matches(payload.password, user['password_hash']):
+            raise HTTPException(401, 'Invalid email or password.')
+        token = _new_player_token(db, user['id'])
+    return {
+        'user': {'id': user['id'], 'email': user['email']},
+        'access_token': token, 'token_type': 'bearer',
+    }
+
+
+@app.get('/api/users/me')
+def player_me(request: Request):
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        user = db.execute(
+            "SELECT id,email,created_at FROM users WHERE id=? AND status='active'",
+            (user_id,)
+        ).fetchone()
+        if not user:
+            raise HTTPException(401, 'Player account is unavailable.')
+        memberships = db.execute(
+            '''SELECT w.id,w.name,m.role FROM workspace_memberships m
+               JOIN workspaces w ON w.id=m.workspace_id
+               WHERE m.user_id=? ORDER BY w.created_at''',
+            (user_id,)
+        ).fetchall()
+    return {'user': dict(user), 'workspaces': [dict(row) for row in memberships]}
+
+
+@app.get('/api/users/workspaces')
+def player_workspaces(request: Request):
+    return player_me(request)['workspaces']
+
+
+@app.post('/api/auth/logout')
+def logout_player(request: Request):
+    token_id = getattr(request.state, 'user_token_id', None)
+    if not token_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        db.execute(
+            'UPDATE user_api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL',
+            (now(), token_id)
+        )
+    return {'status': 'logged_out'}
+
 
 @app.get('/health')
 def health():
