@@ -754,5 +754,42 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+
+    def test_health_failure_budget_survives_host_agent_replacement(self):
+        class UnbootedAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                return "android_not_booted"
+
+        adapter = UnbootedAdapter()
+        first_worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=2,
+            max_restarts_per_lease=1,
+        )
+        self.assertEqual(first_worker.run_once()["state"], "running")
+        first = first_worker.maintain_running()
+        self.assertEqual(first[0]["state"], "temporarily_unresponsive")
+        self.assertEqual(
+            self.scheduler.lease_recovery_state("nest-a",
+                self.scheduler.snapshot()["instances"][0]["lease_token"])["health_failures"],
+            1,
+        )
+
+        replacement = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=2,
+            max_restarts_per_lease=1,
+        )
+        self.assertEqual(replacement.recover_owned_leases()[0]["state"], "reattached")
+        self.clock.value += 1
+        second = replacement.maintain_running()
+        self.assertEqual(second[0]["state"], "restarted")
+        self.assertEqual(adapter.started, ["nest-a", "nest-a"])
+        self.assertEqual(adapter.stopped, ["nest-a"])
+
 if __name__ == "__main__":
     unittest.main()
