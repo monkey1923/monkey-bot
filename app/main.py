@@ -161,6 +161,10 @@ class PlayerRegister(BaseModel):
     workspace_name: str = Field(min_length=1, max_length=80)
 
 
+class WorkspaceInviteAccept(BaseModel):
+    invite_token: str = Field(min_length=20, max_length=256)
+
+
 class WorkspaceInviteCreate(BaseModel):
     role: Literal['admin', 'member'] = 'member'
     expires_in_days: int = Field(default=7, ge=1, le=30)
@@ -302,11 +306,11 @@ def list_workspace_invites(workspace_id: str, request: Request):
 
 
 @app.post('/api/auth/accept-invite')
-def accept_workspace_invite(request: Request, invite_token: str):
+def accept_workspace_invite(payload: WorkspaceInviteAccept, request: Request):
     user_id = getattr(request.state, 'user_id', None)
     if not user_id:
         raise HTTPException(403, 'This endpoint requires a player login token.')
-    token_hash = hashlib.sha256(invite_token.encode('utf-8')).hexdigest()
+    token_hash = hashlib.sha256(payload.invite_token.encode('utf-8')).hexdigest()
     current = datetime.now(timezone.utc)
     with connect() as db:
         invite = db.execute(
