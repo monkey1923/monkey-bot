@@ -78,6 +78,70 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
         self.assertEqual(adapter.stopped, [])
 
+    def test_startup_timeout_stops_guest_and_requeues_profile(self):
+        class NeverBootsAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+
+        adapter = NeverBootsAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_clock=self.clock,
+            startup_timeout_seconds=10,
+        )
+        self.assertEqual(worker.run_once()["state"], "booting")
+        self.clock.value += 10
+        outcome = worker.run_once()
+        self.assertEqual(outcome["state"], "startup_timeout")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        self.assertEqual(self.scheduler.snapshot()["states"].get("starting", 0), 0)
+
+    def test_maintain_starting_enforces_timeout_without_renewing_forever(self):
+        class NeverBootsAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+
+        adapter = NeverBootsAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_clock=self.clock,
+            startup_timeout_seconds=10,
+        )
+        self.assertEqual(worker.run_once()["state"], "booting")
+        self.clock.value += 10
+        outcome = worker.maintain_starting()
+        self.assertEqual(outcome[0]["state"], "startup_timeout")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
+    def test_startup_timeout_quarantines_if_guest_cannot_be_stopped(self):
+        class UnstoppableNeverBootsAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+            def stop(self, instance_id):
+                raise RuntimeError("guest still running")
+
+        adapter = UnstoppableNeverBootsAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_clock=self.clock,
+            startup_timeout_seconds=10,
+        )
+        self.assertEqual(worker.run_once()["state"], "booting")
+        self.clock.value += 10
+        outcome = worker.maintain_starting()
+        self.assertEqual(outcome[0]["state"], "stop_failed_quarantined")
+        self.assertEqual(self.scheduler.snapshot()["states"]["orphaned"], 1)
+        self.assertEqual(self.scheduler.snapshot()["states"].get("queued", 0), 0)
+
+    def test_startup_timeout_must_be_positive(self):
+        with self.assertRaisesRegex(ValueError, "startup_timeout_seconds"):
+            RuntimeWorker(
+                self.scheduler, FakeAdapter(), "host-a", "android",
+                startup_timeout_seconds=0,
+            )
+
     def test_maintain_starting_renews_lease_without_boot_probe(self):
         class BootingAdapter(FakeAdapter):
             def __init__(self):
