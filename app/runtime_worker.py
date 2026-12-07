@@ -99,7 +99,18 @@ class RuntimeWorker:
                 continue
             if instance_id in self._starting_leases or instance_id in self._running_leases:
                 continue
-            if not is_running(instance_id):
+            try:
+                process_running = bool(is_running(instance_id))
+            except Exception as exc:
+                # An inspection failure is not evidence that the guest is gone.
+                # Keep its lease reserved and block dispatch until a later probe.
+                outcomes.append({
+                    "instance_id": instance_id,
+                    "state": "blocked",
+                    "reason": f"process inspection failed: {type(exc).__name__}",
+                })
+                continue
+            if not process_running:
                 self.scheduler.release(
                     instance_id, token, "guest process absent during host-agent recovery",
                     host_id=self.host_id,
