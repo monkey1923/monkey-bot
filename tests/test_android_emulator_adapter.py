@@ -377,6 +377,26 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertIn(signal.SIGKILL, [call.args[1] for call in kill.call_args_list])
         self.assertIn("nest-1", adapter._ownership_fds)
 
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_revalidates_ownership_for_existing_local_process(self, run, popen):
+        import json
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.poll.return_value = None
+        process.pid = 1234
+        popen.return_value = process
+        with patch.object(self.adapter, "check", return_value={"available": True, "avds": ["Test_Device"]}):
+            self.adapter.start("nest-1")
+        handle = self.adapter._ownership_fds["nest-1"]
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps({"instance_id": "nest-2", "pid": 1234}) + "\\n")
+        handle.flush()
+        with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
+            self.adapter.start("nest-1")
+        popen.assert_called_once()
+
     def test_stop_refuses_active_process_without_ownership_lock(self):
         process = MagicMock()
         process.poll.return_value = None
