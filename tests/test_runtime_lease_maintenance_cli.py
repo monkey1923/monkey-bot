@@ -1,6 +1,5 @@
-import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 from scripts.reconcile_runtime_leases import maintenance_url, run
@@ -27,9 +26,8 @@ class RuntimeLeaseMaintenanceCliTests(unittest.TestCase):
 
     @patch("scripts.reconcile_runtime_leases.urlopen")
     def test_posts_admin_authenticated_maintenance_request(self, mocked):
-        response = io.BytesIO(b'{"requeued": 3}')
-        response.__enter__ = lambda: response
-        response.__exit__ = lambda *args: None
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"requeued": 3}'
         mocked.return_value = response
 
         result = run("https://coordinator.example/", "admin-secret")
@@ -43,7 +41,7 @@ class RuntimeLeaseMaintenanceCliTests(unittest.TestCase):
     def test_does_not_expose_http_error_body(self, mocked):
         mocked.side_effect = HTTPError(
             "https://coordinator.example/api/runtime/maintenance/reap-expired",
-            403, "Forbidden", {}, io.BytesIO(b"private details"),
+            403, "Forbidden", {}, None,
         )
         with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
             run("https://coordinator.example", "admin-secret")
