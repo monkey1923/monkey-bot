@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 from typing import Callable
+from uuid import uuid4
 
 from .instance_scheduler import HostCapacity
 from .runtime_worker import RuntimeWorker
@@ -34,6 +35,11 @@ class HostAgent:
         self._next_screen_poll = 0.0
         self._stop = threading.Event()
         self._recovery_complete = False
+        self._ownership_token = uuid4().hex
+        self._ownership_ttl_seconds = max(15, int(poll_seconds * 3))
+        self._ownership_supported = callable(
+            getattr(self.worker.scheduler, "acquire_host_agent_ownership", None)
+        )
 
     @staticmethod
     def _recovery_incomplete(outcomes: list[dict[str, str]]) -> bool:
@@ -51,6 +57,19 @@ class HostAgent:
         self.worker.scheduler.register_host(capacity)
         if not self.worker.scheduler.heartbeat(self.worker.host_id):
             raise RuntimeError("scheduler did not acknowledge host heartbeat")
+        if self._ownership_supported:
+            acquire = self.worker.scheduler.acquire_host_agent_ownership
+            if not acquire(
+                self.worker.host_id, self._ownership_token,
+                self._ownership_ttl_seconds,
+            ):
+                return {
+                    "host_id": self.worker.host_id,
+                    "state": "ownership_held_elsewhere",
+                    "recovery": [],
+                    "renewals": [],
+                    "dispatch": {"state": "skipped", "reason": "another host agent owns this host"},
+                }
         # A fresh probe can discover that a previously healthy host has become
         # blocked. Keep the heartbeat visible, renew already-owned guests, but
         # never recover or dispatch additional work on a blocked host.
@@ -156,3 +175,10 @@ class HostAgent:
 
     def stop(self) -> None:
         self._stop.set()
+        release = getattr(self.worker.scheduler, "release_host_agent_ownership", None)
+        if callable(release):
+            try:
+                release(self.worker.host_id, self._ownership_token)
+            except Exception:
+                # Expiry permits safe failover if the coordinator is unavailable.
+                pass
