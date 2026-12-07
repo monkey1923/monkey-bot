@@ -64,6 +64,58 @@ class InstanceSchedulerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
             small.enqueue("small-overflow", "android")
 
+    def test_failed_guest_uses_persistent_retry_cooldown(self):
+        self.scheduler.register_host(
+            HostCapacity("host-retry", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-retry", "android", 1, 512, 100)
+        first = self.scheduler.schedule(host_id="host-retry")[0]
+        self.assertTrue(self.scheduler.release(
+            "nest-retry", first["lease_token"], "launch failed: RuntimeError",
+            host_id="host-retry",
+        ))
+        # The failed profile remains queued but cannot immediately hot-loop.
+        self.assertEqual(self.scheduler.schedule(host_id="host-retry"), [])
+        with self.scheduler._connect() as db:
+            row = db.execute(
+                "SELECT failure_count, retry_after FROM instance_profiles WHERE instance_id=?",
+                ("nest-retry",),
+            ).fetchone()
+        self.assertEqual(row["failure_count"], 1)
+        self.assertEqual(row["retry_after"], self.clock.value + 30)
+
+        self.clock.advance(29)
+        self.assertEqual(self.scheduler.schedule(host_id="host-retry"), [])
+        self.clock.advance(1)
+        second = self.scheduler.schedule(host_id="host-retry")[0]
+        self.assertEqual(second["instance_id"], "nest-retry")
+
+    def test_successful_stop_resets_retry_history(self):
+        self.scheduler.register_host(
+            HostCapacity("host-reset", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-reset", "android", 1, 512, 100)
+        assignment = self.scheduler.schedule(host_id="host-reset")[0]
+        self.assertTrue(self.scheduler.release(
+            "nest-reset", assignment["lease_token"], "startup failed",
+            host_id="host-reset",
+        ))
+        self.clock.advance(30)
+        assignment = self.scheduler.schedule(host_id="host-reset")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-reset", assignment["lease_token"], host_id="host-reset"
+        ))
+        self.assertTrue(self.scheduler.release(
+            "nest-reset", assignment["lease_token"], None, host_id="host-reset"
+        ))
+        with self.scheduler._connect() as db:
+            row = db.execute(
+                "SELECT failure_count, retry_after FROM instance_profiles WHERE instance_id=?",
+                ("nest-reset",),
+            ).fetchone()
+        self.assertEqual(row["failure_count"], 0)
+        self.assertIsNone(row["retry_after"])
+
     def test_expired_lease_returns_instance_to_queue(self):
         self.scheduler.register_host(
             HostCapacity("phone-1", "android", 8, 8192, 10000, 4)
