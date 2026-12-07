@@ -637,5 +637,41 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["queued"], 1)
         self.assertEqual(snapshot["orphaned_instances"][0]["instance_id"], "expired-running")
 
+    def test_host_agent_ownership_is_exclusive_until_expiry(self):
+        self.scheduler.register_host(
+            HostCapacity("owned-host", "android", 8, 8192, 10000, 4)
+        )
+        self.assertTrue(self.scheduler.acquire_host_agent_ownership(
+            "owned-host", "agent-one", ttl_seconds=10
+        ))
+        self.assertFalse(self.scheduler.acquire_host_agent_ownership(
+            "owned-host", "agent-two", ttl_seconds=10
+        ))
+        self.assertTrue(self.scheduler.renew_host_agent_ownership(
+            "owned-host", "agent-one", ttl_seconds=10
+        ))
+        self.clock.advance(11)
+        self.assertFalse(self.scheduler.renew_host_agent_ownership(
+            "owned-host", "agent-one", ttl_seconds=10
+        ))
+        self.assertTrue(self.scheduler.acquire_host_agent_ownership(
+            "owned-host", "agent-two", ttl_seconds=10
+        ))
+        self.assertFalse(self.scheduler.release_host_agent_ownership(
+            "owned-host", "agent-one"
+        ))
+        self.assertTrue(self.scheduler.release_host_agent_ownership(
+            "owned-host", "agent-two"
+        ))
+
+    def test_host_agent_ownership_requires_registered_host_and_positive_ttl(self):
+        self.assertFalse(self.scheduler.acquire_host_agent_ownership(
+            "missing-host", "agent-one"
+        ))
+        with self.assertRaisesRegex(ValueError, "ttl must be positive"):
+            self.scheduler.acquire_host_agent_ownership(
+                "missing-host", "agent-one", ttl_seconds=0
+            )
+
 if __name__ == "__main__":
     unittest.main()
