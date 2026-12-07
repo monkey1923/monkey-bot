@@ -612,6 +612,12 @@ def register_runtime_host_scoped(host_id: str, payload: RuntimeHostRegister):
     """Register capacity through a host-scoped credential, bound to its own ID."""
     if payload.host_id != host_id:
         raise HTTPException(403, 'Host credential cannot register a different host')
+    if any(len(item) > 300 for item in payload.readiness_blockers):
+        raise HTTPException(422, 'Readiness blocker messages must be 300 characters or fewer')
+    if payload.readiness_status == 'blocked' and any((
+        payload.cpu_slots, payload.memory_mb, payload.storage_mb, payload.max_instances
+    )):
+        raise HTTPException(422, 'Blocked hosts must register zero schedulable resources')
     get_scheduler().register_host(HostCapacity(**payload.model_dump()))
     return {'host_id': host_id, 'registered': True}
 
