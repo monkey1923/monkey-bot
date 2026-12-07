@@ -154,12 +154,13 @@ class HostAgentTests(unittest.TestCase):
         result = agent.run_once()
 
         self.assertEqual(result["recovery"][0]["state"], "quarantined")
-        self.assertEqual(result["dispatch"]["state"], "running")
+        # A quarantined guest is deliberately not treated as reconciled:
+        # its process state is unknown, so this host must not start another.
+        self.assertEqual(result["dispatch"]["state"], "skipped")
         snapshot = self.scheduler.snapshot()
         self.assertEqual(snapshot["states"]["orphaned"], 1)
-        self.assertEqual(snapshot["states"]["running"], 1)
-        self.assertEqual(snapshot["states"].get("queued", 0), 0)
-        self.assertEqual(adapter.running, {"nest-1", "nest-2"})
+        self.assertEqual(snapshot["states"].get("queued", 0), 1)
+        self.assertEqual(adapter.running, {"nest-1"})
 
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
@@ -318,6 +319,7 @@ class HostAgentTests(unittest.TestCase):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
         self.assertEqual(first_agent.run_once()["dispatch"]["state"], "running")
+        first_agent.stop()
 
         blocked_capacity = HostCapacity(
             "host-1", "android", 0, 0, 0, 0,
