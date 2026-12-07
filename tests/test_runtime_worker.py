@@ -235,6 +235,45 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(guest["runtime_health"], "unresponsive")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_health_checks_are_throttled_and_rotate_fairly(self):
+        self.scheduler.enqueue("nest-b", "android", 1, 512, 100)
+        self.scheduler.enqueue("nest-c", "android", 1, 512, 100)
+
+        class CountingAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.checked = []
+            def health_status(self, instance_id):
+                self.checked.append(instance_id)
+                return "healthy"
+
+        adapter = CountingAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=60,
+            max_health_checks_per_tick=1,
+            health_check_clock=lambda: self.clock.value,
+        )
+        for _ in range(3):
+            self.assertEqual(worker.run_once()["state"], "running")
+
+        first = worker.maintain_running()
+        second = worker.maintain_running()
+        third = worker.maintain_running()
+        self.assertEqual(adapter.checked, ["nest-a", "nest-b", "nest-c"])
+        self.assertEqual(len(first), 3)
+        self.assertEqual(len(second), 3)
+        self.assertEqual(len(third), 3)
+
+        # A fourth tick renews all leases but does not repeat any probe early.
+        fourth = worker.maintain_running()
+        self.assertEqual(len(fourth), 3)
+        self.assertEqual(adapter.checked, ["nest-a", "nest-b", "nest-c"])
+
+        self.clock.value += 60
+        worker.maintain_running()
+        self.assertEqual(adapter.checked, ["nest-a", "nest-b", "nest-c", "nest-a"])
+
     def test_health_record_failure_does_not_interrupt_other_guest_checks(self):
         self.scheduler.enqueue("nest-b", "android", 1, 512, 100)
 
