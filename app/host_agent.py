@@ -48,7 +48,12 @@ class HostAgent:
         recovery = []
         if not self._recovery_complete:
             recovery = self.worker.recover_owned_leases()
-            self._recovery_complete = True
+            # Retry a blocked recovery on the next tick; never silently mark a
+            # guest as reconciled when the adapter could not inspect its process.
+            self._recovery_complete = not any(
+                item.get("state") in {"blocked", "unsupported"}
+                for item in recovery
+            )
         renewals = self.worker.maintain_running()
         dispatch = self.worker.run_once()
         screen_result = {"state": "deferred"}
