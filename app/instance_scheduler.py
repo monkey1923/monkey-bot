@@ -110,6 +110,14 @@ class InstanceScheduler:
                     CHECK(max_profiles IS NULL OR max_profiles >= 0),
                     CHECK(max_active IS NULL OR max_active >= 0)
                 );
+                CREATE TABLE IF NOT EXISTS runtime_lease_recovery (
+                    instance_id TEXT PRIMARY KEY,
+                    lease_token TEXT NOT NULL,
+                    restart_attempts INTEGER NOT NULL DEFAULT 0 CHECK(restart_attempts >= 0),
+                    startup_started_at REAL,
+                    FOREIGN KEY(instance_id) REFERENCES instance_profiles(instance_id)
+                        ON DELETE CASCADE
+                );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
                     ON instance_profiles(state, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_instances_host
@@ -411,6 +419,62 @@ class InstanceScheduler:
                   AND lease_expires >= ? AND (? IS NULL OR host_id=?)
             """, (self.clock(), instance_id, lease_token, self.clock(), host_id, host_id))
             return cur.rowcount == 1
+
+
+    def lease_recovery_state(self, instance_id: str, lease_token: str) -> dict[str, Any]:
+        """Read recovery counters only for the currently presented lease token."""
+        self._validate_id(instance_id, "instance_id")
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT restart_attempts, startup_started_at
+                FROM runtime_lease_recovery
+                WHERE instance_id=? AND lease_token=?
+            """, (instance_id, lease_token)).fetchone()
+        return dict(row) if row else {"restart_attempts": 0, "startup_started_at": None}
+
+    def record_lease_restart(self, instance_id: str, lease_token: str) -> int:
+        """Atomically persist a restart attempt for the current live lease."""
+        now = self.clock()
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO runtime_lease_recovery(instance_id,lease_token,restart_attempts)
+                SELECT instance_id,?,1 FROM instance_profiles
+                WHERE instance_id=? AND lease_token=? AND state IN ('starting','running')
+                ON CONFLICT(instance_id) DO UPDATE SET
+                    lease_token=excluded.lease_token,
+                    restart_attempts=CASE
+                        WHEN runtime_lease_recovery.lease_token=excluded.lease_token
+                        THEN runtime_lease_recovery.restart_attempts+1 ELSE 1 END
+            """, (lease_token, instance_id, lease_token))
+            row=db.execute("""
+                SELECT restart_attempts FROM runtime_lease_recovery
+                WHERE instance_id=? AND lease_token=?
+            """, (instance_id, lease_token)).fetchone()
+        return int(row["restart_attempts"]) if row else 0
+
+    def set_lease_startup_time(self, instance_id: str, lease_token: str,
+                               started_at: float) -> bool:
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO runtime_lease_recovery(instance_id,lease_token,startup_started_at)
+                SELECT instance_id,?,? FROM instance_profiles
+                WHERE instance_id=? AND lease_token=? AND state='starting'
+                ON CONFLICT(instance_id) DO UPDATE SET
+                    lease_token=excluded.lease_token,
+                    startup_started_at=CASE
+                        WHEN runtime_lease_recovery.lease_token=excluded.lease_token
+                        THEN COALESCE(runtime_lease_recovery.startup_started_at,excluded.startup_started_at)
+                        ELSE excluded.startup_started_at END
+            """, (lease_token, started_at, instance_id, lease_token))
+            row=db.execute("SELECT lease_token FROM runtime_lease_recovery WHERE instance_id=?",
+                           (instance_id,)).fetchone()
+        return bool(row and row["lease_token"] == lease_token)
+
+    def clear_lease_recovery(self, instance_id: str, lease_token: str) -> bool:
+        with self._connect() as db:
+            cur=db.execute("DELETE FROM runtime_lease_recovery WHERE instance_id=? AND lease_token=?",
+                           (instance_id, lease_token))
+        return cur.rowcount == 1
 
     def record_guest_health(self, instance_id: str, status: str,
                             detail: str | None = None) -> bool:
