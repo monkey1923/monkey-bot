@@ -6,6 +6,8 @@ Monkey Bot is being developed as a browser-accessible control center for managin
 
 ## Current development status
 
+The runtime scheduler supports up to 500 registered guest profiles and a separately configurable global concurrent active limit. `MONKEY_BOT_ACTIVE_LIMIT` defaults to 160 and can be raised (up to 500) when measured host capacity supports it. This is a scheduling ceiling, not a promise that the available hardware can run that many guests.
+
 The current core includes:
 
 - FastAPI service with a public health endpoint and authenticated data APIs.
@@ -35,6 +37,8 @@ cp .env.example .env
 export MONKEY_BOT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 uvicorn app.main:app --reload
 ```
+
+Set `MONKEY_BOT_ACTIVE_LIMIT` in `.env` (or the process environment) to choose the maximum concurrent guests. It defaults to 160; values above 160 are supported up to the 500-profile fleet ceiling. Increase it only after load-testing the connected hosts.
 
 Open `http://127.0.0.1:8000/` for the dashboard, `http://127.0.0.1:8000/docs` for interactive API documentation, and `http://127.0.0.1:8000/health` for the health check.
 
