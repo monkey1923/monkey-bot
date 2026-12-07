@@ -67,6 +67,20 @@ To run it every five minutes with cron, add an entry using the absolute path to 
 
 The command prints a JSON summary. Configure the scheduler only after the database path and runtime environment are set correctly.
 
+### Automatic runtime lease reconciliation
+
+The coordinator exposes an administrator-only maintenance operation for expired runtime leases. Run it periodically from a trusted machine with network access to the coordinator:
+
+```bash
+export MONKEY_BOT_URL="https://your-secure-monkey-bot-host"
+export MONKEY_BOT_API_TOKEN="your-fleet-admin-token"
+python scripts/reconcile_runtime_leases.py
+```
+
+The command uses HTTPS for remote coordinators (HTTP is accepted only for loopback development), does not print the bearer token, and reports how many expired leases were reconciled. It can also be scheduled with cron on a secured operator machine. Store the admin token in a root/user-restricted environment file rather than embedding it in the crontab.
+
+**Recovery safety:** expired `starting` leases are returned to the queue with a retry cooldown. Expired `running` leases are changed to `orphaned` and continue reserving capacity. They are never automatically reassigned, because a disconnected host may still have the emulator running. Requeue an orphan only after the former host's guest has been confirmed stopped, using the administrator-only orphan recovery endpoint. A host showing offline in the fleet snapshot is a signal to investigate, not proof that its guests have shut down.
+
 ## API
 
 - `GET /health`
