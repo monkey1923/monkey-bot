@@ -208,10 +208,19 @@ class RuntimeWorker:
             process_probe = getattr(self.adapter, "is_process_running", None)
             probe = health_probe if callable(health_probe) else process_probe
             probe_name = "health" if callable(health_probe) else "process"
+            record_health = getattr(self.scheduler, "record_guest_health", None)
             if callable(probe):
                 try:
                     guest_ok = bool(probe(instance_id))
+                    if callable(record_health):
+                        record_health(
+                            instance_id,
+                            "healthy" if guest_ok else ("unresponsive" if probe_name == "health" else "process_absent"),
+                            None if guest_ok else ("Android shell did not return the expected boot response" if probe_name == "health" else "Emulator process is not running"),
+                        )
                 except Exception as exc:
+                    if callable(record_health):
+                        record_health(instance_id, "unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
