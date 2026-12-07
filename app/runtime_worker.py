@@ -161,11 +161,15 @@ class RuntimeWorker:
                 })
                 continue
             if not process_running:
-                self.scheduler.release(
+                released = self.scheduler.release(
                     instance_id, token, "guest process absent during host-agent recovery",
                     host_id=self.host_id,
                 )
-                outcomes.append({"instance_id": instance_id, "state": "process_absent_requeued"})
+                outcomes.append({
+                    "instance_id": instance_id,
+                    "state": "process_absent_requeued" if released else "blocked",
+                    "reason": None if released else "lease could not be safely released",
+                })
                 continue
             if state == "starting":
                 self._starting_leases[instance_id] = token
