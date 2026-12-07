@@ -48,6 +48,41 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_releases_claim_if_metadata_fails_and_process_stops(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.pid = 1234
+        process.poll.side_effect = [None, 0]
+        process.wait.return_value = 0
+        popen.return_value = process
+
+        with patch.object(self.adapter, "_record_avd_pid", side_effect=OSError("disk error")):
+            with self.assertRaisesRegex(OSError, "disk error"):
+                self.adapter.start("nest-1")
+
+        process.terminate.assert_called_once()
+        self.assertNotIn("nest-1", self.adapter._ownership_fds)
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
+    def test_start_keeps_claim_if_metadata_fails_and_process_may_survive(self, run, popen):
+        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        process = MagicMock()
+        process.pid = 1234
+        process.poll.side_effect = [None, None, None]
+        process.wait.side_effect = TimeoutError("still running")
+        popen.return_value = process
+
+        with patch.object(self.adapter, "_record_avd_pid", side_effect=OSError("disk error")):
+            with self.assertRaisesRegex(RuntimeError, "ownership remains reserved"):
+                self.adapter.start("nest-1")
+
+        process.terminate.assert_called_once()
+        process.kill.assert_called_once()
+        self.assertIn("nest-1", self.adapter._ownership_fds)
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_uses_reserved_console_port(self, run, popen):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
