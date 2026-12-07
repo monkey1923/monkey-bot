@@ -193,6 +193,7 @@ class AndroidEmulatorAdapter:
         with self._start_lock:
             existing = self._processes.get(instance_id)
             if existing is not None and existing.poll() is None:
+                self._assert_local_process_owned(instance_id, existing)
                 return
             status = self.check()
             if not status["available"]:
