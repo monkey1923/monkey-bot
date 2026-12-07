@@ -152,13 +152,23 @@ class RuntimeWorker:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
+            stop_error = None
             try:
                 self.adapter.stop(instance_id)
-            finally:
+            except Exception as exc:
+                stop_error = exc
+            if stop_error is None:
                 self.scheduler.release(instance_id, token, "startup lease renewal failed",
                                        host_id=self.host_id)
-                self._starting_leases.pop(instance_id, None)
-            outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
+                state = "lease_lost"
+            else:
+                self.scheduler.quarantine_lease(
+                    instance_id, token, self.host_id,
+                    f"guest stop failed after startup lease loss: {type(stop_error).__name__}",
+                )
+                state = "stop_failed_quarantined"
+            self._starting_leases.pop(instance_id, None)
+            outcomes.append({"instance_id": instance_id, "state": state})
         return outcomes
 
     def maintain_running(self) -> list[dict[str, str]]:
@@ -172,17 +182,26 @@ class RuntimeWorker:
                     # An unreadable process state is not proof that the guest is
                     # healthy. Stop it and release the lease rather than renewing
                     # a possibly orphaned runtime indefinitely.
+                    stop_error = None
                     try:
                         self.adapter.stop(instance_id)
-                    except Exception:
-                        pass
-                    self.scheduler.release(
-                        instance_id, token,
-                        f"runtime process probe failed: {type(exc).__name__}",
-                        host_id=self.host_id,
-                    )
+                    except Exception as stop_exc:
+                        stop_error = stop_exc
+                    if stop_error is None:
+                        self.scheduler.release(
+                            instance_id, token,
+                            f"runtime process probe failed: {type(exc).__name__}",
+                            host_id=self.host_id,
+                        )
+                        state = "process_probe_failed"
+                    else:
+                        self.scheduler.quarantine_lease(
+                            instance_id, token, self.host_id,
+                            f"process probe failed and guest stop failed: {type(stop_error).__name__}",
+                        )
+                        state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
-                    outcomes.append({"instance_id": instance_id, "state": "process_probe_failed"})
+                    outcomes.append({"instance_id": instance_id, "state": state})
                     continue
                 if not process_running:
                     self.scheduler.release(instance_id, token, "runtime process exited",
@@ -193,13 +212,23 @@ class RuntimeWorker:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
+            stop_error = None
             try:
                 self.adapter.stop(instance_id)
-            finally:
+            except Exception as exc:
+                stop_error = exc
+            if stop_error is None:
                 self.scheduler.release(instance_id, token, "runtime lease renewal failed",
                                        host_id=self.host_id)
-                self._running_leases.pop(instance_id, None)
-            outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
+                state = "lease_lost"
+            else:
+                self.scheduler.quarantine_lease(
+                    instance_id, token, self.host_id,
+                    f"guest stop failed after runtime lease loss: {type(stop_error).__name__}",
+                )
+                state = "stop_failed_quarantined"
+            self._running_leases.pop(instance_id, None)
+            outcomes.append({"instance_id": instance_id, "state": state})
         return outcomes
 
     def is_active(self, instance_id: str) -> bool:
