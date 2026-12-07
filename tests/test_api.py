@@ -142,6 +142,29 @@ class RegistryTests(unittest.TestCase):
     def test_instance_health_rejects_invalid_threshold(self):
         self.assertEqual(self.client.get('/api/instances/health?stale_after_seconds=1').status_code, 422)
 
+    def test_assignment_availability_excludes_paused_and_assigned_records(self):
+        account_a = self.client.post('/api/accounts', json={'label':'Available account'}).json()
+        account_b = self.client.post('/api/accounts', json={'label':'Paused account'}).json()
+        account_c = self.client.post('/api/accounts', json={'label':'Already assigned'}).json()
+        self.client.patch('/api/accounts/' + account_b['id'] + '/status',
+                          json={'status':'paused'})
+        free_instance = self.client.post('/api/instances', json={'name':'free-node'}).json()
+        busy_instance = self.client.post('/api/instances', json={'name':'busy-node'}).json()
+        offline_instance = self.client.post('/api/instances', json={'name':'offline-node'}).json()
+        self.set_instance_online(free_instance['id'])
+        self.set_instance_online(busy_instance['id'])
+        self.client.post('/api/assignments', json={
+            'account_id':account_c['id'], 'instance_id':busy_instance['id']
+        })
+        result = self.client.get('/api/assignments/availability')
+        self.assertEqual(result.status_code, 200)
+        body = result.json()
+        self.assertEqual(body['account_count'], 1)
+        self.assertEqual(body['instance_count'], 1)
+        self.assertEqual([x['id'] for x in body['available_accounts']], [account_a['id']])
+        self.assertEqual([x['id'] for x in body['available_instances']], [free_instance['id']])
+        self.assertNotIn(offline_instance['id'], {x['id'] for x in body['available_instances']})
+
     def test_create_and_assign(self):
         account = self.client.post('/api/accounts', json={'label':'Main nest','game_server':'426'})
         instance = self.client.post('/api/instances', json={'name':'android-01','provider':'ZMTO'})
