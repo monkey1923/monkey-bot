@@ -40,6 +40,23 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertFalse(result["runtime_ready"])
         self.assertIn("Android Debug Bridge (adb) was not found.", result["readiness_blockers"])
 
+
+    @patch("app.host_capabilities.shutil.disk_usage")
+    @patch("app.host_capabilities._memory_bytes", return_value=(8 * 1024**3, 512 * 1024**2))
+    @patch("app.host_capabilities.os.cpu_count", return_value=4)
+    @patch("app.host_capabilities.shutil.which", return_value=None)
+    def test_reports_exact_memory_and_disk_blockers(self, which, cpu, memory, disk):
+        disk.return_value = MagicMock(free=1 * 1024**3)
+        with tempfile.TemporaryDirectory() as temp:
+            result = probe_host(temp, sdk_root=temp)
+        joined = " ".join(result["readiness_blockers"])
+        self.assertIn("Insufficient available RAM", joined)
+        self.assertIn("Insufficient free disk", joined)
+        self.assertIn("No Android Virtual Devices", joined)
+        self.assertIn("Android Emulator executable was not found", joined)
+        self.assertIn("Android Debug Bridge (adb) was not found", joined)
+        self.assertIn("Not ready:", result["readiness_summary"])
+
     def test_rejects_nonpositive_resource_assumptions(self):
         with self.assertRaises(ValueError):
             probe_host(memory_per_guest_gb=0)
