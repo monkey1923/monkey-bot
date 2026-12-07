@@ -228,12 +228,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=Path(self.tempdir.name) / "ownership-unreadable",
         )
-        original_read_bytes = Path.read_bytes
-        def read_bytes(path):
-            if path == cmdline:
-                raise PermissionError("denied")
-            return original_read_bytes(path)
-        with patch.object(Path, "read_bytes", side_effect=read_bytes):
+        with patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
             with self.assertRaisesRegex(RuntimeError, "Cannot inspect process 4321"):
                 adapter._matching_pids("Test_Device")
 
