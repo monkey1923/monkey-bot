@@ -61,7 +61,8 @@ def main() -> int:
     )
     print(json.dumps(report, indent=2), flush=True)
     if args.check:
-        return 0 if report.get("emulator_path") and report.get("avds") else 2
+        required = (report.get("emulator_path"), report.get("adb_path"), report.get("avds"))
+        return 0 if all(required) else 2
 
     host_id = str(config["host_id"])
     runtime_platform = str(config.get("platform", "android"))
@@ -118,10 +119,12 @@ def main() -> int:
         )
         avd_names = list(report.get("avds", []))
 
+    adb_path = config.get("adb_path") or report.get("adb_path")
     adapter_status = {
-        "available": bool(report.get("emulator_path") and avd_names),
+        "available": bool(report.get("emulator_path") and adb_path
+                          and Path(adb_path).is_file() and avd_names),
         "avds": avd_names,
-        "reason": "No emulator binary or AVDs available",
+        "reason": "Emulator, ADB executable, or configured AVDs are missing",
     }
     if not adapter_status["available"]:
         print(f"Android runtime is not ready: {adapter_status['reason']}", file=sys.stderr)
@@ -133,7 +136,7 @@ def main() -> int:
         ),
         emulator_path=report.get("emulator_path"),
         avd_home=config.get("avd_home"),
-        adb_path=config.get("adb_path") or report.get("adb_path"),
+        adb_path=adb_path,
         serial_for_instance=lambda instance_id: f"emulator-{port_registry.assign(instance_id, config.get(
             "emulator_console_port_for_instance", {}).get(instance_id))}",
         port_for_instance=lambda instance_id: port_registry.assign(
