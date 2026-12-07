@@ -106,7 +106,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         with patch("app.android_emulator_adapter.subprocess.run") as run:
             run.return_value = MagicMock(stdout="MONKEY_BOT_OK\n", returncode=0)
             self.assertTrue(adapter.is_healthy("nest-1"))
-            self.assertEqual(run.call_args.args[0][-4:], [
+            self.assertEqual(run.call_args.args[0][-3:], [
                 "sh", "-c",
                 'test "$(getprop sys.boot_completed)" = "1" && echo MONKEY_BOT_OK'
             ])
