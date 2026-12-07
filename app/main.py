@@ -953,8 +953,10 @@ class WorkspaceRuntimeLimits(BaseModel):
 
 
 @app.post('/api/runtime/hosts/{host_id}/credential')
-def issue_runtime_host_credential(host_id: str):
+def issue_runtime_host_credential(host_id: str, request: Request):
     """Create or rotate a host-scoped bearer token; raw token is returned once."""
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
     with connect() as db:
@@ -967,7 +969,9 @@ def issue_runtime_host_credential(host_id: str):
 
 
 @app.delete('/api/runtime/hosts/{host_id}/credential')
-def revoke_runtime_host_credential(host_id: str):
+def revoke_runtime_host_credential(host_id: str, request: Request):
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
     with connect() as db:
         cursor = db.execute('UPDATE runtime_host_credentials SET revoked_at=? WHERE host_id=? AND revoked_at IS NULL',
                             (now(), host_id))
@@ -1040,8 +1044,10 @@ def runtime_active_instances():
 
 
 @app.post('/api/runtime/hosts', status_code=status.HTTP_201_CREATED)
-def register_runtime_host(payload: RuntimeHostRegister):
+def register_runtime_host(payload: RuntimeHostRegister, request: Request):
     """Register measured host capacity; registration does not launch guests."""
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
     if any(len(item) > 300 for item in payload.readiness_blockers):
         raise HTTPException(422, 'Readiness blocker messages must be 300 characters or fewer')
     if payload.readiness_status == 'blocked' and any((
@@ -1103,7 +1109,9 @@ def queue_runtime_instance(payload: RuntimeInstanceEnqueue, request: Request):
 
 
 @app.post('/api/runtime/schedule')
-def schedule_runtime_instances(limit: int = 1, host_id: str | None = None):
+def schedule_runtime_instances(request: Request, limit: int = 1, host_id: str | None = None):
+    if getattr(request.state, 'auth_kind', None) != 'admin':
+        raise HTTPException(403, 'Fleet administrator access is required.')
     maximum = get_scheduler().active_limit
     if limit < 1 or limit > maximum:
         raise HTTPException(422, f'limit must be between 1 and {maximum}')
