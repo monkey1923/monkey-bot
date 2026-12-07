@@ -1,7 +1,8 @@
 """Runtime worker that dispatches scheduler leases to a platform adapter."""
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, Callable
+import time
 
 from .instance_scheduler import InstanceScheduler
 
@@ -13,13 +14,23 @@ class RuntimeAdapter(Protocol):
 
 class RuntimeWorker:
     def __init__(self, scheduler: InstanceScheduler, adapter: RuntimeAdapter,
-                 host_id: str, platform: str) -> None:
+                 host_id: str, platform: str,
+                 health_check_interval_seconds: float = 60.0,
+                 max_health_checks_per_tick: int = 4,
+                 health_check_clock: Callable[[], float] | None = None) -> None:
         if not host_id.strip() or not platform.strip():
             raise ValueError("host_id and platform are required")
+        if health_check_interval_seconds <= 0 or max_health_checks_per_tick <= 0:
+            raise ValueError("health-check interval and per-tick limit must be positive")
         self.scheduler = scheduler
         self.adapter = adapter
         self.host_id = host_id
         self.platform = platform
+        self.health_check_interval_seconds = float(health_check_interval_seconds)
+        self.max_health_checks_per_tick = int(max_health_checks_per_tick)
+        self._health_check_clock = health_check_clock or time.monotonic
+        self._next_health_check_at: dict[str, float] = {}
+        self._health_check_cursor = 0
         self._starting_leases: dict[str, str] = {}
         self._running_leases: dict[str, str] = {}
 
@@ -203,7 +214,16 @@ class RuntimeWorker:
 
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
-        for instance_id, token in list(self._running_leases.items()):
+        running_items = list(self._running_leases.items())
+        if not running_items:
+            self._health_check_cursor = 0
+            return outcomes
+        start_index = self._health_check_cursor % len(running_items)
+        running_items = running_items[start_index:] + running_items[:start_index]
+        now = self._health_check_clock()
+        probes_this_tick = 0
+        last_index = start_index
+        for offset, (instance_id, token) in enumerate(running_items):
             detailed_probe = getattr(self.adapter, "health_status", None)
             health_probe = getattr(self.adapter, "is_healthy", None)
             process_probe = getattr(self.adapter, "is_process_running", None)
@@ -223,7 +243,17 @@ class RuntimeWorker:
                     # Persistence trouble must not be mistaken for a failed Android
                     # probe or prevent lease maintenance for this or later guests.
                     health_record_error = type(exc).__name__
-            if callable(probe):
+            probe_due = (
+                callable(probe)
+                and now >= self._next_health_check_at.get(instance_id, 0.0)
+                and probes_this_tick < self.max_health_checks_per_tick
+            )
+            if probe_due:
+                probes_this_tick += 1
+                last_index = (start_index + offset + 1) % len(self._running_leases)
+                self._next_health_check_at[instance_id] = (
+                    now + self.health_check_interval_seconds
+                )
                 try:
                     probe_result = probe(instance_id)
                     if callable(detailed_probe):
@@ -315,7 +345,12 @@ class RuntimeWorker:
                 )
                 state = "stop_failed_quarantined"
             self._running_leases.pop(instance_id, None)
+            self._next_health_check_at.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": state})
+        if self._running_leases:
+            self._health_check_cursor = last_index % len(self._running_leases)
+        else:
+            self._health_check_cursor = 0
         return outcomes
 
     def is_active(self, instance_id: str) -> bool:
