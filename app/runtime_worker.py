@@ -180,10 +180,7 @@ class RuntimeWorker:
         outcomes = []
         for instance_id, token in list(self._starting_leases.items()):
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
-                renewed = {"instance_id": instance_id, "state": "renewed"}
-                if health_record_error:
-                    renewed["health_record_error"] = health_record_error
-                outcomes.append(renewed)
+                outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
             stop_error = None
             try:
