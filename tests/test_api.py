@@ -73,8 +73,10 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 200)
         self.assertEqual(host.post('/api/runtime/hosts/host-b/heartbeat').status_code, 401)
         self.assertEqual(host.get('/api/accounts').status_code, 401)
-        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
-        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 403)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 403)
+        # Only the fleet administrator dispatches work; hosts only register and execute their own leases.
+        self.assertEqual(self.client.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
 
 
     def test_blocked_host_cannot_advertise_schedulable_capacity(self):
@@ -156,6 +158,15 @@ class RegistryTests(unittest.TestCase):
         body = {'host_id':'host-b','platform':'android','cpu_slots':4,
                 'memory_mb':4096,'storage_mb':10000,'max_instances':2}
         self.assertEqual(host.post('/api/runtime/hosts/host-b/register', json=body).status_code, 401)
+
+    def test_runtime_host_cannot_manage_host_credentials_or_register_other_hosts(self):
+        token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
+        host = TestClient(app, headers={'Authorization': 'Bearer ' + token})
+        self.assertEqual(host.post('/api/runtime/hosts/host-b/credential').status_code, 403)
+        self.assertEqual(host.delete('/api/runtime/hosts/host-a/credential').status_code, 403)
+        body = {'host_id':'host-b','platform':'android','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':10000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts', json=body).status_code, 403)
 
     def test_runtime_host_credential_can_be_revoked(self):
         token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
