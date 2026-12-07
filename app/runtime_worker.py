@@ -17,17 +17,22 @@ class RuntimeWorker:
                  host_id: str, platform: str,
                  health_check_interval_seconds: float = 60.0,
                  max_health_checks_per_tick: int = 4,
-                 health_check_clock: Callable[[], float] | None = None) -> None:
+                 health_check_clock: Callable[[], float] | None = None,
+                 max_consecutive_health_failures: int = 3) -> None:
         if not host_id.strip() or not platform.strip():
             raise ValueError("host_id and platform are required")
         if health_check_interval_seconds <= 0 or max_health_checks_per_tick <= 0:
             raise ValueError("health-check interval and per-tick limit must be positive")
+        if max_consecutive_health_failures < 1:
+            raise ValueError("max_consecutive_health_failures must be positive")
         self.scheduler = scheduler
         self.adapter = adapter
         self.host_id = host_id
         self.platform = platform
         self.health_check_interval_seconds = float(health_check_interval_seconds)
         self.max_health_checks_per_tick = int(max_health_checks_per_tick)
+        self.max_consecutive_health_failures = int(max_consecutive_health_failures)
+        self._consecutive_health_failures: dict[str, int] = {}
         self._health_check_clock = health_check_clock or time.monotonic
         self._next_health_check_at: dict[str, float] = {}
         self._health_check_cursor = 0
@@ -274,6 +279,16 @@ class RuntimeWorker:
                     save_health(health_state, detail)
                 except Exception as exc:
                     save_health("adb_unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
+                    failures = self._consecutive_health_failures.get(instance_id, 0) + 1
+                    self._consecutive_health_failures[instance_id] = failures
+                    if failures < self.max_consecutive_health_failures:
+                        if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "temporarily_unresponsive",
+                                "consecutive_failures": failures,
+                            })
+                            continue
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
@@ -282,7 +297,7 @@ class RuntimeWorker:
                     if stop_error is None:
                         self.scheduler.release(
                             instance_id, token,
-                            f"runtime {probe_name} probe failed: {type(exc).__name__}",
+                            f"runtime {probe_name} probe failed {failures} consecutive times: {type(exc).__name__}",
                             host_id=self.host_id,
                         )
                         state = f"{probe_name}_probe_failed"
@@ -294,8 +309,22 @@ class RuntimeWorker:
                         state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
                     self._next_health_check_at.pop(instance_id, None)
+                    self._consecutive_health_failures.pop(instance_id, None)
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
+                if guest_ok:
+                    self._consecutive_health_failures.pop(instance_id, None)
+                elif health_state != "process_absent" and probe_name != "process":
+                    failures = self._consecutive_health_failures.get(instance_id, 0) + 1
+                    self._consecutive_health_failures[instance_id] = failures
+                    if failures < self.max_consecutive_health_failures:
+                        if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "temporarily_unresponsive",
+                                "consecutive_failures": failures,
+                            })
+                            continue
                 if not guest_ok:
                     if health_state == "process_absent" or probe_name == "process":
                         self.scheduler.release(
@@ -323,6 +352,7 @@ class RuntimeWorker:
                             state = "stop_failed_quarantined"
                     self._running_leases.pop(instance_id, None)
                     self._next_health_check_at.pop(instance_id, None)
+                    self._consecutive_health_failures.pop(instance_id, None)
                     outcomes.append({"instance_id": instance_id, "state": state})
                     continue
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
