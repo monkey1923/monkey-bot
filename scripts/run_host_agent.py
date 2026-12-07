@@ -152,7 +152,13 @@ def main() -> int:
         "reason": "Emulator, ADB executable, or configured AVDs are missing",
     }
     if not adapter_status["available"]:
-        print(f"Android runtime is not ready: {adapter_status['reason']}", file=sys.stderr)
+        reason = adapter_status["reason"]
+        scheduler.register_host(replace(
+            initial_capacity, cpu_slots=0, memory_mb=0, storage_mb=0,
+            max_instances=0, readiness_status="blocked",
+            readiness_blockers=tuple((list(initial_capacity.readiness_blockers) + [reason])[:30]),
+        ))
+        print(f"Android runtime is not ready: {reason}", file=sys.stderr)
         return 2
     adapter = AndroidEmulatorAdapter(
         lambda instance_id: avd_registry.assign(
@@ -170,7 +176,13 @@ def main() -> int:
     )
     actual_status = adapter.check()
     if not actual_status.get("available"):
-        print(f"Android runtime is not ready: {actual_status.get('reason')}", file=sys.stderr)
+        reason = str(actual_status.get("reason") or "Android adapter self-check failed")
+        scheduler.register_host(replace(
+            initial_capacity, cpu_slots=0, memory_mb=0, storage_mb=0,
+            max_instances=0, readiness_status="blocked",
+            readiness_blockers=tuple((list(initial_capacity.readiness_blockers) + [reason])[:30]),
+        ))
+        print(f"Android runtime is not ready: {reason}", file=sys.stderr)
         return 2
 
 
