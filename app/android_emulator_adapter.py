@@ -174,7 +174,7 @@ class AndroidEmulatorAdapter:
                         return
             handle.seek(0)
             handle.truncate()
-            handle.write(json.dumps({"instance_id": instance_id, "pid": None, "port": port}) + "\\n")
+            handle.write(json.dumps({"instance_id": instance_id, "pid": None, "port": port}) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
             self._port_fds[instance_id] = handle
@@ -187,7 +187,7 @@ class AndroidEmulatorAdapter:
         handle = self._port_fds[instance_id]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "port": port}) + "\\n")
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "port": port}) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
