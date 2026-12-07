@@ -140,9 +140,22 @@ sudo journalctl -u monkey-bot-heartbeat -f
 
 The installer does not provision a VM, install Android, or deploy the Monkey Bot API. Run it only on the intended Linux host after the API endpoint is deployed behind HTTPS. Its current environment-file credential handling is a prototype and is not encrypted at application level; see the credential-storage limitation above.
 
+## Multi-player / multi-workspace direction
+
+Monkey Bot is intended to support multiple independent players, not just one operator. The planned model is a shared service with separate player workspaces:
+
+- Each player has an individual login and belongs to one or more workspaces.
+- Workspace owners can invite other players and assign owner, admin, or member roles.
+- Accounts, emulator profiles, assignments, activity, and task data are scoped to a workspace so one player cannot view or change another player's records.
+- Players can connect their own devices/hosts, while the service can schedule guests across the hosts they are authorized to use.
+- A player can create and run empty emulator profiles without attaching a game account.
+- Shared hosting capacity, per-player quotas, and usage reporting will be explicit controls rather than hidden assumptions.
+
+The database now has the initial workspace, user, membership, invitation, and API-token tables. Existing single-user records are migrated into a default workspace. This is **database groundwork only**: login, invitation acceptance, role enforcement, workspace-scoped API queries, per-player host permissions, quotas, and the multi-player dashboard are not implemented yet. Do not expose this prototype to other players or the public internet; the current API still uses one shared administrator token.
+
 ## Security status
 
-Bearer-token authentication protects API data routes and API documentation. This is a single shared admin token, not multi-user or role-based authorization. Per-instance tokens are stored as hashes on the server. Local client installers still need encrypted OS-backed secret storage before production use. Keep the service local until HTTPS, firewall restrictions, secure secret handling, and deployment hardening are configured. Never expose it directly to the public internet.
+Bearer-token authentication currently protects API data routes and API documentation with a single shared admin token. The workspace tables are not yet connected to request authorization, so they do not provide player data isolation today. Per-instance and runtime-host tokens are separately scoped for their respective agents. Local client installers still need encrypted OS-backed secret storage before production use. Keep the service local until login, workspace authorization, HTTPS, firewall restrictions, secure secret handling, rate limits, and deployment hardening are configured. Never expose it directly to the public internet.
 
 ## Planned stages
 
@@ -150,10 +163,11 @@ Bearer-token authentication protects API data routes and API documentation. This
 2. Browser dashboard (initial local version implemented; syntax fix merged).
 3. Account activity and event tracking (initial logging implemented).
 4. Account and instance lifecycle management (statuses, assignment release/history, and connection diagnostics implemented).
-5. Android runtime provisioning and safe remote access.
-6. Bounded instance rotation with persistent queue/recovery and verified lifecycle control.
-7. Per-instance VPN configuration and health monitoring.
-8. Scheduling, notifications, and additional permitted task workflows.
+5. Multi-workspace database foundation (implemented); login, invitations, roles, and tenant isolation (next).
+6. Android runtime provisioning and safe remote access.
+7. Bounded instance rotation with persistent queue/recovery and verified lifecycle control.
+8. Per-instance VPN configuration and health monitoring.
+9. Scheduling, notifications, player quotas, usage reporting, and additional permitted task workflows.
 
 ## Design principles
 
