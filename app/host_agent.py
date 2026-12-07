@@ -35,6 +35,12 @@ class HostAgent:
         self._stop = threading.Event()
         self._recovery_complete = False
 
+    @staticmethod
+    def _recovery_incomplete(outcomes: list[dict[str, str]]) -> bool:
+        # Only explicit, fully reconciled outcomes permit new dispatch.
+        safe_states = {"reattached", "process_absent_requeued", "running", "booting"}
+        return any(item.get("state") not in safe_states for item in outcomes)
+
     def run_once(self) -> dict[str, object]:
         """Refresh host capacity, renew running guests, then claim one queued guest."""
         capacity = self.capacity_provider()
@@ -55,10 +61,7 @@ class HostAgent:
             recovery = []
             if not self._recovery_complete:
                 recovery = self.worker.recover_owned_leases()
-                self._recovery_complete = not any(
-                    item.get("state") in {"blocked", "unsupported"}
-                    for item in recovery
-                )
+                self._recovery_complete = not self._recovery_incomplete(recovery)
             starting_renewals = self.worker.maintain_starting()
             renewals = self.worker.maintain_running()
             return {
@@ -66,10 +69,7 @@ class HostAgent:
                 "state": "readiness_blocked",
                 "readiness_blockers": list(capacity.readiness_blockers),
                 "recovery": recovery,
-                "recovery_incomplete": any(
-                    item.get("state") in {"blocked", "unsupported"}
-                    for item in recovery
-                ),
+                "recovery_incomplete": self._recovery_incomplete(recovery),
                 "starting_renewals": starting_renewals,
                 "renewals": renewals,
                 "dispatch": {"state": "skipped", "reason": "host readiness blocked"},
@@ -79,15 +79,9 @@ class HostAgent:
             recovery = self.worker.recover_owned_leases()
             # Retry a blocked recovery on the next tick; never silently mark a
             # guest as reconciled when the adapter could not inspect its process.
-            self._recovery_complete = not any(
-                item.get("state") in {"blocked", "unsupported"}
-                for item in recovery
-            )
+            self._recovery_complete = not self._recovery_incomplete(recovery)
         renewals = self.worker.maintain_running()
-        recovery_blocked = any(
-            item.get("state") in {"blocked", "unsupported"}
-            for item in recovery
-        )
+        recovery_blocked = self._recovery_incomplete(recovery)
         if recovery_blocked:
             # Unknown pre-existing guests may still consume host resources.
             # Do not allocate another guest until recovery can reconcile them.
