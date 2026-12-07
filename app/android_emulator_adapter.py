@@ -218,8 +218,7 @@ class AndroidEmulatorAdapter:
                 )
             if matches:
                 if record.get("instance_id") != instance_id or record.get("pid") != matches[0] or (
-                    record.get("start_ticks") is not None
-                    and record.get("start_ticks") != self._process_start_time(matches[0])
+                    record.get("start_ticks") != self._process_start_time(matches[0])
                 ):
                     raise RuntimeError(
                         f"Emulator console port {port} is already used by another or "
