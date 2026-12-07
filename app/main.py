@@ -521,6 +521,8 @@ class RuntimeHostRegister(BaseModel):
     memory_mb: int = Field(ge=0, le=2_000_000)
     storage_mb: int = Field(ge=0, le=10_000_000)
     max_instances: int = Field(ge=0, le=500)
+    readiness_status: Literal['ready', 'blocked', 'unknown'] = 'unknown'
+    readiness_blockers: list[str] = Field(default_factory=list, max_length=30)
 
 
 class RuntimeInstanceEnqueue(BaseModel):
@@ -595,6 +597,8 @@ def runtime_active_instances():
 @app.post('/api/runtime/hosts', status_code=status.HTTP_201_CREATED)
 def register_runtime_host(payload: RuntimeHostRegister):
     """Register measured host capacity; registration does not launch guests."""
+    if any(len(item) > 300 for item in payload.readiness_blockers):
+        raise HTTPException(422, 'Readiness blocker messages must be 300 characters or fewer')
     get_scheduler().register_host(HostCapacity(**payload.model_dump()))
     return {'host_id': payload.host_id, 'registered': True}
 
