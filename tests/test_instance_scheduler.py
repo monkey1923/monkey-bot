@@ -454,6 +454,24 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.clock.advance(31)
         self.assertEqual(self.scheduler.leases_for_host("host-a"), [])
 
+    def test_active_limit_can_exceed_initial_160_and_stays_below_profile_capacity(self):
+        expanded = InstanceScheduler(
+            self.database, active_limit=240, total_capacity_limit=500,
+            clock=self.clock,
+        )
+        snapshot = expanded.snapshot()
+        self.assertEqual(snapshot["active_limit"], 240)
+        self.assertEqual(snapshot["total_capacity_limit"], 500)
+        self.assertEqual(snapshot["available_active_slots"], 240)
+        self.assertEqual(snapshot["available_profile_slots"], 500)
+
+    def test_active_limit_cannot_exceed_total_profile_capacity(self):
+        with self.assertRaisesRegex(ValueError, "active_limit cannot exceed total_capacity_limit"):
+            InstanceScheduler(
+                self.database, active_limit=501, total_capacity_limit=500,
+                clock=self.clock,
+            )
+
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
         reopened = InstanceScheduler(
