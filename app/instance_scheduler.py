@@ -179,6 +179,7 @@ class InstanceScheduler:
                   enabled=1
             """, (capacity.host_id, capacity.platform, *values, now))
             import json
+import hmac
             blockers = list(capacity.readiness_blockers)
             status = capacity.readiness_status if capacity.readiness_status in {"ready", "blocked", "unknown"} else "unknown"
             db.execute("""
@@ -250,6 +251,21 @@ class InstanceScheduler:
                 WHERE host_id=? AND owner_token=? AND lease_expires>?
             """, (now + ttl_seconds, now, host_id, owner_token, now))
             return cursor.rowcount == 1
+
+    def validate_host_agent_ownership(self, host_id: str, owner_token: str) -> bool:
+        """Return true only for the current, unexpired owner of a registered host."""
+        if not owner_token:
+            return False
+        now = self.clock()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT owner_token,lease_expires FROM runtime_host_agent_ownership WHERE host_id=?",
+                (host_id,),
+            ).fetchone()
+        return bool(
+            row and row["lease_expires"] > now
+            and hmac.compare_digest(row["owner_token"], owner_token)
+        )
 
     def release_host_agent_ownership(self, host_id: str, owner_token: str) -> bool:
         """Release ownership only when the caller still owns the host lease."""
