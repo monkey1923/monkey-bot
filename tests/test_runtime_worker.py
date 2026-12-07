@@ -157,6 +157,28 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertFalse(worker.is_active("nest-a"))
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_guest_is_quarantined_when_stop_fails_after_health_probe_error(self):
+        class UnstoppableAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                raise RuntimeError("adb transport unavailable")
+            def stop(self, instance_id):
+                raise RuntimeError("adb stop command failed")
+
+        adapter = UnstoppableAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        outcome = worker.maintain_running()
+        self.assertEqual(outcome[0]["state"], "stop_failed_quarantined")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+        orphan = snapshot["orphaned_instances"][0]
+        self.assertEqual(orphan["instance_id"], "nest-a")
+        self.assertTrue(self.scheduler.recover_orphaned(
+            "nest-a", "host-a", host_confirmed_stopped=True
+        ))
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_worker_session_is_available_only_for_acknowledged_guests(self):
         class Device:
             def tap(self, *args):
