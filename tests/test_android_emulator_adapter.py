@@ -49,7 +49,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_releases_claim_if_metadata_fails_and_process_stops(self, run, popen):
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.pid = 1234
         process.poll.side_effect = [None, 0]
@@ -66,7 +66,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_keeps_claim_if_metadata_fails_and_process_may_survive(self, run, popen):
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.pid = 1234
         process.poll.side_effect = [None, None, None]
