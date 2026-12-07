@@ -179,6 +179,12 @@ class RuntimeWorker:
                 outcomes.append({"instance_id": instance_id, "state": outcome["state"]})
             elif state == "running":
                 self._running_leases[instance_id] = token
+                # Restore the per-lease restart budget before any health probe can
+                # trigger another controlled restart in this replacement worker.
+                recovery_state = self.scheduler.lease_recovery_state(instance_id, token)
+                self._restart_attempts[instance_id] = int(
+                    recovery_state.get("restart_attempts", 0)
+                )
                 outcomes.append({"instance_id": instance_id, "state": "reattached"})
             else:
                 outcomes.append({"instance_id": instance_id, "state": "unsupported_state"})
