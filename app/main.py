@@ -770,6 +770,39 @@ def fail_host_screen_request(request: Request, host_id: str, request_id: str,
     return {'request_id': request_id, 'state': 'failed'}
 
 
+@app.post('/api/runtime/profiles/{instance_id}/pause')
+def pause_runtime_profile(instance_id: str):
+    try:
+        changed = get_scheduler().set_profile_paused(instance_id, True)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not changed:
+        raise HTTPException(409, 'Profile not found or not queued; active guests are not interrupted')
+    return {'instance_id': instance_id, 'paused': True}
+
+
+@app.post('/api/runtime/profiles/{instance_id}/resume')
+def resume_runtime_profile(instance_id: str):
+    try:
+        changed = get_scheduler().set_profile_paused(instance_id, False)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not changed:
+        raise HTTPException(409, 'Profile not found or not queued')
+    return {'instance_id': instance_id, 'paused': False}
+
+
+@app.post('/api/runtime/profiles/{instance_id}/retry')
+def retry_runtime_profile(instance_id: str):
+    try:
+        changed = get_scheduler().retry_profile_now(instance_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not changed:
+        raise HTTPException(409, 'Profile is not queued, is paused, or does not exist')
+    return {'instance_id': instance_id, 'retry_cooldown_cleared': True}
+
+
 @app.post('/api/runtime/maintenance/orphans/{instance_id}/recover')
 def recover_orphaned_runtime_instance(instance_id: str, host_id: str,
                                       host_confirmed_stopped: bool = False):
