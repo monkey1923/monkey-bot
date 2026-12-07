@@ -155,10 +155,19 @@ class AndroidEmulatorAdapter:
                 "emulator", "emulator64-arm", "emulator64-x86"
             }:
                 continue
-            if "-port" in argv:
-                index = argv.index("-port")
-                if index + 1 < len(argv) and argv[index + 1] == str(port):
-                    matches.append(int(entry.name))
+            if "-port" not in argv:
+                raise RuntimeError(
+                    f"Emulator process {entry.name} has no explicit console port; "
+                    "refusing to assume the requested port is free"
+                )
+            index = argv.index("-port")
+            if index + 1 >= len(argv) or not argv[index + 1].isdigit():
+                raise RuntimeError(
+                    f"Emulator process {entry.name} has an unreadable console port; "
+                    "port ownership is uncertain"
+                )
+            if argv[index + 1] == str(port):
+                matches.append(int(entry.name))
         return matches
 
     def _claim_console_port(self, instance_id: str, port: int) -> None:
