@@ -726,15 +726,17 @@ def release_assignment(assignment_id: str, request: Request):
 
 
 @app.get('/api/assignments/history')
-def assignment_history(limit: int = 100):
+def assignment_history(request: Request, limit: int = 100):
     if limit < 1 or limit > 500:
         raise HTTPException(422, 'limit must be between 1 and 500')
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
         rows = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
             a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
             FROM assignments a JOIN accounts ac ON ac.id=a.account_id
             JOIN android_instances i ON i.id=a.instance_id
-            ORDER BY a.assigned_at DESC LIMIT ?''', (limit,)).fetchall()
+            WHERE a.workspace_id=? ORDER BY a.assigned_at DESC LIMIT ?''',
+            (workspace_id, limit)).fetchall()
     return [dict(row) for row in rows]
 
 @app.post('/api/activity', status_code=status.HTTP_201_CREATED)
@@ -785,8 +787,8 @@ def list_activity(request: Request, account_id: str | None = None, limit: int = 
 
 
 @app.get('/api/activity/summary')
-def activity_summary(account_id: str | None = None, activity_type: str | None = None):
-    """Return aggregate activity totals, optionally filtered by account and type."""
+def activity_summary(request: Request, account_id: str | None = None, activity_type: str | None = None):
+    """Return workspace-scoped aggregate activity totals."""
     allowed_types = {'stamina', 'rally', 'event_points', 'upgrade', 'note'}
     if activity_type is not None and activity_type not in allowed_types:
         raise HTTPException(422, 'Unsupported activity_type')
@@ -798,8 +800,11 @@ def activity_summary(account_id: str | None = None, activity_type: str | None = 
     if activity_type:
         filters.append('x.activity_type=?')
         params.append(activity_type)
-    where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
     with connect() as db:
+        workspace_id = request_workspace_id(request, db)
+        filters.append('x.workspace_id=?')
+        params.append(workspace_id)
+        where = 'WHERE ' + ' AND '.join(filters)
         rows = db.execute(f'''SELECT x.account_id, a.label AS account_label, x.activity_type,
             COUNT(*) AS entries,
             COALESCE(SUM(x.amount), 0) AS total_amount,
