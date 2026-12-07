@@ -317,6 +317,21 @@ class InstanceScheduler:
             """, (now, now)).rowcount
             return starting + orphaned
 
+    def quarantine_lease(self, instance_id: str, lease_token: str,
+                         host_id: str, reason: str) -> bool:
+        """Keep an un-stoppable guest reserved until an operator confirms shutdown."""
+        self._validate_id(instance_id, "instance_id")
+        self._validate_id(host_id, "host_id")
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE instance_profiles
+                SET state='orphaned', lease_expires=NULL, updated_at=?,
+                    last_error=?
+                WHERE instance_id=? AND lease_token=? AND host_id=?
+                  AND state IN ('starting','running','stopping','orphaned')
+            """, (self.clock(), reason[:300], instance_id, lease_token, host_id))
+            return cur.rowcount == 1
+
     def recover_orphaned(self, instance_id: str, expected_host_id: str,
                          host_confirmed_stopped: bool = False) -> bool:
         """Requeue an orphan only after an operator confirms its old guest is stopped.
