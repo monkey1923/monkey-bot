@@ -243,6 +243,26 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(estimate["healthy_matching_hosts"], 0)
         self.assertEqual(estimate["additional_guests_schedulable_estimate"], 0)
 
+    def test_host_lease_lookup_returns_only_unexpired_leases_for_that_host(self):
+        self.scheduler.register_host(HostCapacity("host-a", "android", 8, 8192, 10000, 4))
+        self.scheduler.register_host(HostCapacity("host-b", "android", 8, 8192, 10000, 4))
+        self.scheduler.enqueue("nest-a", "android")
+        self.scheduler.enqueue("nest-b", "android")
+        assignment_a = self.scheduler.schedule(host_id="host-a")[0]
+        assignment_b = self.scheduler.schedule(host_id="host-b")[0]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "nest-a", assignment_a["lease_token"], host_id="host-a"
+        ))
+        leases = self.scheduler.leases_for_host("host-a")
+        self.assertEqual(len(leases), 1)
+        self.assertEqual(leases[0]["instance_id"], "nest-a")
+        self.assertEqual(leases[0]["state"], "running")
+        self.assertEqual(leases[0]["lease_token"], assignment_a["lease_token"])
+        self.assertNotEqual(leases[0]["lease_token"], assignment_b["lease_token"])
+        self.assertEqual(self.scheduler.leases_for_host("host-b")[0]["instance_id"], "nest-b")
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.leases_for_host("host-a"), [])
+
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
         reopened = InstanceScheduler(
