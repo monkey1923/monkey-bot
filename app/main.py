@@ -981,11 +981,19 @@ def set_workspace_runtime_limits(workspace_id: str, payload: WorkspaceRuntimeLim
     """Set workspace quotas; fleet administrators only."""
     if getattr(request.state, 'auth_kind', None) != 'admin':
         raise HTTPException(403, 'Fleet administrator access is required.')
-    if payload.max_profiles is None and payload.max_active is None:
+    if not payload.model_fields_set:
         raise HTTPException(422, 'Set at least one workspace limit.')
+    current = get_scheduler().workspace_usage(workspace_id)
+    max_profiles = (
+        payload.max_profiles if 'max_profiles' in payload.model_fields_set
+        else current['max_profiles']
+    )
+    max_active = (
+        payload.max_active if 'max_active' in payload.model_fields_set
+        else current['max_active']
+    )
     get_scheduler().set_workspace_limits(
-        workspace_id, max_profiles=payload.max_profiles,
-        max_active=payload.max_active,
+        workspace_id, max_profiles=max_profiles, max_active=max_active,
     )
     return {
         'workspace_id': workspace_id,
