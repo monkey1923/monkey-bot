@@ -168,6 +168,48 @@ class RegistryTests(unittest.TestCase):
                 'memory_mb':4096,'storage_mb':10000,'max_instances':2}
         self.assertEqual(host.post('/api/runtime/hosts', json=body).status_code, 403)
 
+    def test_runtime_host_enrollment_code_is_one_time_and_host_scoped(self):
+        issued = self.client.post('/api/admin/runtime/hosts/enroll-a/enrollment-code')
+        self.assertEqual(issued.status_code, 200)
+        code = issued.json()['enrollment_code']
+        anonymous = TestClient(app)
+        wrong_host = anonymous.post('/api/runtime/hosts/enroll', json={
+            'host_id':'enroll-b','enrollment_code':code
+        })
+        self.assertEqual(wrong_host.status_code, 401)
+        enrolled = anonymous.post('/api/runtime/hosts/enroll', json={
+            'host_id':'enroll-a','enrollment_code':code
+        })
+        self.assertEqual(enrolled.status_code, 200)
+        token = enrolled.json()['host_token']
+        host = TestClient(app, headers={'Authorization':'Bearer '+token})
+        body = {'host_id':'enroll-a','platform':'linux-kvm','cpu_slots':4,
+                'memory_mb':4096,'storage_mb':20000,'max_instances':2}
+        self.assertEqual(host.post('/api/runtime/hosts/enroll-a/register', json=body).status_code, 201)
+        reused = anonymous.post('/api/runtime/hosts/enroll', json={
+            'host_id':'enroll-a','enrollment_code':code
+        })
+        self.assertEqual(reused.status_code, 401)
+
+    def test_runtime_host_enrollment_requires_admin_and_expired_codes_fail(self):
+        anonymous = TestClient(app)
+        self.assertEqual(
+            anonymous.post('/api/admin/runtime/hosts/enroll-expired/enrollment-code').status_code,
+            401,
+        )
+        issued = self.client.post('/api/admin/runtime/hosts/enroll-expired/enrollment-code')
+        self.assertEqual(issued.status_code, 200)
+        db_path = Path(os.environ['MONKEY_BOT_DB'])
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "UPDATE runtime_host_enrollments SET expires_at='2000-01-01T00:00:00+00:00' WHERE host_id=?",
+                ('enroll-expired',),
+            )
+        failed = anonymous.post('/api/runtime/hosts/enroll', json={
+            'host_id':'enroll-expired','enrollment_code':issued.json()['enrollment_code']
+        })
+        self.assertEqual(failed.status_code, 401)
+
     def test_runtime_host_credential_can_be_revoked(self):
         token = self.client.post('/api/runtime/hosts/host-a/credential').json()['host_token']
         self.assertEqual(self.client.delete('/api/runtime/hosts/host-a/credential').status_code, 200)
