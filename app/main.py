@@ -27,6 +27,8 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
         return True
     if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
         return True
+    if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/leases':
+        return True
     if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/screen-requests/next':
         return True
     if request.method == 'POST' and path.startswith(f'/api/runtime/hosts/{host_id}/screen-requests/') and path.endswith(('/complete', '/fail')):
@@ -611,6 +613,15 @@ def runtime_host_heartbeat(host_id: str):
     if not get_scheduler().heartbeat(host_id):
         raise HTTPException(404, 'Runtime host not found or disabled')
     return {'host_id': host_id, 'received': True}
+
+
+@app.get('/api/runtime/hosts/{host_id}/leases')
+def runtime_host_leases(request: Request, host_id: str):
+    """Return only this authenticated host's live leases for safe agent recovery."""
+    authenticated_host = getattr(request.state, 'runtime_host_id', None)
+    if authenticated_host != host_id:
+        raise HTTPException(403, 'Host credential cannot inspect another host leases')
+    return {'host_id': host_id, 'leases': get_scheduler().leases_for_host(host_id)}
 
 
 @app.post('/api/runtime/instances/queue', status_code=status.HTTP_202_ACCEPTED)
