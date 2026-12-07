@@ -942,6 +942,15 @@ class RuntimeHostRegister(BaseModel):
     readiness_blockers: list[str] = Field(default_factory=list, max_length=30)
 
 
+class RuntimeHostAgentOwnership(BaseModel):
+    owner_token: str = Field(min_length=20, max_length=200)
+    ttl_seconds: int = Field(default=30, ge=5, le=300)
+
+
+class RuntimeHostAgentRelease(BaseModel):
+    owner_token: str = Field(min_length=20, max_length=200)
+
+
 class RuntimeHostEnrollment(BaseModel):
     host_id: str = Field(min_length=1, max_length=120)
     enrollment_code: str = Field(min_length=20, max_length=200)
@@ -1136,6 +1145,30 @@ def runtime_host_heartbeat(host_id: str):
     if not get_scheduler().heartbeat(host_id):
         raise HTTPException(404, 'Runtime host not found or disabled')
     return {'host_id': host_id, 'received': True}
+
+
+@app.post('/api/runtime/hosts/{host_id}/ownership/acquire')
+def acquire_runtime_host_agent_ownership(
+    request: Request, host_id: str, payload: RuntimeHostAgentOwnership,
+):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential cannot acquire ownership for another host.')
+    acquired = get_scheduler().acquire_host_agent_ownership(
+        host_id, payload.owner_token, payload.ttl_seconds,
+    )
+    return {'host_id': host_id, 'acquired': acquired}
+
+
+@app.post('/api/runtime/hosts/{host_id}/ownership/release')
+def release_runtime_host_agent_ownership(
+    request: Request, host_id: str, payload: RuntimeHostAgentRelease,
+):
+    if getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential cannot release ownership for another host.')
+    released = get_scheduler().release_host_agent_ownership(
+        host_id, payload.owner_token,
+    )
+    return {'host_id': host_id, 'released': released}
 
 
 @app.get('/api/runtime/hosts/{host_id}/leases')
