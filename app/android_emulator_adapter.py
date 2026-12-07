@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -37,6 +38,7 @@ class AndroidEmulatorAdapter:
         self.serial_for_instance = serial_for_instance
         self.port_for_instance = port_for_instance
         self._processes: dict[str, subprocess.Popen] = {}
+        self._start_lock = threading.RLock()
 
     def check(self) -> dict[str, object]:
         """Report whether the emulator binary and at least one AVD are present."""
@@ -105,28 +107,40 @@ class AndroidEmulatorAdapter:
     def start(self, instance_id: str) -> None:
         if not instance_id or not instance_id.strip():
             raise ValueError("instance_id is required")
-        existing = self._processes.get(instance_id)
-        if existing is not None and existing.poll() is None:
-            return
-        status = self.check()
-        if not status["available"]:
-            raise RuntimeError(str(status["reason"]))
-        avd_name = self.avd_for_instance(instance_id)
-        if avd_name not in status["avds"]:
-            raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
-        if self._matching_pids(avd_name):
-            return
-        command = [self.emulator_path, "-avd", avd_name]
-        if self.port_for_instance is not None:
-            port = self.port_for_instance(instance_id)
-            if isinstance(port, bool) or not isinstance(port, int) or port < 5554 or port > 65534 or port % 2:
-                raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
-            command.extend(["-port", str(port)])
-        command.extend(self.extra_args)
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, start_new_session=True,
-                                   env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
-        self._processes[instance_id] = process
+        # Serialize start decisions so two worker threads cannot both observe an
+        # absent AVD process and launch duplicate emulator processes.
+        with self._start_lock:
+            existing = self._processes.get(instance_id)
+            if existing is not None and existing.poll() is None:
+                return
+            status = self.check()
+            if not status["available"]:
+                raise RuntimeError(str(status["reason"]))
+            avd_name = self.avd_for_instance(instance_id)
+            if avd_name not in status["avds"]:
+                raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
+
+            # An AVD is a mutable disk image and may only back one profile at a
+            # time. Do not silently attach another profile to the same guest.
+            for other_id, process in self._processes.items():
+                if other_id != instance_id and process.poll() is None:
+                    if self.avd_for_instance(other_id) == avd_name:
+                        raise RuntimeError(
+                            f"AVD {avd_name} is already assigned to active profile {other_id}"
+                        )
+            if self._matching_pids(avd_name):
+                return
+            command = [self.emulator_path, "-avd", avd_name]
+            if self.port_for_instance is not None:
+                port = self.port_for_instance(instance_id)
+                if isinstance(port, bool) or not isinstance(port, int) or port < 5554 or port > 65534 or port % 2:
+                    raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
+                command.extend(["-port", str(port)])
+            command.extend(self.extra_args)
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, start_new_session=True,
+                                       env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
+            self._processes[instance_id] = process
 
     def is_process_running(self, instance_id: str) -> bool:
         process = self._processes.get(instance_id)
