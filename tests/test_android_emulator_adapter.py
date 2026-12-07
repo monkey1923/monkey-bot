@@ -160,6 +160,8 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=ownership,
         )
+        with self.assertRaisesRegex(RuntimeError, "already has an emulator process"):
+            adapter.is_process_running("nest-2")
         with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
             run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
