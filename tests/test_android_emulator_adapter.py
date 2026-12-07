@@ -148,6 +148,32 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             popen.assert_not_called()
             self.assertIn("nest-1", adapter._ownership_fds)
 
+    def test_stop_reuses_claim_after_same_profile_reattachment(self):
+        proc_root = Path(self.tempdir.name) / "proc"
+        proc_root.mkdir()
+        ownership = Path(self.tempdir.name) / "reattach-ownership"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4321}), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch.object(adapter, "_matching_pids", return_value=[4321]), \\
+             patch("app.android_emulator_adapter.subprocess.run") as run, \\
+             patch("app.android_emulator_adapter.subprocess.Popen") as popen:
+            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            adapter.start("nest-1")
+            popen.assert_not_called()
+            with patch.object(adapter, "_claim_avd", side_effect=AssertionError("claim reacquired")), \\
+                 patch("app.android_emulator_adapter.os.kill"):
+                adapter.stop("nest-1")
+        self.assertNotIn("nest-1", adapter._ownership_fds)
+
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
