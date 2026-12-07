@@ -44,6 +44,17 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["running"], 1)
 
 
+    def test_agent_restart_recovers_existing_guest_before_dispatch(self):
+        first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        self.assertEqual(first_worker.run_once()["state"], "running")
+        restarted_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
+        restarted_agent = HostAgent(restarted_worker, lambda: self.capacity, poll_seconds=0.1)
+        result = restarted_agent.run_once()
+        self.assertEqual(result["recovery"][0]["state"], "reattached")
+        self.assertEqual(result["renewals"][0]["state"], "renewed")
+        self.assertEqual(result["dispatch"]["state"], "idle")
+        self.assertEqual(self.adapter.running, {"nest-1"})
+
     def test_agent_processes_one_screenshot_for_active_guest(self):
         class FakeCapture:
             def __init__(self):
