@@ -103,7 +103,7 @@ class InstanceScheduler:
                     last_scheduled_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_instances_queue
-                    ON instance_profiles(state, paused, workspace_id, updated_at);
+                    ON instance_profiles(state, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_instances_host
                     ON instance_profiles(host_id, state);
                 CREATE TABLE IF NOT EXISTS runtime_guest_health (
