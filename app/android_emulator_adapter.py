@@ -201,6 +201,16 @@ class AndroidEmulatorAdapter:
             avd_name = self.avd_for_instance(instance_id)
             if avd_name not in status["avds"]:
                 raise RuntimeError(f"AVD is not configured for instance: {avd_name}")
+            if self.port_for_instance is not None:
+                requested_port = self.port_for_instance(instance_id)
+                for other_id, process in self._processes.items():
+                    if other_id == instance_id or process.poll() is not None:
+                        continue
+                    if self.port_for_instance(other_id) == requested_port:
+                        raise RuntimeError(
+                            f"Emulator console port {requested_port} is already assigned "
+                            f"to active profile {other_id}"
+                        )
             for other_id, process in self._processes.items():
                 if other_id != instance_id and process.poll() is None:
                     if self.avd_for_instance(other_id) == avd_name:
