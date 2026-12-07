@@ -36,7 +36,7 @@ class HostAgent:
         self._stop = threading.Event()
         self._recovery_complete = False
         self._ownership_token = uuid4().hex
-        self._ownership_ttl_seconds = max(15, int(poll_seconds * 3))
+        self._ownership_ttl_seconds = max(90, int(poll_seconds * 3))
         self._ownership_supported = callable(
             getattr(self.worker.scheduler, "acquire_host_agent_ownership", None)
         )
