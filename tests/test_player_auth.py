@@ -1,0 +1,106 @@
+"""Player registration and authentication tests."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from app.main import app
+
+
+class PlayerAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        os.environ['MONKEY_BOT_DB'] = str(Path(self.temp.name) / 'players.sqlite3')
+        os.environ['MONKEY_BOT_API_TOKEN'] = 'admin-test-token'
+        os.environ['MONKEY_BOT_ALLOW_SIGNUP'] = 'true'
+        self.context = TestClient(app)
+        self.client = self.context.__enter__()
+
+    def tearDown(self):
+        self.context.__exit__(None, None, None)
+        for key in ('MONKEY_BOT_DB', 'MONKEY_BOT_API_TOKEN', 'MONKEY_BOT_ALLOW_SIGNUP'):
+            os.environ.pop(key, None)
+        self.temp.cleanup()
+
+    def register(self, email='player@example.test'):
+        return self.client.post('/api/auth/register', json={
+            'email': email,
+            'password': 'a-long-test-password-123',
+            'workspace_name': 'My Ant Legion Team',
+        })
+
+    def test_registration_creates_player_workspace_and_owner_membership(self):
+        response = self.register()
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body['user']['email'], 'player@example.test')
+        self.assertEqual(body['workspace']['name'], 'My Ant Legion Team')
+        self.assertEqual(body['workspace']['role'], 'owner')
+        self.assertTrue(body['access_token'].startswith('mbu_'))
+        player = self.client.get('/api/users/me', headers={
+            'Authorization': 'Bearer ' + body['access_token']
+        })
+        self.assertEqual(player.status_code, 200)
+        self.assertEqual(player.json()['workspaces'][0]['role'], 'owner')
+
+    def test_registration_is_disabled_by_default(self):
+        os.environ['MONKEY_BOT_ALLOW_SIGNUP'] = 'false'
+        response = self.register()
+        self.assertEqual(response.status_code, 403)
+
+    def test_registration_rejects_short_password(self):
+        response = self.client.post('/api/auth/register', json={
+            'email': 'weak@example.test', 'password': 'short',
+            'workspace_name': 'Weak Workspace',
+        })
+        self.assertEqual(response.status_code, 422)
+
+    def test_duplicate_email_is_rejected_case_insensitively(self):
+        self.assertEqual(self.register().status_code, 201)
+        duplicate = self.register('PLAYER@example.test')
+        self.assertEqual(duplicate.status_code, 409)
+
+    def test_login_issues_a_new_player_token(self):
+        self.assertEqual(self.register().status_code, 201)
+        login = self.client.post('/api/auth/login', json={
+            'email': 'PLAYER@example.test',
+            'password': 'a-long-test-password-123',
+        })
+        self.assertEqual(login.status_code, 200)
+        token = login.json()['access_token']
+        me = self.client.get('/api/users/me', headers={'Authorization': 'Bearer ' + token})
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()['user']['email'], 'player@example.test')
+
+    def test_login_rejects_wrong_password_without_disclosing_user_existence(self):
+        self.assertEqual(self.register().status_code, 201)
+        wrong = self.client.post('/api/auth/login', json={
+            'email': 'player@example.test', 'password': 'wrong-password',
+        })
+        missing = self.client.post('/api/auth/login', json={
+            'email': 'missing@example.test', 'password': 'wrong-password',
+        })
+        self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(missing.status_code, 401)
+        self.assertEqual(wrong.json(), missing.json())
+
+    def test_player_token_cannot_read_global_fleet_data_before_workspace_isolation(self):
+        registration = self.register().json()
+        response = self.client.get('/api/accounts', headers={
+            'Authorization': 'Bearer ' + registration['access_token']
+        })
+        self.assertEqual(response.status_code, 403)
+
+    def test_logout_revokes_the_player_token(self):
+        registration = self.register().json()
+        headers = {'Authorization': 'Bearer ' + registration['access_token']}
+        logged_out = self.client.post('/api/auth/logout', headers=headers)
+        self.assertEqual(logged_out.status_code, 200)
+        rejected = self.client.get('/api/users/me', headers=headers)
+        self.assertEqual(rejected.status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()
