@@ -71,6 +71,7 @@ The command prints a JSON summary. Configure the scheduler only after the databa
 - `POST /api/assignments` (requires an active account and online instance), `GET /api/assignments`, `POST /api/assignments/{assignment_id}/release`, and `GET /api/assignments/history` (optional `limit`, 1–500)
 - `POST /api/activity` and `GET /api/activity` (optional `account_id`, `limit` query parameters)
 - `GET /api/activity/summary` (optional `account_id` query parameter)
+- `GET /api/runtime/scheduler` (fleet profile/host status) and `GET /api/runtime/capacity-estimate` (query parameters: `platform`, `cpu_slots`, `memory_mb`, `storage_mb`; returns a planning estimate from healthy matching hosts, not a performance guarantee)
 
 Activity types: `stamina`, `rally`, `event_points`, `upgrade`, and `note`.
 
