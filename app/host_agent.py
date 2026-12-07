@@ -63,6 +63,9 @@ class HostAgent:
                 self.worker.host_id, self._ownership_token,
                 self._ownership_ttl_seconds,
             ):
+                set_owner = getattr(self.worker.scheduler, "set_agent_ownership_token", None)
+                if callable(set_owner):
+                    set_owner(None)
                 return {
                     "host_id": self.worker.host_id,
                     "state": "ownership_held_elsewhere",
@@ -70,6 +73,12 @@ class HostAgent:
                     "renewals": [],
                     "dispatch": {"state": "skipped", "reason": "another host agent owns this host"},
                 }
+            # The coordinator checks this token on every subsequent
+            # guest-control request, preventing a stale process from acting
+            # after its ownership lease expires or is taken over.
+            set_owner = getattr(self.worker.scheduler, "set_agent_ownership_token", None)
+            if callable(set_owner):
+                set_owner(self._ownership_token)
         # A fresh probe can discover that a previously healthy host has become
         # blocked. Keep the heartbeat visible, renew already-owned guests, but
         # never recover or dispatch additional work on a blocked host.
