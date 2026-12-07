@@ -36,7 +36,12 @@ class RuntimeWorker:
                 f"{reason}; guest stop failed: {type(exc).__name__}",
             )
             return "stop_failed_quarantined"
-        self.scheduler.release(instance_id, token, reason, host_id=self.host_id)
+        # A clean shutdown is terminal; startup/health failures that were
+        # successfully stopped may be retried from the queue.
+        release_error = None if success_state == "stopped" else reason
+        self.scheduler.release(
+            instance_id, token, release_error, host_id=self.host_id,
+        )
         return success_state
 
     def _finish_startup(self, instance_id: str, token: str) -> dict[str, str]:
