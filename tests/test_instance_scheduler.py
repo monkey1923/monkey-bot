@@ -40,6 +40,58 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["states"]["starting"], 160)
         self.assertEqual(snapshot["states"]["queued"], 340)
 
+    def test_scheduler_fairly_interleaves_workspaces(self):
+        self.scheduler.register_host(
+            HostCapacity("fair-host", "android", 16, 16384, 10000, 6)
+        )
+        for index in range(3):
+            self.scheduler.enqueue(
+                f"alpha-{index}", "android", workspace_id="workspace-alpha"
+            )
+            self.scheduler.enqueue(
+                f"beta-{index}", "android", workspace_id="workspace-beta"
+            )
+
+        assignments = self.scheduler.schedule(limit=6, host_id="fair-host")
+        ordered_ids = [item["instance_id"] for item in assignments]
+        self.assertEqual(ordered_ids, [
+            "alpha-0", "beta-0", "alpha-1", "beta-1", "alpha-2", "beta-2"
+        ])
+
+    def test_existing_scheduler_database_gets_workspace_column_additively(self):
+        import sqlite3
+
+        legacy_db = Path(self.tempdir.name) / "legacy-scheduler.sqlite3"
+        with sqlite3.connect(legacy_db) as db:
+            db.execute("""
+                CREATE TABLE instance_profiles (
+                    instance_id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    cpu_slots INTEGER NOT NULL,
+                    memory_mb INTEGER NOT NULL,
+                    storage_mb INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    host_id TEXT,
+                    lease_token TEXT,
+                    lease_expires REAL,
+                    updated_at REAL NOT NULL,
+                    last_error TEXT
+                )
+            """)
+            db.execute("""
+                INSERT INTO instance_profiles
+                (instance_id,platform,cpu_slots,memory_mb,storage_mb,state,updated_at)
+                VALUES ('legacy-profile','android',1,1024,0,'queued',1)
+            """)
+
+        migrated = InstanceScheduler(legacy_db, clock=self.clock)
+        with migrated._connect() as db:
+            row = db.execute(
+                "SELECT workspace_id FROM instance_profiles WHERE instance_id='legacy-profile'"
+            ).fetchone()
+        self.assertEqual(row["workspace_id"], "default")
+        self.assertEqual(migrated.snapshot()["queued_profiles"], 1)
+
     def test_total_capacity_is_capped_at_500_and_reported(self):
         for index in range(500):
             self.scheduler.enqueue(f"capacity-{index:03}", "android")
