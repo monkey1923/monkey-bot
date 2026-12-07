@@ -116,6 +116,25 @@ The script prompts for the enrollment code and creates `~/.config/monkey-bot/hos
 
 The host agent can read that file directly, so there is no need to export the raw token manually. Start it with `MONKEY_BOT_HOST_TOKEN_FILE=~/.config/monkey-bot/host-token.env python scripts/run_host_agent.py --config config/host-agent.example.json`, or set `host_token_file` in the host configuration. The agent rejects symlinks and token files readable by group/other users. An explicitly set `MONKEY_BOT_HOST_TOKEN` environment variable takes precedence.
 
+### Install the Android runtime host agent as a systemd service
+
+After enrolling the host and editing a dedicated host configuration with its real `host_id`, `coordinator_url`, SDK paths, and resource settings, install the runtime agent service:
+
+```bash
+sudo bash scripts/install_runtime_host_service.sh
+```
+
+Optional arguments: `--config /absolute/path/to/host-config.json` and `--python /absolute/path/to/python`. The installer uses the repository's `.venv/bin/python` when present, otherwise `python3`. It refuses to run the agent as root, installs a systemd unit for the invoking user, enables start-at-boot, restarts after process failures, and sends SIGTERM for graceful shutdown. The service reads the private enrollment token file directly; it does not place the token in the unit file. Keep the host's Android SDK and AVD data accessible to the service user.
+
+Check service health and logs:
+
+```bash
+sudo systemctl status monkey-bot-runtime-host
+sudo journalctl -u monkey-bot-runtime-host -f
+```
+
+This installer manages the Linux process only. It does not install systemd, provision Android/KVM, create an emulator image, or prove that a guest can boot. A service showing `active` means the agent process is running; verify the coordinator's host readiness and a real guest boot separately. To stop and disable it, run `sudo systemctl disable --now monkey-bot-runtime-host`.
+
 ## Host heartbeat agent (Linux prototype)
 
 A small Python check-in client is available at `scripts/instance_heartbeat.py`. It reports host-side instance health only; it does not automate or interact with the game. It requires Python 3.10+ and the standard library.
