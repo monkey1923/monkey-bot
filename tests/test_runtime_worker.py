@@ -179,6 +179,31 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(snapshot["states"].get("queued", 0), 0)
         self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
 
+    def test_recovery_continues_after_one_guest_probe_errors(self):
+        self.scheduler.enqueue("nest-b", "android", 1, 512, 100)
+        adapter = FakeAdapter()
+        original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(original.run_once()["state"], "running")
+        self.assertEqual(original.run_once()["state"], "running")
+
+        class PartiallyUninspectableAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                if instance_id == "nest-a":
+                    raise RuntimeError("adb transport unavailable for nest-a")
+                return instance_id == "nest-b"
+
+        restarted = RuntimeWorker(
+            self.scheduler, PartiallyUninspectableAdapter(), "host-a", "android"
+        )
+        recovered = restarted.recover_owned_leases()
+        by_id = {item["instance_id"]: item["state"] for item in recovered}
+        self.assertEqual(by_id, {"nest-a": "blocked", "nest-b": "reattached"})
+        self.assertFalse(restarted.is_active("nest-a"))
+        self.assertTrue(restarted.is_active("nest-b"))
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["running"], 2)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+
     def test_recovery_requeues_lease_when_guest_process_is_absent(self):
         adapter = FakeAdapter()
         original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
