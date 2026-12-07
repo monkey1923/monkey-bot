@@ -357,6 +357,19 @@ class InstanceScheduler:
             current = self.clock()
             for row in hosts:
                 item = dict(row)
+                usage = db.execute("""
+                    SELECT COALESCE(SUM(cpu_slots),0) cpu_used,
+                           COALESCE(SUM(memory_mb),0) memory_used,
+                           COALESCE(SUM(storage_mb),0) storage_used,
+                           COUNT(*) instances_used
+                    FROM instance_profiles
+                    WHERE host_id=? AND state IN (?, ?, ?, ?)
+                """, (item["host_id"], *ACTIVE_STATES)).fetchone()
+                item.update(dict(usage))
+                item["cpu_available"] = max(0, item["cpu_slots"] - item["cpu_used"])
+                item["memory_available_mb"] = max(0, item["memory_mb"] - item["memory_used"])
+                item["storage_available_mb"] = max(0, item["storage_mb"] - item["storage_used"])
+                item["instance_slots_available"] = max(0, item["max_instances"] - item["instances_used"])
                 age = max(0, current - item["last_seen"])
                 item["heartbeat_age_seconds"] = int(age)
                 item["health"] = (
