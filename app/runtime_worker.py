@@ -180,7 +180,10 @@ class RuntimeWorker:
         outcomes = []
         for instance_id, token in list(self._starting_leases.items()):
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
-                outcomes.append({"instance_id": instance_id, "state": "renewed"})
+                renewed = {"instance_id": instance_id, "state": "renewed"}
+                if health_record_error:
+                    renewed["health_record_error"] = health_record_error
+                outcomes.append(renewed)
                 continue
             stop_error = None
             try:
@@ -212,6 +215,17 @@ class RuntimeWorker:
             )
             probe_name = "health" if callable(detailed_probe) or callable(health_probe) else "process"
             record_health = getattr(self.scheduler, "record_guest_health", None)
+            health_record_error = None
+            def save_health(status, detail=None):
+                nonlocal health_record_error
+                if not callable(record_health):
+                    return
+                try:
+                    record_health(instance_id, status, detail)
+                except Exception as exc:
+                    # Persistence trouble must not be mistaken for a failed Android
+                    # probe or prevent lease maintenance for this or later guests.
+                    health_record_error = type(exc).__name__
             if callable(probe):
                 try:
                     probe_result = probe(instance_id)
@@ -223,18 +237,16 @@ class RuntimeWorker:
                         health_state = "healthy" if guest_ok else (
                             "unresponsive" if probe_name == "health" else "process_absent"
                         )
-                    if callable(record_health):
-                        detail = None if guest_ok else {
-                            "process_absent": "Emulator process is not running",
-                            "adb_unavailable": "ADB executable or serial mapping is unavailable",
-                            "adb_unresponsive": "ADB shell command failed or timed out",
-                            "android_not_booted": "Android boot-complete property is not set",
-                            "unresponsive": "Android shell did not return the expected boot response",
-                        }.get(health_state, "Runtime health check failed")
-                        record_health(instance_id, health_state, detail)
+                    detail = None if guest_ok else {
+                        "process_absent": "Emulator process is not running",
+                        "adb_unavailable": "ADB executable or serial mapping is unavailable",
+                        "adb_unresponsive": "ADB shell command failed or timed out",
+                        "android_not_booted": "Android boot-complete property is not set",
+                        "unresponsive": "Android shell did not return the expected boot response",
+                    }.get(health_state, "Runtime health check failed")
+                    save_health(health_state, detail)
                 except Exception as exc:
-                    if callable(record_health):
-                        record_health(instance_id, "adb_unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
+                    save_health("adb_unresponsive", f"{probe_name} probe raised {type(exc).__name__}")
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
