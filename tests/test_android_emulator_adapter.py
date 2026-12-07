@@ -58,6 +58,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=Path(self.tempdir.name) / "pid-reuse-locks",
         )
+        adapter.ownership_dir.mkdir(parents=True, exist_ok=True)
         handle = adapter._ownership_path("Test_Device").open("w+", encoding="utf-8")
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         handle.write(json.dumps({"instance_id": "nest-1", "pid": 4321, "start_ticks": 100}) + "\n")
