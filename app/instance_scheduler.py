@@ -80,6 +80,13 @@ class InstanceScheduler:
                     updated_at REAL NOT NULL,
                     FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS runtime_host_agent_ownership (
+                    host_id TEXT PRIMARY KEY,
+                    owner_token TEXT NOT NULL,
+                    lease_expires REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY(host_id) REFERENCES runtime_hosts(host_id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS instance_profiles (
                     instance_id TEXT PRIMARY KEY,
                     platform TEXT NOT NULL,
@@ -190,6 +197,70 @@ class InstanceScheduler:
                 (self.clock(), host_id),
             )
             return cur.rowcount == 1
+
+    def acquire_host_agent_ownership(
+        self, host_id: str, owner_token: str, ttl_seconds: int = 30,
+    ) -> bool:
+        """Atomically acquire or renew one host's exclusive agent-process lease."""
+        self._validate_id(host_id, "host_id")
+        self._validate_id(owner_token, "owner_token")
+        if ttl_seconds < 1:
+            raise ValueError("ownership ttl must be positive")
+        now = self.clock()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            host = db.execute(
+                "SELECT 1 FROM runtime_hosts WHERE host_id=? AND enabled=1",
+                (host_id,),
+            ).fetchone()
+            if host is None:
+                db.rollback()
+                return False
+            current = db.execute(
+                "SELECT owner_token,lease_expires FROM runtime_host_agent_ownership WHERE host_id=?",
+                (host_id,),
+            ).fetchone()
+            if current and current["owner_token"] != owner_token and current["lease_expires"] > now:
+                db.rollback()
+                return False
+            db.execute("""
+                INSERT INTO runtime_host_agent_ownership(host_id,owner_token,lease_expires,updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(host_id) DO UPDATE SET
+                  owner_token=excluded.owner_token,
+                  lease_expires=excluded.lease_expires,
+                  updated_at=excluded.updated_at
+            """, (host_id, owner_token, now + ttl_seconds, now))
+            db.commit()
+            return True
+
+    def renew_host_agent_ownership(
+        self, host_id: str, owner_token: str, ttl_seconds: int = 30,
+    ) -> bool:
+        """Renew only a still-live ownership lease held by this agent process."""
+        self._validate_id(host_id, "host_id")
+        self._validate_id(owner_token, "owner_token")
+        if ttl_seconds < 1:
+            raise ValueError("ownership ttl must be positive")
+        now = self.clock()
+        with self._connect() as db:
+            cursor = db.execute("""
+                UPDATE runtime_host_agent_ownership
+                SET lease_expires=?, updated_at=?
+                WHERE host_id=? AND owner_token=? AND lease_expires>?
+            """, (now + ttl_seconds, now, host_id, owner_token, now))
+            return cursor.rowcount == 1
+
+    def release_host_agent_ownership(self, host_id: str, owner_token: str) -> bool:
+        """Release ownership only when the caller still owns the host lease."""
+        self._validate_id(host_id, "host_id")
+        self._validate_id(owner_token, "owner_token")
+        with self._connect() as db:
+            cursor = db.execute(
+                "DELETE FROM runtime_host_agent_ownership WHERE host_id=? AND owner_token=?",
+                (host_id, owner_token),
+            )
+            return cursor.rowcount == 1
 
     def set_workspace_limits(
         self, workspace_id: str, max_profiles: int | None = None,
