@@ -45,6 +45,17 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
+    destination = Path(args.secret_file).expanduser()
+    if destination.exists() or destination.is_symlink():
+        print(f"Refusing to overwrite existing secret file: {destination}", file=sys.stderr)
+        return 1
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(destination.parent, 0o700)
+    except OSError as exc:
+        print(f"Could not prepare private secret directory: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
     code = getpass.getpass("One-time enrollment code: ").strip()
     if len(code) < 20:
         print("Enrollment code is too short.", file=sys.stderr)
@@ -71,10 +82,7 @@ def main() -> int:
         print("Coordinator returned an invalid enrollment response.", file=sys.stderr)
         return 1
 
-    destination = Path(args.secret_file).expanduser()
-    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        os.chmod(destination.parent, 0o700)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
@@ -84,7 +92,7 @@ def main() -> int:
         os.chmod(destination, stat.S_IRUSR | stat.S_IWUSR)
     except FileExistsError:
         print(f"Refusing to overwrite existing secret file: {destination}", file=sys.stderr)
-        print("Choose another --secret-file path; the enrollment code has already been consumed.", file=sys.stderr)
+        print("The enrollment code has already been consumed; ask an administrator to issue a replacement.", file=sys.stderr)
         return 1
     except OSError as exc:
         print(f"Could not securely save host token: {type(exc).__name__}", file=sys.stderr)
