@@ -173,7 +173,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             process_dir = proc_root / str(pid)
             process_dir.mkdir(parents=True)
             (process_dir / "cmdline").write_bytes(
-                b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+                b"/opt/android/emulator\0-avd\0Test_Device\0"
             )
         ownership = Path(self.tempdir.name) / "duplicate-ownership"
         ownership.mkdir()
@@ -188,7 +188,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             ownership_dir=ownership,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             with self.assertRaisesRegex(RuntimeError, "multiple matching emulator processes"):
                 adapter.start("nest-1")
         self.assertNotIn("nest-1", adapter._ownership_fds)
