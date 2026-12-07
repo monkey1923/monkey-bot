@@ -204,15 +204,39 @@ class AndroidEmulatorAdapter:
                     raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
                 command.extend(["-port", str(port)])
             command.extend(self.extra_args)
+            process = None
             try:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.DEVNULL, start_new_session=True,
                                            env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
                 self._processes[instance_id] = process
                 self._record_avd_pid(instance_id, avd_name, process.pid)
-            except Exception:
-                self._release_avd_claim(instance_id, avd_name)
-                raise
+            except Exception as start_error:
+                if process is None:
+                    self._release_avd_claim(instance_id, avd_name)
+                    raise
+                # Popen succeeded but ownership metadata may have failed. Do not
+                # drop the lock while a newly spawned emulator could still run.
+                stopped = process.poll() is not None
+                if not stopped:
+                    try:
+                        process.terminate()
+                        process.wait(timeout=10)
+                    except Exception:
+                        try:
+                            process.kill()
+                            process.wait(timeout=5)
+                        except Exception:
+                            pass
+                    stopped = process.poll() is not None
+                if stopped:
+                    self._processes.pop(instance_id, None)
+                    self._release_avd_claim(instance_id, avd_name)
+                    raise
+                raise RuntimeError(
+                    f"Could not record emulator ownership for {instance_id}; "
+                    "process may still be running and AVD ownership remains reserved"
+                ) from start_error
 
     def is_process_running(self, instance_id: str) -> bool:
         process = self._processes.get(instance_id)
