@@ -34,6 +34,25 @@ class RegistryTests(unittest.TestCase):
         response = TestClient(app, headers={'Authorization': 'Bearer wrong'}).get('/api/accounts')
         self.assertEqual(response.status_code, 401)
 
+    def test_operator_profile_controls_require_admin_and_update_queue(self):
+        scheduler = main_module.get_scheduler()
+        scheduler.enqueue('operator-profile', 'android')
+        paused = self.client.post('/api/runtime/profiles/operator-profile/pause')
+        self.assertEqual(paused.status_code, 200)
+        guest = next(g for g in self.client.get('/api/runtime/scheduler').json()['guest_statuses']
+                     if g['instance_id'] == 'operator-profile')
+        self.assertTrue(guest['paused'])
+        self.assertEqual(
+            TestClient(app).post('/api/runtime/profiles/operator-profile/resume').status_code,
+            401,
+        )
+        resumed = self.client.post('/api/runtime/profiles/operator-profile/resume')
+        self.assertEqual(resumed.status_code, 200)
+        self.assertFalse(next(
+            g for g in self.client.get('/api/runtime/scheduler').json()['guest_statuses']
+            if g['instance_id'] == 'operator-profile'
+        )['paused'])
+
     def test_runtime_host_token_is_scoped_to_its_host(self):
         issued = self.client.post('/api/runtime/hosts/host-a/credential')
         self.assertEqual(issued.status_code, 200)
