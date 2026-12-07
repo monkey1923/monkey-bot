@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from app.instance_scheduler import HostCapacity
-from scripts.run_host_agent import register_blocked_host
+from scripts.run_host_agent import register_blocked_host, runtime_capacity_is_schedulable
 
 
 class HostRuntimeScriptSyntaxTests(unittest.TestCase):
@@ -14,6 +14,25 @@ class HostRuntimeScriptSyntaxTests(unittest.TestCase):
     def test_android_runtime_checker_compiles(self):
         source = Path("scripts/check_android_runtime.py").read_text(encoding="utf-8")
         compile(source, "scripts/check_android_runtime.py", "exec")
+
+
+    def test_runtime_launch_requires_ready_capacity_and_positive_guest_limit(self):
+        ready = HostCapacity(
+            "host-test", "android", 4, 4096, 8192, 2,
+            readiness_status="ready",
+        )
+        blocked = HostCapacity(
+            "host-test", "android", 0, 0, 0, 0,
+            readiness_status="blocked",
+            readiness_blockers=("KVM is unavailable",),
+        )
+        zero_slots = HostCapacity(
+            "host-test", "android", 4, 4096, 8192, 0,
+            readiness_status="ready",
+        )
+        self.assertTrue(runtime_capacity_is_schedulable(ready))
+        self.assertFalse(runtime_capacity_is_schedulable(blocked))
+        self.assertFalse(runtime_capacity_is_schedulable(zero_slots))
 
     def test_blocked_registration_zeros_every_schedulable_resource(self):
         class Scheduler:
