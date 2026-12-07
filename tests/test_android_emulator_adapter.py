@@ -183,6 +183,33 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
                 adapter.stop("nest-1")
         self.assertNotIn("nest-1", adapter._ownership_fds)
 
+    def test_stop_keeps_ownership_when_external_process_survives_kill(self):
+        proc_root = Path(self.tempdir.name) / "proc-stop"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
+        )
+        ownership = Path(self.tempdir.name) / "stop-ownership"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4321}), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch("app.android_emulator_adapter.os.kill") as kill, \\
+             patch("app.android_emulator_adapter.time.monotonic", side_effect=[0, 6]):
+            with self.assertRaisesRegex(RuntimeError, "ownership remains reserved"):
+                adapter.stop("nest-1")
+        self.assertEqual(json.loads(lock_path.read_text(encoding="utf-8"))["instance_id"], "nest-1")
+        self.assertIn(signal.SIGKILL, [call.args[1] for call in kill.call_args_list])
+        self.assertIn("nest-1", adapter._ownership_fds)
+
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
