@@ -28,6 +28,9 @@ class FakeAdapter:
     def stop(self, instance_id):
         self.stopped.append(instance_id)
 
+    def is_process_running(self, instance_id):
+        return instance_id in self.started and instance_id not in self.stopped
+
 
 class RuntimeWorkerTests(unittest.TestCase):
     def setUp(self):
