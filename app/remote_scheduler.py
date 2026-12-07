@@ -65,6 +65,8 @@ class RemoteScheduler:
             "host_id": capacity.host_id, "platform": capacity.platform,
             "cpu_slots": capacity.cpu_slots, "memory_mb": capacity.memory_mb,
             "storage_mb": capacity.storage_mb, "max_instances": capacity.max_instances,
+            "readiness_status": capacity.readiness_status,
+            "readiness_blockers": list(capacity.readiness_blockers),
         })
 
     def heartbeat(self, host_id: str) -> bool:
