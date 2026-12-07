@@ -172,12 +172,12 @@ class RuntimeWorkerTests(unittest.TestCase):
 
         restarted = RuntimeWorker(self.scheduler, UninspectableAdapter(), "host-a", "android")
         recovered = restarted.recover_owned_leases()
-        self.assertEqual(recovered[0]["state"], "blocked")
+        self.assertEqual(recovered[0]["state"], "quarantined")
         self.assertIn("process inspection failed", recovered[0]["reason"])
         snapshot = self.scheduler.snapshot()
-        self.assertEqual(snapshot["states"]["running"], 1)
+        self.assertEqual(snapshot["states"].get("running", 0), 0)
         self.assertEqual(snapshot["states"].get("queued", 0), 0)
-        self.assertEqual(snapshot["states"].get("orphaned", 0), 0)
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
 
     def test_recovery_continues_after_one_guest_probe_errors(self):
         self.scheduler.enqueue("nest-b", "android", 1, 512, 100)
@@ -197,11 +197,12 @@ class RuntimeWorkerTests(unittest.TestCase):
         )
         recovered = restarted.recover_owned_leases()
         by_id = {item["instance_id"]: item["state"] for item in recovered}
-        self.assertEqual(by_id, {"nest-a": "blocked", "nest-b": "reattached"})
+        self.assertEqual(by_id, {"nest-a": "quarantined", "nest-b": "reattached"})
         self.assertFalse(restarted.is_active("nest-a"))
         self.assertTrue(restarted.is_active("nest-b"))
         snapshot = self.scheduler.snapshot()
-        self.assertEqual(snapshot["states"]["running"], 2)
+        self.assertEqual(snapshot["states"]["running"], 1)
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
         self.assertEqual(snapshot["states"].get("queued", 0), 0)
 
     def test_recovery_requeues_lease_when_guest_process_is_absent(self):
