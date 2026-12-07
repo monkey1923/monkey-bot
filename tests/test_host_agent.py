@@ -133,6 +133,8 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(resumed["dispatch"]["state"], "running")
 
     def test_quarantined_recovery_guest_does_not_block_other_profiles(self):
+        self.scheduler.register_host(self.capacity)
+        self.scheduler.heartbeat("host-1")
         first = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         self.assertEqual(first.run_once()["state"], "running")
         self.scheduler.enqueue("nest-2", "android", 1, 512, 100)
