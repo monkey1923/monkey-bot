@@ -334,6 +334,31 @@ def list_workspace_invites(workspace_id: str, request: Request):
     return [dict(row) for row in rows]
 
 
+@app.delete('/api/workspaces/{workspace_id}/invites/{invite_id}')
+def revoke_workspace_invite(workspace_id: str, invite_id: str, request: Request):
+    """Revoke a pending invite; only workspace owners and admins may do so."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        _require_workspace_role(db, workspace_id, user_id, ('owner', 'admin'))
+        invite = db.execute(
+            'SELECT id,accepted_at FROM workspace_invites WHERE id=? AND workspace_id=?',
+            (invite_id, workspace_id)
+        ).fetchone()
+        if not invite:
+            raise HTTPException(404, 'Invitation not found.')
+        if invite['accepted_at']:
+            raise HTTPException(409, 'An accepted invitation cannot be revoked.')
+        deleted = db.execute(
+            'DELETE FROM workspace_invites WHERE id=? AND workspace_id=? AND accepted_at IS NULL',
+            (invite_id, workspace_id)
+        )
+        if deleted.rowcount != 1:
+            raise HTTPException(409, 'Invitation is no longer pending.')
+    return {'invite_id': invite_id, 'revoked': True}
+
+
 @app.post('/api/auth/accept-invite')
 def accept_workspace_invite(payload: WorkspaceInviteAccept, request: Request):
     user_id = getattr(request.state, 'user_id', None)
