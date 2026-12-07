@@ -23,39 +23,50 @@ class RuntimeWorker:
         self._starting_leases: dict[str, str] = {}
         self._running_leases: dict[str, str] = {}
 
+    def _stop_and_resolve(
+        self, instance_id: str, token: str, reason: str,
+        success_state: str,
+    ) -> str:
+        """Release a guest only after stop succeeds; otherwise reserve it as orphaned."""
+        try:
+            self.adapter.stop(instance_id)
+        except Exception as exc:
+            self.scheduler.quarantine_lease(
+                instance_id, token, self.host_id,
+                f"{reason}; guest stop failed: {type(exc).__name__}",
+            )
+            return "stop_failed_quarantined"
+        self.scheduler.release(instance_id, token, reason, host_id=self.host_id)
+        return success_state
+
     def _finish_startup(self, instance_id: str, token: str) -> dict[str, str]:
         """Check readiness once per tick so startup never blocks lease renewal."""
         is_booted = getattr(self.adapter, "is_booted", None)
         try:
             ready = not callable(is_booted) or bool(is_booted(instance_id))
         except Exception as exc:
-            try:
-                self.adapter.stop(instance_id)
-            finally:
-                self.scheduler.release(instance_id, token,
-                                       f"boot probe failed: {type(exc).__name__}",
-                                       host_id=self.host_id)
-                self._starting_leases.pop(instance_id, None)
-            return {"instance_id": instance_id, "state": "boot_probe_failed"}
+            state = self._stop_and_resolve(
+                instance_id, token, f"boot probe failed: {type(exc).__name__}",
+                "boot_probe_failed",
+            )
+            self._starting_leases.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": state}
         if not ready:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 return {"instance_id": instance_id, "state": "booting"}
-            try:
-                self.adapter.stop(instance_id)
-            finally:
-                self.scheduler.release(instance_id, token, "startup lease renewal failed",
-                                       host_id=self.host_id)
-                self._starting_leases.pop(instance_id, None)
-            return {"instance_id": instance_id, "state": "lease_lost"}
+            state = self._stop_and_resolve(
+                instance_id, token, "startup lease renewal failed", "lease_lost",
+            )
+            self._starting_leases.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": state}
 
         if not self.scheduler.acknowledge_started(instance_id, token, host_id=self.host_id):
-            try:
-                self.adapter.stop(instance_id)
-            finally:
-                self.scheduler.release(instance_id, token, "lease expired before startup acknowledgement",
-                                       host_id=self.host_id)
-                self._starting_leases.pop(instance_id, None)
-            return {"instance_id": instance_id, "state": "lease_lost"}
+            state = self._stop_and_resolve(
+                instance_id, token, "lease expired before startup acknowledgement",
+                "lease_lost",
+            )
+            self._starting_leases.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": state}
         self._starting_leases.pop(instance_id, None)
         self._running_leases[instance_id] = token
         return {"instance_id": instance_id, "state": "running"}
@@ -136,12 +147,10 @@ class RuntimeWorker:
 
         # Adapters without a readiness probe retain the legacy start/ack contract.
         if not self.scheduler.acknowledge_started(instance_id, token, host_id=self.host_id):
-            try:
-                self.adapter.stop(instance_id)
-            finally:
-                self.scheduler.release(instance_id, token, "lease expired during launch",
-                                       host_id=self.host_id)
-            return {"state": "lease_lost", "instance_id": instance_id}
+            state = self._stop_and_resolve(
+                instance_id, token, "lease expired during launch", "lease_lost",
+            )
+            return {"state": state, "instance_id": instance_id}
         self._running_leases[instance_id] = token
         return {"state": "running", "instance_id": instance_id, "host_id": self.host_id}
 
@@ -245,10 +254,11 @@ class RuntimeWorker:
         stopped = []
         for leases in (self._starting_leases, self._running_leases):
             for instance_id, token in list(leases.items()):
-                try:
-                    self.adapter.stop(instance_id)
-                finally:
-                    self.scheduler.release(instance_id, token, host_id=self.host_id)
-                    leases.pop(instance_id, None)
+                state = self._stop_and_resolve(
+                    instance_id, token, "worker shutdown", "stopped",
+                )
+                leases.pop(instance_id, None)
+                if state == "stop_failed_quarantined":
+                    continue
                 stopped.append(instance_id)
         return stopped
