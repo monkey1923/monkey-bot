@@ -29,6 +29,8 @@ def probe_host(
     disk_per_guest_gb: float = 4.0,
 ) -> dict[str, object]:
     """Inspect host resources; estimates are conservative planning ceilings only."""
+    if memory_per_guest_gb <= 0 or disk_per_guest_gb <= 0:
+        raise ValueError("per-guest memory and disk assumptions must be positive")
     root = Path(workspace).expanduser()
     total_mem, available_mem = _memory_bytes()
     disk = shutil.disk_usage(root if root.exists() else Path.home())
@@ -39,6 +41,11 @@ def probe_host(
         candidate = sdk / "emulator" / "emulator"
         if candidate.is_file():
             emulator = str(candidate)
+    adb = shutil.which("adb")
+    if not adb:
+        candidate = sdk / "platform-tools" / "adb"
+        if candidate.is_file():
+            adb = str(candidate)
     avds: list[str] = []
     avd_error = None
     if emulator:
@@ -60,20 +67,39 @@ def probe_host(
     cpu_bound = max(0, cpu_count // 2)
     memory_bound = int(available_gb // memory_per_guest_gb) if memory_per_guest_gb > 0 else 0
     disk_bound = int(free_disk_gb // disk_per_guest_gb) if disk_per_guest_gb > 0 else 0
-    estimate = min(cpu_bound, memory_bound, disk_bound) if avds and emulator else 0
+    estimate = min(cpu_bound, memory_bound, disk_bound) if avds and emulator and adb else 0
     kvm_path = Path("/dev/kvm")
+    kvm_accessible = kvm_path.exists() and os.access(kvm_path, os.R_OK | os.W_OK)
+    readiness_blockers = []
+    if platform.system() != "Linux":
+        readiness_blockers.append("Android Emulator host agent currently requires Linux.")
+    if platform.machine().lower() not in {"x86_64", "amd64"}:
+        readiness_blockers.append("The supported hardware-accelerated host architecture is x86_64.")
+    if not emulator:
+        readiness_blockers.append("Android Emulator executable was not found.")
+    if not adb:
+        readiness_blockers.append("Android Debug Bridge (adb) was not found.")
+    if not avds:
+        readiness_blockers.append("No Android Virtual Devices were discovered.")
+    if not kvm_accessible:
+        readiness_blockers.append("KVM is not accessible; hardware acceleration is unavailable.")
     return {
         "platform": platform.platform(),
         "python": platform.python_version(),
+        "architecture": platform.machine(),
         "cpu_count": cpu_count,
         "memory_total_bytes": total_mem,
         "memory_available_bytes": available_mem,
         "disk_free_bytes": disk.free,
         "kvm_present": kvm_path.exists(),
-        "kvm_accessible": os.access(kvm_path, os.R_OK | os.W_OK) if kvm_path.exists() else False,
+        "kvm_accessible": kvm_accessible,
         "android_sdk_root": str(sdk),
         "emulator_path": emulator,
+        "adb_path": adb,
         "avds": avds,
+        "runtime_ready": not readiness_blockers,
+        "readiness_blockers": readiness_blockers,
+        "hardware_acceleration_ready": kvm_accessible,
         "avd_discovery_error": avd_error,
         "planning_assumptions": {
             "memory_per_guest_gb": memory_per_guest_gb,
