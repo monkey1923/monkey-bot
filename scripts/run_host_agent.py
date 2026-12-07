@@ -46,6 +46,11 @@ def find_avdmanager(sdk_root: str | Path | None) -> str | None:
     return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
 
 
+def runtime_capacity_is_schedulable(capacity) -> bool:
+    """Require a fully ready probe and at least one schedulable guest slot."""
+    return capacity.readiness_status == "ready" and capacity.max_instances > 0
+
+
 def register_blocked_host(scheduler, capacity, reason: str) -> None:
     """Publish a zero-capacity readiness failure without losing probe blockers."""
     blockers = list(capacity.readiness_blockers)
@@ -160,6 +165,14 @@ def main() -> int:
         storage_mb=min(initial_capacity.storage_mb, initial_ceiling * int(float(config.get("disk_per_guest_gb", 4.0)) * 1024)),
     )
     scheduler.register_host(initial_capacity)
+
+    # Do not attempt to launch guests on a host that failed any hard readiness
+    # gate (including KVM, architecture, RAM, or disk), even if binaries exist.
+    if not runtime_capacity_is_schedulable(initial_capacity):
+        reason = "; ".join(initial_capacity.readiness_blockers) or "Host readiness requirements are not satisfied"
+        register_blocked_host(scheduler, initial_capacity, reason)
+        print(f"Android runtime is blocked: {reason}", file=sys.stderr)
+        return 2
 
     adapter_status = {
         "available": bool(report.get("emulator_path") and adb_path
