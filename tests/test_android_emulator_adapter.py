@@ -193,6 +193,45 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
                 adapter.start("nest-1")
         self.assertNotIn("nest-1", adapter._ownership_fds)
 
+    def test_proc_scan_error_fails_closed_without_replacing_owner(self):
+        proc_root = Path(self.tempdir.name) / "proc-inaccessible"
+        proc_root.mkdir()
+        ownership = Path(self.tempdir.name) / "ownership-inaccessible"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        original = {"instance_id": "nest-1", "pid": 8765}
+        lock_path.write_text(json.dumps(original), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch.object(Path, "iterdir", side_effect=PermissionError("proc denied")):
+            with self.assertRaisesRegex(RuntimeError, "Cannot inspect /proc"):
+                adapter._claim_avd("nest-1", "Test_Device")
+        self.assertEqual(json.loads(lock_path.read_text(encoding="utf-8")), original)
+        self.assertNotIn("nest-1", adapter._ownership_fds)
+
+    def test_unreadable_process_cmdline_fails_closed(self):
+        proc_root = Path(self.tempdir.name) / "proc-unreadable"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        cmdline = process_dir / "cmdline"
+        cmdline.write_bytes(b"/opt/android/emulator\\0-avd\\0Test_Device\\0")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=Path(self.tempdir.name) / "ownership-unreadable",
+        )
+        with patch.object(Path, "read_bytes", side_effect=lambda self: (_ for _ in ()).throw(PermissionError("denied")) if self == cmdline else Path.read_bytes(self)):
+            with self.assertRaisesRegex(RuntimeError, "Cannot inspect process 4321"):
+                adapter._matching_pids("Test_Device")
+
     def test_same_profile_can_reattach_after_agent_restart(self):
         proc_root = Path(self.tempdir.name) / "proc"
         process_dir = proc_root / "4321"
