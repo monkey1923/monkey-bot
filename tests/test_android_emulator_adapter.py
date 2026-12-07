@@ -35,6 +35,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
+        process.pid = 1234
         popen.return_value = process
 
         self.adapter.start("nest-1")
@@ -50,6 +51,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
+        process.pid = 1234
         popen.return_value = process
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
@@ -68,6 +70,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
+        process.pid = 1234
         popen.return_value = process
 
         self.adapter.start("nest-1")
@@ -117,7 +120,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
-            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             with self.assertRaisesRegex(RuntimeError, "belongs to another profile"):
                 adapter.start("nest-2")
             popen.assert_not_called()
@@ -143,7 +146,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
-            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             adapter.start("nest-1")
             popen.assert_not_called()
             self.assertIn("nest-1", adapter._ownership_fds)
@@ -166,7 +169,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         with patch.object(adapter, "_matching_pids", return_value=[4321]), \
              patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
-            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             adapter.start("nest-1")
             popen.assert_not_called()
             with patch.object(adapter, "_claim_avd", side_effect=AssertionError("claim reacquired")), \
@@ -292,6 +295,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
+        process.pid = 1234
         popen.return_value = process
         self.adapter.start("nest-1")
 
