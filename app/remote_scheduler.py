@@ -81,8 +81,10 @@ class RemoteScheduler:
         })
 
     def schedule(self, limit: int = 1, host_id: str | None = None):
-        query = urlencode({"limit": limit, "host_id": host_id} if host_id else {"limit": limit})
-        result = self._request("POST", f"/api/runtime/schedule?{query}")
+        if not host_id:
+            raise ValueError("host_id is required for host-scoped work claiming")
+        query = urlencode({"limit": limit})
+        result = self._request("POST", f"/api/runtime/hosts/{host_id}/claim?{query}")
         return result.get("assignments", [])
 
     def acknowledge_started(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
