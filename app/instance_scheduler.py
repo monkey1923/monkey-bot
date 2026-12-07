@@ -489,13 +489,32 @@ class InstanceScheduler:
                     else "offline"
                 )
                 host_items.append(item)
-            orphaned_profiles = [
-                dict(row) for row in db.execute("""
-                    SELECT instance_id, host_id, platform, updated_at, last_error
-                    FROM instance_profiles WHERE state='orphaned'
-                    ORDER BY updated_at, instance_id
-                """).fetchall()
-            ]
+            orphaned_profiles = []
+            for row in db.execute("""
+                SELECT p.instance_id, p.host_id, p.platform, p.updated_at, p.last_error,
+                       h.last_seen AS former_host_last_seen, h.enabled AS former_host_enabled
+                FROM instance_profiles p
+                LEFT JOIN runtime_hosts h ON h.host_id=p.host_id
+                WHERE p.state='orphaned'
+                ORDER BY p.updated_at, p.instance_id
+            """).fetchall():
+                orphan = dict(row)
+                host_seen = orphan.pop("former_host_last_seen")
+                host_enabled = orphan.pop("former_host_enabled")
+                orphan["quarantine_age_seconds"] = max(
+                    0, int(current - float(orphan["updated_at"]))
+                )
+                if host_seen is None:
+                    orphan["former_host_health"] = "unknown"
+                    orphan["former_host_heartbeat_age_seconds"] = None
+                else:
+                    host_age = max(0, int(current - float(host_seen)))
+                    orphan["former_host_heartbeat_age_seconds"] = host_age
+                    orphan["former_host_health"] = (
+                        "online" if host_enabled and host_age <= self.heartbeat_timeout
+                        else "offline"
+                    )
+                orphaned_profiles.append(orphan)
             total = sum(counts.values())
             active = sum(counts.get(state, 0) for state in ACTIVE_STATES)
             return {
