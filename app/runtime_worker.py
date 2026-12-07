@@ -72,10 +72,17 @@ class RuntimeWorker:
 
     def _finish_startup(self, instance_id: str, token: str) -> dict[str, str]:
         """Check readiness once per tick so startup never blocks lease renewal."""
+        recovery = getattr(self.scheduler, "lease_recovery_state", None)
+        state = recovery(instance_id, token) if callable(recovery) else {}
+        persisted_started = state.get("startup_started_at")
         started_at = self._startup_started_at.setdefault(
-            instance_id, self._health_check_clock()
+            instance_id, float(persisted_started) if persisted_started is not None
+            else float(self.scheduler.clock())
         )
-        if self._health_check_clock() - started_at >= self.startup_timeout_seconds:
+        persist_start = getattr(self.scheduler, "set_lease_startup_time", None)
+        if callable(persist_start):
+            persist_start(instance_id, token, started_at)
+        if float(self.scheduler.clock()) - started_at >= self.startup_timeout_seconds:
             state = self._stop_and_resolve(
                 instance_id, token, "Android startup timed out", "startup_timeout",
             )
@@ -162,7 +169,12 @@ class RuntimeWorker:
                 continue
             if state == "starting":
                 self._starting_leases[instance_id] = token
-                self._startup_started_at[instance_id] = self._health_check_clock()
+                state_data = self.scheduler.lease_recovery_state(instance_id, token)
+                self._startup_started_at[instance_id] = (
+                    float(state_data["startup_started_at"])
+                    if state_data.get("startup_started_at") is not None
+                    else float(self.scheduler.clock())
+                )
                 outcome = self._finish_startup(instance_id, token)
                 outcomes.append({"instance_id": instance_id, "state": outcome["state"]})
             elif state == "running":
@@ -203,7 +215,10 @@ class RuntimeWorker:
         is_booted = getattr(self.adapter, "is_booted", None)
         if callable(is_booted):
             self._starting_leases[instance_id] = token
-            self._startup_started_at[instance_id] = self._health_check_clock()
+            self._startup_started_at[instance_id] = float(self.scheduler.clock())
+            persist_start = getattr(self.scheduler, "set_lease_startup_time", None)
+            if callable(persist_start):
+                persist_start(instance_id, token, self._startup_started_at[instance_id])
             return self._finish_startup(instance_id, token)
 
         # Adapters without a readiness probe retain the legacy start/ack contract.
@@ -219,10 +234,14 @@ class RuntimeWorker:
         """Renew startup leases without advancing boot probes while readiness is blocked."""
         outcomes = []
         for instance_id, token in list(self._starting_leases.items()):
+            recovery = getattr(self.scheduler, "lease_recovery_state", None)
+            state_data = recovery(instance_id, token) if callable(recovery) else {}
             started_at = self._startup_started_at.setdefault(
-                instance_id, self._health_check_clock()
+                instance_id, float(state_data.get("startup_started_at")
+                    if state_data.get("startup_started_at") is not None
+                    else self.scheduler.clock())
             )
-            if self._health_check_clock() - started_at >= self.startup_timeout_seconds:
+            if float(self.scheduler.clock()) - started_at >= self.startup_timeout_seconds:
                 state = self._stop_and_resolve(
                     instance_id, token, "Android startup timed out", "startup_timeout",
                 )
@@ -380,9 +399,17 @@ class RuntimeWorker:
                         continue
                     # Count before touching the process so an interrupted restart
                     # cannot create an unbounded retry loop in this worker.
-                    self._restart_attempts[instance_id] = (
-                        self._restart_attempts.get(instance_id, 0) + 1
-                    )
+                    record_restart = getattr(self.scheduler, "record_lease_restart", None)
+                    if callable(record_restart):
+                        attempts = record_restart(instance_id, token)
+                        if attempts < 1:
+                            outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
+                            continue
+                        self._restart_attempts[instance_id] = attempts
+                    else:
+                        self._restart_attempts[instance_id] = (
+                            self._restart_attempts.get(instance_id, 0) + 1
+                        )
                     try:
                         self.adapter.stop(instance_id)
                         self.adapter.start(instance_id)
