@@ -232,6 +232,22 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Cannot inspect process 4321"):
                 adapter._matching_pids("Test_Device")
 
+    def test_process_exit_during_proc_scan_is_treated_as_vanished(self):
+        proc_root = Path(self.tempdir.name) / "proc-race"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        cmdline = process_dir / "cmdline"
+        cmdline.write_bytes(b"/opt/android/emulator\\0-avd\\0Test_Device\\0")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=Path(self.tempdir.name) / "ownership-race",
+        )
+        with patch.object(Path, "read_bytes", side_effect=FileNotFoundError("process exited")):
+            self.assertEqual(adapter._matching_pids("Test_Device"), [])
+
     def test_stop_does_not_signal_when_process_table_is_unreadable(self):
         proc_root = Path(self.tempdir.name) / "proc-stop-inaccessible"
         proc_root.mkdir()
