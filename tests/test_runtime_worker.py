@@ -471,5 +471,26 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertTrue(worker.is_active("nest-a"))
         self.assertEqual(adapter.stopped, [])
 
+
+    def test_reported_adb_unresponsive_uses_same_grace_threshold(self):
+        class UnresponsiveAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                return "adb_unresponsive"
+
+        adapter = UnresponsiveAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=3,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        for expected in ("temporarily_unresponsive", "temporarily_unresponsive",
+                         "health_probe_failed"):
+            self.assertEqual(worker.maintain_running()[0]["state"], expected)
+            self.clock.value += 1
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
 if __name__ == "__main__":
     unittest.main()
