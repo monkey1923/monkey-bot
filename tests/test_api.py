@@ -34,6 +34,15 @@ class RegistryTests(unittest.TestCase):
         response = TestClient(app, headers={'Authorization': 'Bearer wrong'}).get('/api/accounts')
         self.assertEqual(response.status_code, 401)
 
+    def test_runtime_schedule_batch_limit_uses_configured_active_ceiling(self):
+        scheduler = main_module.get_scheduler()
+        self.assertGreaterEqual(scheduler.active_limit, 500)
+        accepted = self.client.post('/api/runtime/schedule', params={'limit': 500})
+        self.assertEqual(accepted.status_code, 200)
+        too_large = self.client.post('/api/runtime/schedule', params={'limit': 501})
+        self.assertEqual(too_large.status_code, 422)
+        self.assertIn('500', too_large.json()['detail'])
+
     def test_operator_profile_controls_require_admin_and_update_queue(self):
         scheduler = main_module.get_scheduler()
         scheduler.enqueue('operator-profile', 'android')
