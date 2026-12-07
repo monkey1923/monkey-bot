@@ -94,16 +94,25 @@ class AndroidEmulatorAdapter:
         matches: list[int] = []
         try:
             entries = list(self.proc_root.iterdir())
-        except OSError:
-            return matches
+        except OSError as exc:
+            raise RuntimeError("Cannot inspect /proc; refusing to assume no emulator process exists") from exc
         for entry in entries:
             if not entry.name.isdigit():
                 continue
             try:
                 raw = (entry / "cmdline").read_bytes()
                 argv = [part.decode("utf-8", errors="replace") for part in raw.split(bytes([0])) if part]
-            except OSError:
+            except FileNotFoundError:
+                # The process exited while /proc was being scanned.
                 continue
+            except PermissionError as exc:
+                raise RuntimeError(
+                    f"Cannot inspect process {entry.name}; emulator ownership is uncertain"
+                ) from exc
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Cannot inspect process {entry.name}; emulator ownership is uncertain"
+                ) from exc
             if not argv or Path(argv[0]).name not in {"emulator", "emulator64-arm", "emulator64-x86"}:
                 continue
             if any(argv[index] == "-avd" and argv[index + 1] == avd_name for index in range(len(argv) - 1)):
