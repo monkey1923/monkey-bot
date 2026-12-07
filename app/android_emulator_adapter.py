@@ -254,10 +254,41 @@ class AndroidEmulatorAdapter:
                 ) from start_error
 
     def is_process_running(self, instance_id: str) -> bool:
+        """Report only guests whose process is positively owned by this profile."""
         process = self._processes.get(instance_id)
         if process is not None and process.poll() is None:
+            if instance_id not in self._ownership_fds:
+                raise RuntimeError(
+                    f"Active emulator for {instance_id} has no ownership lock"
+                )
             return True
-        return bool(self._matching_pids(self.avd_for_instance(instance_id)))
+
+        avd_name = self.avd_for_instance(instance_id)
+        if instance_id in self._ownership_fds:
+            handle = self._ownership_fds[instance_id]
+            matches = self._matching_pids(avd_name)
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"AVD {avd_name} has multiple matching emulator processes; "
+                    "ownership is ambiguous and requires operator review"
+                )
+            if not matches:
+                self._release_avd_claim(instance_id, avd_name)
+                return False
+            handle.seek(0)
+            try:
+                record = json.loads(handle.read() or "{}")
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"AVD {avd_name} ownership metadata is invalid") from exc
+            if record.get("instance_id") != instance_id or record.get("pid") != matches[0]:
+                raise RuntimeError(f"AVD {avd_name} process is not owned by {instance_id}")
+            return True
+
+        _, pid = self._claim_avd(instance_id, avd_name)
+        if pid is None:
+            self._release_avd_claim(instance_id, avd_name)
+            return False
+        return True
 
     def stop(self, instance_id: str) -> None:
         avd_name = self.avd_for_instance(instance_id)
