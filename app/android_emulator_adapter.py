@@ -120,6 +120,25 @@ class AndroidEmulatorAdapter:
                 matches.append(int(entry.name))
         return matches
 
+    def _process_start_time(self, pid: int) -> int | None:
+        """Read Linux /proc start ticks to distinguish a live PID from PID reuse."""
+        try:
+            raw = (self.proc_root / str(pid) / "stat").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise RuntimeError(
+                f"Cannot verify start time for process {pid}; process identity is uncertain"
+            ) from exc
+        # comm is parenthesized and may itself contain spaces or parentheses.
+        closing = raw.rfind(")")
+        if closing < 0:
+            raise RuntimeError(f"Process {pid} has malformed /proc stat data")
+        fields = raw[closing + 1:].strip().split()
+        try:
+            return int(fields[19])  # field 22 (starttime), after pid and comm
+        except (IndexError, ValueError) as exc:
+            raise RuntimeError(f"Process {pid} has malformed /proc start time") from exc
     def _ownership_path(self, avd_name: str) -> Path:
         digest = hashlib.sha256(avd_name.encode("utf-8")).hexdigest()
         return self.ownership_dir / f"{digest}.lock"
@@ -198,7 +217,7 @@ class AndroidEmulatorAdapter:
                     "ownership is ambiguous and requires operator review"
                 )
             if matches:
-                if record.get("instance_id") != instance_id or record.get("pid") != matches[0]:
+                if record.get("instance_id") != instance_id or record.get("pid") != matches[0] or (\n                    record.get("start_ticks") is not None\n                    and record.get("start_ticks") != self._process_start_time(matches[0])\n                ):
                     raise RuntimeError(
                         f"Emulator console port {port} is already used by another or "
                         "unverified profile"
@@ -220,7 +239,7 @@ class AndroidEmulatorAdapter:
         handle = self._port_fds[instance_id]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "port": port}) + "\n")
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "port": port, "start_ticks": self._process_start_time(pid)}) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -261,7 +280,7 @@ class AndroidEmulatorAdapter:
             if matches:
                 owner = record.get("instance_id")
                 recorded_pid = record.get("pid")
-                if owner != instance_id or recorded_pid != matches[0]:
+                if owner != instance_id or recorded_pid != matches[0] or (\n                    record.get("start_ticks") is not None\n                    and record.get("start_ticks") != self._process_start_time(matches[0])\n                ):
                     raise RuntimeError(
                         f"AVD {avd_name} already has an emulator process; ownership is "
                         "unknown or belongs to another profile"
@@ -271,7 +290,7 @@ class AndroidEmulatorAdapter:
             # No process is using this AVD. Stale metadata can safely be replaced.
             handle.seek(0)
             handle.truncate()
-            handle.write(json.dumps({"instance_id": instance_id, "pid": None}) + "\n")
+            handle.write(json.dumps({"instance_id": instance_id, "pid": None, "start_ticks": None}) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
             self._ownership_fds[instance_id] = handle
@@ -284,7 +303,7 @@ class AndroidEmulatorAdapter:
         handle = self._ownership_fds[instance_id]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": instance_id, "pid": pid}) + "\n")
+        handle.write(json.dumps({"instance_id": instance_id, "pid": pid, "start_ticks": self._process_start_time(pid)}) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -406,7 +425,7 @@ class AndroidEmulatorAdapter:
             raise RuntimeError(
                 f"Active emulator for {instance_id} has invalid ownership metadata"
             ) from exc
-        if record.get("instance_id") != instance_id or record.get("pid") != process.pid:
+        if (\n            record.get("instance_id") != instance_id\n            or record.get("pid") != process.pid\n            or (record.get("start_ticks") is not None and record.get("start_ticks") != self._process_start_time(process.pid))\n        ):
             raise RuntimeError(
                 f"Active emulator process identity does not match ownership for {instance_id}"
             )
