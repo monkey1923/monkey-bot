@@ -818,5 +818,30 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertFalse(self.adapter.is_process_running("nest-1"))
 
 
+    def test_local_process_ownership_rejects_missing_start_time_metadata(self):
+        import json
+        import fcntl
+
+        ownership = Path(self.tempdir.name) / "local-missing-start-time"
+        ownership.mkdir()
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            ownership_dir=ownership,
+        )
+        handle = adapter._ownership_path("Test_Device").open("w+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.write(json.dumps({"instance_id": "nest-1", "pid": 4324}) + "\n")
+        handle.flush()
+        adapter._ownership_fds["nest-1"] = handle
+        process = MagicMock()
+        process.pid = 4324
+
+        with patch.object(adapter, "_process_start_time", return_value=200):
+            with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
+                adapter._assert_local_process_owned("nest-1", process)
+
+
 if __name__ == "__main__":
     unittest.main()
