@@ -160,16 +160,36 @@ class RuntimeWorker:
                 self._starting_leases.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": "lease_lost"})
         return outcomes
+
     def maintain_running(self) -> list[dict[str, str]]:
         outcomes = []
         for instance_id, token in list(self._running_leases.items()):
             is_running = getattr(self.adapter, "is_process_running", None)
-            if callable(is_running) and not is_running(instance_id):
-                self.scheduler.release(instance_id, token, "runtime process exited",
-                                        host_id=self.host_id)
-                self._running_leases.pop(instance_id, None)
-                outcomes.append({"instance_id": instance_id, "state": "process_exited"})
-                continue
+            if callable(is_running):
+                try:
+                    process_running = bool(is_running(instance_id))
+                except Exception as exc:
+                    # An unreadable process state is not proof that the guest is
+                    # healthy. Stop it and release the lease rather than renewing
+                    # a possibly orphaned runtime indefinitely.
+                    try:
+                        self.adapter.stop(instance_id)
+                    except Exception:
+                        pass
+                    self.scheduler.release(
+                        instance_id, token,
+                        f"runtime process probe failed: {type(exc).__name__}",
+                        host_id=self.host_id,
+                    )
+                    self._running_leases.pop(instance_id, None)
+                    outcomes.append({"instance_id": instance_id, "state": "process_probe_failed"})
+                    continue
+                if not process_running:
+                    self.scheduler.release(instance_id, token, "runtime process exited",
+                                            host_id=self.host_id)
+                    self._running_leases.pop(instance_id, None)
+                    outcomes.append({"instance_id": instance_id, "state": "process_exited"})
+                    continue
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
