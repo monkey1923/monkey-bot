@@ -584,6 +584,26 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.lease_recovery_state(
             "token-nest", "not-the-lease-token")["restart_attempts"], 0)
 
+
+    def test_release_clears_persistent_recovery_metadata(self):
+        self.scheduler.enqueue("cleanup-nest", "android")
+        self.scheduler.register_host(HostCapacity("cleanup-host", "android", 4, 4096, 1000, 2))
+        lease = self.scheduler.schedule(host_id="cleanup-host")[0]
+        token = lease["lease_token"]
+        self.assertEqual(self.scheduler.record_lease_restart("cleanup-nest", token), 1)
+        self.assertTrue(self.scheduler.release("cleanup-nest", token, "guest failed", host_id="cleanup-host"))
+        self.assertEqual(self.scheduler.lease_recovery_state("cleanup-nest", token)["restart_attempts"], 0)
+
+    def test_expired_starting_lease_reaper_clears_recovery_metadata(self):
+        self.scheduler.enqueue("expired-nest", "android")
+        self.scheduler.register_host(HostCapacity("expired-host", "android", 4, 4096, 1000, 2))
+        lease = self.scheduler.schedule(host_id="expired-host")[0]
+        token = lease["lease_token"]
+        self.assertEqual(self.scheduler.record_lease_restart("expired-nest", token), 1)
+        self.clock.advance(self.scheduler.lease_seconds + 1)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        self.assertEqual(self.scheduler.lease_recovery_state("expired-nest", token)["restart_attempts"], 0)
+
     def test_scheduler_state_survives_reopen(self):
         self.scheduler.enqueue("nest-a", "android")
         reopened = InstanceScheduler(
