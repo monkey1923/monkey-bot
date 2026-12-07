@@ -78,6 +78,38 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
         self.assertEqual(adapter.stopped, [])
 
+    def test_maintain_starting_renews_lease_without_boot_probe(self):
+        class BootingAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.probes = 0
+            def is_booted(self, instance_id):
+                self.probes += 1
+                return False
+
+        adapter = BootingAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "booting")
+        self.clock.value += 25
+        renewed = worker.maintain_starting()
+        self.assertEqual(renewed[0]["state"], "renewed")
+        self.assertEqual(adapter.probes, 1)
+        self.assertEqual(adapter.stopped, [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
+
+    def test_maintain_starting_stops_guest_when_lease_is_lost(self):
+        class BootingAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+
+        adapter = BootingAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "booting")
+        self.clock.value += 31
+        lost = worker.maintain_starting()
+        self.assertEqual(lost[0]["state"], "lease_lost")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
     def test_boot_probe_failure_releases_starting_guest_safely(self):
         class ProbeErrorAdapter(FakeAdapter):
             def is_booted(self, instance_id):
