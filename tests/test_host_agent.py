@@ -87,6 +87,26 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(restored["dispatch"]["state"], "running")
         self.assertEqual(self.adapter.running, {"nest-1", "nest-2"})
 
+    def test_blocked_readiness_renews_guest_that_is_still_booting(self):
+        class BootingAdapter(FakeAdapter):
+            def is_booted(self, instance_id):
+                return False
+
+        adapter = BootingAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-1", "android")
+        agent = HostAgent(worker, lambda: self.capacity, poll_seconds=0.1)
+        first = agent.run_once()
+        self.assertEqual(first["dispatch"]["state"], "booting")
+        agent.capacity_provider = lambda: HostCapacity(
+            "host-1", "android", 0, 0, 0, 0,
+            readiness_status="blocked",
+            readiness_blockers=("RAM below minimum",),
+        )
+        blocked = agent.run_once()
+        self.assertEqual(blocked["state"], "readiness_blocked")
+        self.assertEqual(blocked["starting_renewals"][0]["state"], "renewed")
+        self.assertEqual(blocked["dispatch"]["state"], "skipped")
+        self.assertIn("nest-1", worker._starting_leases)
     def test_agent_restart_recovers_existing_guest_before_dispatch(self):
         first_worker = RuntimeWorker(self.scheduler, self.adapter, "host-1", "android")
         first_agent = HostAgent(first_worker, lambda: self.capacity, poll_seconds=0.1)
