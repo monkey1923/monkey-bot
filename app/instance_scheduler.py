@@ -303,6 +303,10 @@ class InstanceScheduler:
         """Assign queued profiles to fresh hosts, respecting all capacity limits."""
         if limit < 1:
             return []
+        # Reconcile expired assignments before calculating fleet/host capacity.
+        # Starting leases return to retry; expired running leases become orphans
+        # and reserve resources until their old host confirms shutdown.
+        self.reap_expired_leases()
         now = self.clock()
         assignments: list[dict[str, Any]] = []
         with self._connect() as db:
