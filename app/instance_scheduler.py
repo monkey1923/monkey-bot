@@ -277,7 +277,7 @@ class InstanceScheduler:
                             detail: str | None = None) -> bool:
         """Persist a bounded, non-secret runtime health observation."""
         self._validate_id(instance_id, "instance_id")
-        allowed = {"healthy", "unresponsive", "process_absent", "unknown"}
+        allowed = {"healthy", "unresponsive", "process_absent", "adb_unavailable", "adb_unresponsive", "android_not_booted", "unknown"}
         if status not in allowed:
             raise ValueError("unsupported guest health status")
         with self._connect() as db:
