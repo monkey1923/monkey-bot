@@ -93,6 +93,65 @@ class PlayerAuthTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 403)
 
+    def test_workspace_owner_can_invite_another_player(self):
+        owner = self.register('owner@example.test').json()
+        guest = self.register('guest@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        guest_headers = {'Authorization': 'Bearer ' + guest['access_token']}
+        invite = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers=owner_headers,
+            json={'role': 'member', 'expires_in_days': 7},
+        )
+        self.assertEqual(invite.status_code, 201)
+        self.assertNotIn('token_hash', invite.json())
+        accepted = self.client.post(
+            '/api/auth/accept-invite',
+            headers=guest_headers,
+            json={'invite_token': invite.json()['invite_token']},
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json()['role'], 'member')
+        workspaces = self.client.get('/api/users/me', headers=guest_headers).json()['workspaces']
+        self.assertEqual(len(workspaces), 2)
+        self.assertEqual(
+            self.client.get(
+                '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+                headers=owner_headers,
+            ).status_code,
+            200,
+        )
+
+    def test_workspace_member_cannot_create_invites(self):
+        owner = self.register('owner2@example.test').json()
+        guest = self.register('guest2@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        guest_headers = {'Authorization': 'Bearer ' + guest['access_token']}
+        invite = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers=owner_headers, json={'role': 'member'},
+        ).json()
+        self.client.post('/api/auth/accept-invite', headers=guest_headers,
+                         json={'invite_token': invite['invite_token']})
+        denied = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers=guest_headers, json={'role': 'member'},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_invitation_cannot_be_accepted_twice(self):
+        owner = self.register('owner3@example.test').json()
+        guest = self.register('guest3@example.test').json()
+        invite = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers={'Authorization': 'Bearer ' + owner['access_token']},
+            json={'role': 'member'},
+        ).json()
+        headers = {'Authorization': 'Bearer ' + guest['access_token']}
+        body = {'invite_token': invite['invite_token']}
+        self.assertEqual(self.client.post('/api/auth/accept-invite', headers=headers, json=body).status_code, 200)
+        self.assertEqual(self.client.post('/api/auth/accept-invite', headers=headers, json=body).status_code, 409)
+
     def test_logout_revokes_the_player_token(self):
         registration = self.register().json()
         headers = {'Authorization': 'Bearer ' + registration['access_token']}
