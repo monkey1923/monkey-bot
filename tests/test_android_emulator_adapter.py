@@ -353,6 +353,32 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             adapter.start("nest-1")
             popen.assert_not_called()
 
+    def test_avd_claim_rejects_live_process_without_recorded_start_time(self):
+        import json
+
+        proc_root = Path(self.tempdir.name) / "proc-avd-missing-start-time"
+        process_dir = proc_root / "4323"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+        )
+        ownership = Path(self.tempdir.name) / "avd-missing-start-time"
+        ownership.mkdir()
+        import hashlib
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4323}) + "\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch.object(adapter, "_process_start_time", return_value=200):
+            with self.assertRaisesRegex(RuntimeError, "ownership is unknown"):
+                adapter._claim_avd("nest-1", "Test_Device")
+        self.assertNotIn("nest-1", adapter._ownership_fds)
+
     def test_persistent_owner_prevents_different_profile_after_agent_restart(self):
         proc_root = Path(self.tempdir.name) / "proc"
         process_dir = proc_root / "4321"
