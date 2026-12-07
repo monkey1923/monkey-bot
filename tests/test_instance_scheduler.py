@@ -152,6 +152,31 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(row["failure_count"], 0)
         self.assertIsNone(row["retry_after"])
 
+    def test_expired_startup_lease_uses_retry_cooldown(self):
+        self.scheduler.register_host(
+            HostCapacity("host-expired", "android", 8, 8192, 10000, 4)
+        )
+        self.scheduler.enqueue("nest-expired", "android")
+        assignment = self.scheduler.schedule(host_id="host-expired")[0]
+
+        self.clock.advance(31)
+        self.assertEqual(self.scheduler.reap_expired_leases(), 1)
+        self.assertEqual(self.scheduler.schedule(host_id="host-expired"), [])
+        guest = next(
+            item for item in self.scheduler.snapshot()["guest_statuses"]
+            if item["instance_id"] == "nest-expired"
+        )
+        self.assertEqual(guest["failure_count"], 1)
+        self.assertEqual(guest["retry_seconds_remaining"], 30)
+
+        self.clock.advance(29)
+        self.scheduler.heartbeat("host-expired")
+        self.assertEqual(self.scheduler.schedule(host_id="host-expired"), [])
+        self.clock.advance(1)
+        self.scheduler.heartbeat("host-expired")
+        retry = self.scheduler.schedule(host_id="host-expired")[0]
+        self.assertEqual(retry["instance_id"], "nest-expired")
+
     def test_expired_lease_returns_instance_to_queue(self):
         self.scheduler.register_host(
             HostCapacity("phone-1", "android", 8, 8192, 10000, 4)
