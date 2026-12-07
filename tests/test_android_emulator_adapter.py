@@ -115,7 +115,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             proc_root=proc_root,
             ownership_dir=ownership,
         )
-        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \
              patch("app.android_emulator_adapter.subprocess.Popen") as popen:
             run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
             with self.assertRaisesRegex(RuntimeError, "belongs to another profile"):
