@@ -319,6 +319,30 @@ class InstanceScheduler:
             """, (self.clock(), instance_id, expected_host_id))
             return cur.rowcount == 1
 
+    def leases_for_host(self, host_id: str) -> list[dict[str, Any]]:
+        """Return unexpired guest leases owned by one host for agent restart recovery.
+
+        Lease tokens are returned only to the host-scoped runtime endpoint; callers
+        must authenticate as that exact host before using this method.
+        """
+        self._validate_id(host_id, "host_id")
+        now = self.clock()
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT instance_id, platform, state, lease_token, lease_expires
+                FROM instance_profiles
+                WHERE host_id=? AND state IN ('starting','running')
+                  AND lease_token IS NOT NULL AND lease_expires >= ?
+                ORDER BY instance_id
+            """, (host_id, now)).fetchall()
+        return [{
+            "instance_id": row["instance_id"],
+            "platform": row["platform"],
+            "state": row["state"],
+            "lease_token": row["lease_token"],
+            "lease_expires": row["lease_expires"],
+        } for row in rows]
+
     def active_instances(self) -> list[dict[str, Any]]:
         """Return currently running, unexpired guests with their assigned host."""
         now = self.clock()
