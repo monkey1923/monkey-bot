@@ -39,4 +39,6 @@ def capacity_from_probe(
         memory_mb=guest_ceiling * per_guest_memory_mb,
         storage_mb=guest_ceiling * per_guest_disk_mb,
         max_instances=guest_ceiling,
+        readiness_status="ready" if ready else "blocked",
+        readiness_blockers=tuple(str(item) for item in report.get("readiness_blockers", []))[:30],
     )
