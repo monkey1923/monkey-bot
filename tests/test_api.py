@@ -455,5 +455,31 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNotNone(diagnostic['runtime_age_seconds'])
         self.assertNotIn('heartbeat_token_hash', diagnostic)
 
+    def test_dashboard_summary_combines_registry_and_fleet_capacity(self):
+        account = self.client.post('/api/accounts', json={'label': 'dashboard-free'}).json()
+        paused = self.client.post('/api/accounts', json={'label': 'dashboard-paused'}).json()
+        self.client.patch('/api/accounts/' + paused['id'] + '/status',
+                          json={'status': 'paused'})
+        online = self.client.post('/api/instances', json={'name': 'dashboard-online'}).json()
+        offline = self.client.post('/api/instances', json={'name': 'dashboard-offline'}).json()
+        self.set_instance_online(online['id'])
+        self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': online['id']
+        })
+        response = self.client.get('/api/dashboard/summary')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['accounts']['total'], 2)
+        self.assertEqual(body['accounts']['by_status']['active'], 1)
+        self.assertEqual(body['accounts']['available_for_assignment'], 0)
+        self.assertEqual(body['instances']['total'], 2)
+        self.assertEqual(body['instances']['by_status']['online'], 1)
+        self.assertEqual(body['instances']['available_for_assignment'], 0)
+        self.assertEqual(body['assignments']['active'], 1)
+        self.assertEqual(body['fleet']['total_capacity_limit'], 500)
+        self.assertEqual(body['fleet']['active_limit'], 160)
+        self.assertEqual(body['fleet']['total_profiles'], 0)
+        self.assertIn('generated_at', body)
+
 if __name__ == '__main__':
     unittest.main()
