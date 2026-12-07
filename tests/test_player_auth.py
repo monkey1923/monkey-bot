@@ -89,7 +89,8 @@ class PlayerAuthTests(unittest.TestCase):
     def test_player_token_cannot_read_global_fleet_data_before_workspace_isolation(self):
         registration = self.register().json()
         response = self.client.get('/api/accounts', headers={
-            'Authorization': 'Bearer ' + registration['access_token']
+            'Authorization': 'Bearer ' + registration['access_token'],
+            'X-Monkey-Workspace': registration['workspace']['id'],
         })
         self.assertEqual(response.status_code, 403)
 
