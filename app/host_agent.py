@@ -45,6 +45,18 @@ class HostAgent:
         self.worker.scheduler.register_host(capacity)
         if not self.worker.scheduler.heartbeat(self.worker.host_id):
             raise RuntimeError("scheduler did not acknowledge host heartbeat")
+        # A fresh probe can discover that a previously healthy host has become
+        # blocked. Keep the heartbeat visible, renew already-owned guests, but
+        # never recover or dispatch additional work on a blocked host.
+        if capacity.readiness_status == "blocked" or capacity.max_instances <= 0:
+            renewals = self.worker.maintain_running()
+            return {
+                "host_id": self.worker.host_id,
+                "state": "readiness_blocked",
+                "readiness_blockers": list(capacity.readiness_blockers),
+                "renewals": renewals,
+                "dispatch": {"state": "skipped", "reason": "host readiness blocked"},
+            }
         recovery = []
         if not self._recovery_complete:
             recovery = self.worker.recover_owned_leases()
