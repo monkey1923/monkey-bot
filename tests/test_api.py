@@ -48,6 +48,24 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 200)
 
+
+    def test_blocked_host_cannot_advertise_schedulable_capacity(self):
+        issued = self.client.post('/api/runtime/hosts/blocked-host/credential')
+        host = TestClient(app, headers={'Authorization': 'Bearer ' + issued.json()['host_token']})
+        body = {'host_id':'blocked-host','platform':'android','cpu_slots':2,
+                'memory_mb':2048,'storage_mb':4096,'max_instances':1,
+                'readiness_status':'blocked',
+                'readiness_blockers':['KVM is not accessible.']}
+        rejected = host.post('/api/runtime/hosts/blocked-host/register', json=body)
+        self.assertEqual(rejected.status_code, 422)
+        body.update({'cpu_slots':0,'memory_mb':0,'storage_mb':0,'max_instances':0})
+        accepted = host.post('/api/runtime/hosts/blocked-host/register', json=body)
+        self.assertEqual(accepted.status_code, 201)
+        snapshot = self.client.get('/api/runtime/scheduler').json()
+        registered = next(item for item in snapshot['hosts'] if item['host_id'] == 'blocked-host')
+        self.assertEqual(registered['readiness_status'], 'blocked')
+        self.assertEqual(registered['readiness_blockers'], ['KVM is not accessible.'])
+
     def test_runtime_host_cannot_use_another_hosts_lease(self):
         tokens = {}
         for host_id in ('host-a', 'host-b'):
