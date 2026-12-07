@@ -74,7 +74,10 @@ async def require_api_token(request: Request, call_next):
                 request.state.runtime_host_id = host_credential['host_id']
                 request.state.auth_kind = 'runtime_host'
             elif user_credential:
-                allowed_user_paths = {'/api/users/me', '/api/users/workspaces', '/api/auth/logout'}
+                allowed_user_paths = {'/api/users/me', '/api/users/workspaces', '/api/auth/logout', '/api/auth/accept-invite'}
+                is_workspace_invite_route = request.url.path.startswith('/api/workspaces/') and request.url.path.endswith('/invites')
+                if is_workspace_invite_route:
+                    allowed_user_paths.add(request.url.path)
                 if request.url.path not in allowed_user_paths:
                     return JSONResponse(status_code=403, content={
                         'detail': 'Player access to fleet data is not enabled until workspace isolation is complete.'
@@ -156,6 +159,11 @@ class PlayerRegister(BaseModel):
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=12, max_length=256)
     workspace_name: str = Field(min_length=1, max_length=80)
+
+
+class WorkspaceInviteCreate(BaseModel):
+    role: Literal['admin', 'member'] = 'member'
+    expires_in_days: int = Field(default=7, ge=1, le=30)
 
 
 class PlayerLogin(BaseModel):
@@ -240,6 +248,96 @@ def login_player(payload: PlayerLogin):
         'user': {'id': user['id'], 'email': user['email']},
         'access_token': token, 'token_type': 'bearer',
     }
+
+
+def _require_workspace_role(db, workspace_id: str, user_id: str, allowed: tuple[str, ...]):
+    membership = db.execute(
+        'SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+        (workspace_id, user_id)
+    ).fetchone()
+    if not membership or membership['role'] not in allowed:
+        raise HTTPException(403, 'You do not have permission to manage this workspace.')
+    return membership['role']
+
+
+@app.post('/api/workspaces/{workspace_id}/invites', status_code=status.HTTP_201_CREATED)
+def create_workspace_invite(workspace_id: str, payload: WorkspaceInviteCreate, request: Request):
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    raw_token = 'mbi_' + secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
+    created_at = datetime.now(timezone.utc)
+    expires_at = (created_at + __import__('datetime').timedelta(days=payload.expires_in_days)).isoformat()
+    invite_id = str(uuid4())
+    with connect() as db:
+        role = _require_workspace_role(db, workspace_id, user_id, ('owner', 'admin'))
+        if role == 'admin' and payload.role != 'member':
+            raise HTTPException(403, 'Workspace admins may invite members but cannot grant admin access.')
+        db.execute(
+            '''INSERT INTO workspace_invites(
+                id,workspace_id,token_hash,role,created_by_user_id,expires_at,created_at
+            ) VALUES(?,?,?,?,?,?,?)''',
+            (invite_id, workspace_id, token_hash, payload.role, user_id, expires_at, now())
+        )
+    return {
+        'id': invite_id, 'workspace_id': workspace_id, 'role': payload.role,
+        'expires_at': expires_at, 'invite_token': raw_token,
+    }
+
+
+@app.get('/api/workspaces/{workspace_id}/invites')
+def list_workspace_invites(workspace_id: str, request: Request):
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        _require_workspace_role(db, workspace_id, user_id, ('owner', 'admin'))
+        rows = db.execute(
+            '''SELECT id,workspace_id,role,created_by_user_id,expires_at,accepted_at,created_at
+               FROM workspace_invites WHERE workspace_id=? ORDER BY created_at DESC''',
+            (workspace_id,)
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post('/api/auth/accept-invite')
+def accept_workspace_invite(request: Request, invite_token: str):
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    token_hash = hashlib.sha256(invite_token.encode('utf-8')).hexdigest()
+    current = datetime.now(timezone.utc)
+    with connect() as db:
+        invite = db.execute(
+            'SELECT * FROM workspace_invites WHERE token_hash=?',
+            (token_hash,)
+        ).fetchone()
+        if not invite:
+            raise HTTPException(404, 'Invitation not found.')
+        if invite['accepted_at']:
+            raise HTTPException(409, 'Invitation has already been accepted.')
+        try:
+            expires = datetime.fromisoformat(invite['expires_at'])
+            if expires.tzinfo is None or expires.utcoffset() is None:
+                raise ValueError('Invitation expiry has no timezone.')
+        except ValueError as exc:
+            raise HTTPException(409, 'Invitation expiry is invalid.') from exc
+        if expires <= current:
+            raise HTTPException(410, 'Invitation has expired.')
+        db.execute(
+            'INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_id,role,created_at) VALUES(?,?,?,?)',
+            (invite['workspace_id'], user_id, invite['role'], now())
+        )
+        db.execute(
+            'UPDATE workspace_invites SET accepted_at=? WHERE id=? AND accepted_at IS NULL',
+            (now(), invite['id'])
+        )
+        membership = db.execute(
+            'SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+            (invite['workspace_id'], user_id)
+        ).fetchone()
+    return {'workspace_id': invite['workspace_id'], 'role': membership['role'], 'status': 'accepted'}
 
 
 @app.get('/api/users/me')
