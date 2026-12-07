@@ -46,6 +46,42 @@ def find_avdmanager(sdk_root: str | Path | None) -> str | None:
     return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
 
 
+def load_host_token(config: dict) -> str:
+    """Load a host credential from the environment or a private token file."""
+    token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "").strip()
+    if token:
+        return token
+    configured = os.environ.get("MONKEY_BOT_HOST_TOKEN_FILE") or config.get("host_token_file")
+    if not configured:
+        return ""
+    path = Path(configured).expanduser()
+    try:
+        if path.is_symlink():
+            raise ValueError("host token file must not be a symbolic link")
+        info = path.stat()
+        if not path.is_file():
+            raise ValueError("host token path is not a regular file")
+        if info.st_mode & 0o077:
+            raise ValueError("host token file permissions are too broad; run chmod 600")
+        values = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                raise ValueError("host token file contains an invalid line")
+            key, value = line.split("=", 1)
+            if key.strip() in values:
+                raise ValueError("host token file contains duplicate keys")
+            values[key.strip()] = value.strip().strip('"').strip("'")
+        token = values.get("MONKEY_BOT_HOST_TOKEN", "")
+    except OSError as exc:
+        raise ValueError(f"could not read host token file: {type(exc).__name__}") from exc
+    if not token:
+        raise ValueError("host token file does not contain MONKEY_BOT_HOST_TOKEN")
+    return token
+
+
 def runtime_capacity_is_schedulable(capacity) -> bool:
     """Require a fully ready probe and at least one schedulable guest slot."""
     return capacity.readiness_status == "ready" and capacity.max_instances > 0
@@ -144,9 +180,13 @@ def main() -> int:
     # emulator, ADB, AVDs, or KVM must still report why it is blocked centrally.
     coordinator_url = config.get("coordinator_url")
     if coordinator_url:
-        api_token = os.environ.get("MONKEY_BOT_HOST_TOKEN", "")
+        try:
+            api_token = load_host_token(config)
+        except ValueError as exc:
+            print(f"Host credential error: {exc}", file=sys.stderr)
+            return 2
         if not api_token:
-            print("MONKEY_BOT_HOST_TOKEN is required when coordinator_url is configured. Issue it using the admin-only host credential endpoint.", file=sys.stderr)
+            print("Set MONKEY_BOT_HOST_TOKEN or MONKEY_BOT_HOST_TOKEN_FILE (or host_token_file in config). Enroll this host first.", file=sys.stderr)
             return 2
         scheduler = RemoteScheduler(coordinator_url, api_token)
     else:
