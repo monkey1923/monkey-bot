@@ -114,6 +114,8 @@ python scripts/enroll_runtime_host.py \
 
 The script prompts for the enrollment code and creates `~/.config/monkey-bot/host-token.env` with owner-only permissions. It refuses to overwrite an existing secret file. Load the file into the agent process before launch (for example, `set -a; . ~/.config/monkey-bot/host-token.env; set +a`). Keep this file out of source control and backups that are not protected.
 
+The host agent can read that file directly, so there is no need to export the raw token manually. Start it with `MONKEY_BOT_HOST_TOKEN_FILE=~/.config/monkey-bot/host-token.env python scripts/run_host_agent.py --config config/host-agent.example.json`, or set `host_token_file` in the host configuration. The agent rejects symlinks and token files readable by group/other users. An explicitly set `MONKEY_BOT_HOST_TOKEN` environment variable takes precedence.
+
 ## Host heartbeat agent (Linux prototype)
 
 A small Python check-in client is available at `scripts/instance_heartbeat.py`. It reports host-side instance health only; it does not automate or interact with the game. It requires Python 3.10+ and the standard library.
