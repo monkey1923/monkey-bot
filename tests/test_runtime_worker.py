@@ -242,7 +242,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
         self.assertEqual(worker.run_once()["state"], "running")
         outcomes = worker.maintain_running()
-        self.assertEqual(outcomes[0]["state"], "health_probe_failed")
+        self.assertEqual(outcomes[0]["state"], "process_probe_failed")
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertFalse(worker.is_active("nest-a"))
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
