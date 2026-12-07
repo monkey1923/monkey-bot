@@ -472,6 +472,62 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, [])
 
 
+    def test_android_not_booted_restarts_same_lease_after_failure_threshold(self):
+        class RestartingAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.health = iter(["android_not_booted", "android_not_booted", "healthy"])
+            def health_status(self, instance_id):
+                return next(self.health)
+
+        adapter = RestartingAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=2,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        self.assertEqual(worker.maintain_running()[0]["state"], "temporarily_unresponsive")
+        self.clock.value += 1
+        restarted = worker.maintain_running()
+        self.assertEqual(restarted[0]["state"], "restarted")
+        self.assertEqual(adapter.started, ["nest-a", "nest-a"])
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertTrue(worker.is_active("nest-a"))
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+        self.clock.value += 1
+        self.assertEqual(worker.maintain_running()[0]["state"], "renewed")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+
+    def test_android_restart_failure_releases_only_after_confirmed_stop(self):
+        class RestartFailureAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.health_checks = 0
+                self.start_calls = 0
+            def health_status(self, instance_id):
+                return "android_not_booted"
+            def start(self, instance_id):
+                self.start_calls += 1
+                if self.start_calls > 1:
+                    raise RuntimeError("restart launch failed")
+                super().start(instance_id)
+
+        adapter = RestartFailureAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=1,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        outcome = worker.maintain_running()
+        self.assertEqual(outcome[0]["state"], "restart_failed")
+        self.assertEqual(adapter.stopped, ["nest-a", "nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        self.assertEqual(self.scheduler.snapshot()["states"].get("orphaned", 0), 0)
+
     def test_reported_adb_unresponsive_uses_same_grace_threshold(self):
         class UnresponsiveAdapter(FakeAdapter):
             def health_status(self, instance_id):
