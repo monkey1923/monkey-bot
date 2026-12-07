@@ -104,7 +104,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         (process_dir / "cmdline").write_bytes(
-            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
         )
         ownership = Path(self.tempdir.name) / "shared-ownership"
         ownership.mkdir()
@@ -130,7 +130,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         process_dir = proc_root / "4321"
         process_dir.mkdir(parents=True)
         (process_dir / "cmdline").write_bytes(
-            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+            b"/opt/android/emulator\0-avd\0Test_Device\0"
         )
         ownership = Path(self.tempdir.name) / "shared-ownership"
         ownership.mkdir()
