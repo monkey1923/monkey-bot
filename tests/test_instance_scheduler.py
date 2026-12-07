@@ -198,6 +198,23 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(by_id["guest-queued"]["state"], "stopped")
         self.assertGreaterEqual(by_id["guest-running"]["state_age_seconds"], 0)
 
+    def test_guest_health_observation_is_persisted_without_lease_secrets(self):
+        self.scheduler.enqueue("health-guest", "android")
+        self.assertTrue(self.scheduler.record_guest_health(
+            "health-guest", "unresponsive", "ADB shell did not respond"
+        ))
+        self.clock.advance(12)
+        guest = next(
+            item for item in self.scheduler.snapshot()["guest_statuses"]
+            if item["instance_id"] == "health-guest"
+        )
+        self.assertEqual(guest["runtime_health"], "unresponsive")
+        self.assertEqual(guest["runtime_health_detail"], "ADB shell did not respond")
+        self.assertEqual(guest["runtime_health_age_seconds"], 12)
+        self.assertNotIn("lease_token", guest)
+        with self.assertRaises(ValueError):
+            self.scheduler.record_guest_health("health-guest", "secret-token")
+
     def test_stale_host_is_not_scheduled(self):
         self.scheduler.register_host(
             HostCapacity("old-host", "android", 8, 8192, 10000, 4)
