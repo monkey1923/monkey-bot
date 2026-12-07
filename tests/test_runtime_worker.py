@@ -235,6 +235,35 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(guest["runtime_health"], "unresponsive")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_health_record_failure_does_not_interrupt_other_guest_checks(self):
+        self.scheduler.enqueue("nest-b", "android", 1, 512, 100)
+
+        class HealthyAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.checked = []
+            def health_status(self, instance_id):
+                self.checked.append(instance_id)
+                return "healthy"
+
+        adapter = HealthyAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        self.assertEqual(worker.run_once()["state"], "running")
+
+        def broken_record(*args, **kwargs):
+            raise RuntimeError("sqlite write temporarily unavailable")
+
+        self.scheduler.record_guest_health = broken_record
+        outcomes = worker.maintain_running()
+        self.assertEqual(adapter.checked, ["nest-a", "nest-b"])
+        self.assertEqual([item["state"] for item in outcomes], ["renewed", "renewed"])
+        self.assertEqual(
+            [item["health_record_error"] for item in outcomes],
+            ["RuntimeError", "RuntimeError"],
+        )
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 2)
+
     def test_detailed_android_health_status_is_saved_per_guest(self):
         class ClassifiedAdapter(FakeAdapter):
             def health_status(self, instance_id):
