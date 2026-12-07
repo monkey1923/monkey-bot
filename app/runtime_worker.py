@@ -347,7 +347,6 @@ class RuntimeWorker:
                 )
                 state = "stop_failed_quarantined"
             self._running_leases.pop(instance_id, None)
-                    self._next_health_check_at.pop(instance_id, None)
             self._next_health_check_at.pop(instance_id, None)
             outcomes.append({"instance_id": instance_id, "state": state})
         if self._running_leases:
