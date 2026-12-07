@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+import hmac
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -179,7 +180,6 @@ class InstanceScheduler:
                   enabled=1
             """, (capacity.host_id, capacity.platform, *values, now))
             import json
-import hmac
             blockers = list(capacity.readiness_blockers)
             status = capacity.readiness_status if capacity.readiness_status in {"ready", "blocked", "unknown"} else "unknown"
             db.execute("""
