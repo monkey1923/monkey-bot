@@ -97,7 +97,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_is_healthy_requires_android_shell_round_trip(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
@@ -105,7 +105,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with patch.object(adapter, "is_process_running", return_value=True):
             with patch("app.android_emulator_adapter.subprocess.run") as run:
-                run.return_value = MagicMock(stdout="1\\n", returncode=0)
+                run.return_value = MagicMock(stdout="1\n", returncode=0)
                 self.assertTrue(adapter.is_healthy("nest-1"))
                 self.assertEqual(run.call_args.args[0][-3:], [
                     "shell", "getprop", "sys.boot_completed"
