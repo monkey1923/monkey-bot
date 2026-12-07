@@ -19,6 +19,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             lambda instance_id: "Test_Device",
             emulator_path=self.binary,
             avd_home=self.avd_home,
+            ownership_dir=Path(self.tempdir.name) / "ownership",
         )
 
     @patch("app.android_emulator_adapter.subprocess.run")
@@ -94,6 +95,58 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
             adapter.start("nest-1")
             popen.assert_not_called()
+
+    def test_persistent_owner_prevents_different_profile_after_agent_restart(self):
+        proc_root = Path(self.tempdir.name) / "proc"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+        )
+        ownership = Path(self.tempdir.name) / "shared-ownership"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4321}), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+             patch("app.android_emulator_adapter.subprocess.Popen") as popen:
+            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            with self.assertRaisesRegex(RuntimeError, "belongs to another profile"):
+                adapter.start("nest-2")
+            popen.assert_not_called()
+
+    def test_same_profile_can_reattach_after_agent_restart(self):
+        proc_root = Path(self.tempdir.name) / "proc"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\\0-avd\\0Test_Device\\0"
+        )
+        ownership = Path(self.tempdir.name) / "shared-ownership"
+        ownership.mkdir()
+        import hashlib, json
+        lock_path = ownership / (hashlib.sha256(b"Test_Device").hexdigest() + ".lock")
+        lock_path.write_text(json.dumps({"instance_id": "nest-1", "pid": 4321}), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=ownership,
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run, \\
+             patch("app.android_emulator_adapter.subprocess.Popen") as popen:
+            run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+            adapter.start("nest-1")
+            popen.assert_not_called()
+            self.assertIn("nest-1", adapter._ownership_fds)
 
     def test_is_booted_performs_single_nonblocking_probe(self):
         adb = Path(self.tempdir.name) / "adb"
