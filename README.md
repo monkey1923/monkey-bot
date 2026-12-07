@@ -81,6 +81,18 @@ The command uses HTTPS for remote coordinators (HTTP is accepted only for loopba
 
 **Recovery safety:** expired `starting` leases are returned to the queue with a retry cooldown. Expired `running` leases are changed to `orphaned` and continue reserving capacity. They are never automatically reassigned, because a disconnected host may still have the emulator running. Requeue an orphan only after the former host's guest has been confirmed stopped, using the administrator-only orphan recovery endpoint. A host showing offline in the fleet snapshot is a signal to investigate, not proof that its guests have shut down.
 
+### Transient Android guest health failures
+
+Guest health checks distinguish an absent emulator process from a temporary Android/ADB failure. By default, a guest is allowed **three consecutive non-process health failures** before the worker attempts to stop it and release its lease. A successful health check resets the counter. A process confirmed absent is handled immediately. If the stop operation itself fails, the guest is quarantined and keeps its capacity reserved.
+
+These host settings are configurable in `config/host-agent.example.json`:
+
+- `health_check_interval_seconds`: minimum interval between probes for one guest (default `60`).
+- `max_health_checks_per_tick`: maximum probes per worker tick (default `4`).
+- `max_consecutive_health_failures`: consecutive Android/ADB failures before attempting recovery (default `3`).
+
+This is a short transient-failure grace period, not a guarantee that every unresponsive Android guest will recover. Operators can lower the threshold for faster failure handling or raise it for unstable ADB links; lease renewal still must succeed during the grace period.
+
 ## API
 
 - `GET /health`
