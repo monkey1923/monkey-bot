@@ -18,13 +18,16 @@ class RuntimeWorker:
                  health_check_interval_seconds: float = 60.0,
                  max_health_checks_per_tick: int = 4,
                  health_check_clock: Callable[[], float] | None = None,
-                 max_consecutive_health_failures: int = 3) -> None:
+                 max_consecutive_health_failures: int = 3,
+                 max_restarts_per_lease: int = 1) -> None:
         if not host_id.strip() or not platform.strip():
             raise ValueError("host_id and platform are required")
         if health_check_interval_seconds <= 0 or max_health_checks_per_tick <= 0:
             raise ValueError("health-check interval and per-tick limit must be positive")
         if max_consecutive_health_failures < 1:
             raise ValueError("max_consecutive_health_failures must be positive")
+        if max_restarts_per_lease < 0:
+            raise ValueError("max_restarts_per_lease cannot be negative")
         self.scheduler = scheduler
         self.adapter = adapter
         self.host_id = host_id
@@ -32,6 +35,8 @@ class RuntimeWorker:
         self.health_check_interval_seconds = float(health_check_interval_seconds)
         self.max_health_checks_per_tick = int(max_health_checks_per_tick)
         self.max_consecutive_health_failures = int(max_consecutive_health_failures)
+        self.max_restarts_per_lease = int(max_restarts_per_lease)
+        self._restart_attempts: dict[str, int] = {}
         self._consecutive_health_failures: dict[str, int] = {}
         self._health_check_clock = health_check_clock or time.monotonic
         self._next_health_check_at: dict[str, float] = {}
@@ -326,7 +331,9 @@ class RuntimeWorker:
                             })
                             continue
                 if (not guest_ok and health_state == "android_not_booted"
-                        and failures >= self.max_consecutive_health_failures):
+                        and failures >= self.max_consecutive_health_failures
+                        and self._restart_attempts.get(instance_id, 0)
+                            < self.max_restarts_per_lease):
                     # A live emulator whose Android framework never reaches boot-complete
                     # gets one controlled in-place restart per lease. Keep the same lease
                     # and profile assignment; never start until stop has completed.
@@ -340,6 +347,11 @@ class RuntimeWorker:
                         self._consecutive_health_failures.pop(instance_id, None)
                         outcomes.append({"instance_id": instance_id, "state": state})
                         continue
+                    # Count before touching the process so an interrupted restart
+                    # cannot create an unbounded retry loop in this worker.
+                    self._restart_attempts[instance_id] = (
+                        self._restart_attempts.get(instance_id, 0) + 1
+                    )
                     try:
                         self.adapter.stop(instance_id)
                         self.adapter.start(instance_id)
