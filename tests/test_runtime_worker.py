@@ -87,6 +87,27 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, ["nest-a"])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_recovery_reattaches_running_guest_without_duplicate_launch(self):
+        adapter = FakeAdapter()
+        original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(original.run_once()["state"], "running")
+        restarted = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        recovered = restarted.recover_owned_leases()
+        self.assertEqual(recovered, [{"instance_id": "nest-a", "state": "reattached"}])
+        self.assertTrue(restarted.is_active("nest-a"))
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(restarted.maintain_running()[0]["state"], "renewed")
+
+    def test_recovery_requeues_lease_when_guest_process_is_absent(self):
+        adapter = FakeAdapter()
+        original = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(original.run_once()["state"], "running")
+        adapter.started.clear()
+        restarted = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        recovered = restarted.recover_owned_leases()
+        self.assertEqual(recovered[0]["state"], "process_absent_requeued")
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_worker_session_is_available_only_for_acknowledged_guests(self):
         class Device:
             def tap(self, *args):
