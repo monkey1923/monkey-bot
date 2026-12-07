@@ -86,11 +86,14 @@ def startup():
         str(database_path().with_name('instance-scheduler.sqlite3'))
     )).expanduser()
     scheduler_path.parent.mkdir(parents=True, exist_ok=True)
-    active_limit = int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '160'))
+    # The active limit is a safety ceiling, not a target. Actual concurrency
+    # is further bounded by each connected host's measured CPU/RAM/disk limits.
+    active_limit = int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '500'))
+    profile_capacity = int(os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '500'))
     scheduler = InstanceScheduler(
         scheduler_path,
         active_limit=active_limit,
-        total_capacity_limit=500,
+        total_capacity_limit=profile_capacity,
     )
     relay_path = Path(os.getenv('MONKEY_BOT_SCREEN_RELAY_DB', str(database_path().with_name('screen-relay.sqlite3')))).expanduser()
     screen_relay = ScreenRelay(relay_path)
