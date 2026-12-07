@@ -49,11 +49,13 @@ class HostAgent:
         # blocked. Keep the heartbeat visible, renew already-owned guests, but
         # never recover or dispatch additional work on a blocked host.
         if capacity.readiness_status == "blocked" or capacity.max_instances <= 0:
+            starting_renewals = self.worker.maintain_starting()
             renewals = self.worker.maintain_running()
             return {
                 "host_id": self.worker.host_id,
                 "state": "readiness_blocked",
                 "readiness_blockers": list(capacity.readiness_blockers),
+                "starting_renewals": starting_renewals,
                 "renewals": renewals,
                 "dispatch": {"state": "skipped", "reason": "host readiness blocked"},
             }
