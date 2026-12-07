@@ -466,10 +466,10 @@ class RegistryTests(unittest.TestCase):
                 'memory_mb': 8192, 'storage_mb': 10000, 'max_instances': 4
             })
             self.assertEqual(response.status_code, 201)
-        queued_a = host_a.post('/api/runtime/instances/queue', json={
+        queued_a = self.client.post('/api/runtime/instances/queue', json={
             'instance_id': 'recovery-nest-a', 'platform': 'android'
         })
-        queued_b = host_b.post('/api/runtime/instances/queue', json={
+        queued_b = self.client.post('/api/runtime/instances/queue', json={
             'instance_id': 'recovery-nest-b', 'platform': 'android'
         })
         self.assertEqual(queued_a.status_code, 202)
