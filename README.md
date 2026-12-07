@@ -104,6 +104,16 @@ Fleet administrators can create a one-use enrollment code for a named host:
 
 The host agent must still pass the Linux/x86_64, KVM, emulator, ADB, AVD, memory, disk, and adapter readiness checks before it can advertise schedulable capacity. Enrollment authenticates a host identity; it does not prove that the machine is trustworthy or ready.
 
+A host can save its one-time enrollment credential without placing it on the command line:
+
+```bash
+python scripts/enroll_runtime_host.py \
+  --coordinator https://YOUR-MONKEY-BOT-SERVER \
+  --host-id YOUR-HOST-ID
+```
+
+The script prompts for the enrollment code and creates `~/.config/monkey-bot/host-token.env` with owner-only permissions. It refuses to overwrite an existing secret file. Load the file into the agent process before launch (for example, `set -a; . ~/.config/monkey-bot/host-token.env; set +a`). Keep this file out of source control and backups that are not protected.
+
 ## Host heartbeat agent (Linux prototype)
 
 A small Python check-in client is available at `scripts/instance_heartbeat.py`. It reports host-side instance health only; it does not automate or interact with the game. It requires Python 3.10+ and the standard library.
