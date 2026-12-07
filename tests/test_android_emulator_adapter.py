@@ -102,6 +102,31 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     @patch("app.android_emulator_adapter.subprocess.Popen")
     @patch("app.android_emulator_adapter.subprocess.run")
+    def test_refuses_to_share_console_port_between_active_profiles(self, run, popen):
+        run.return_value = MagicMock(
+            stdout="Test_Device\\nOther_Device\\n", returncode=0
+        )
+        first_process = MagicMock()
+        first_process.poll.return_value = None
+        first_process.pid = 1234
+        popen.return_value = first_process
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device" if instance_id == "nest-1" else "Other_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            port_for_instance=lambda instance_id: 5570,
+        )
+        with patch.object(
+            adapter, "check",
+            return_value={"available": True, "avds": ["Test_Device", "Other_Device"]},
+        ):
+            adapter.start("nest-1")
+            with self.assertRaisesRegex(RuntimeError, "console port 5570 is already assigned"):
+                adapter.start("nest-2")
+        popen.assert_called_once()
+
+    @patch("app.android_emulator_adapter.subprocess.Popen")
+    @patch("app.android_emulator_adapter.subprocess.run")
     def test_refuses_to_share_one_active_avd_between_profiles(self, run, popen):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
