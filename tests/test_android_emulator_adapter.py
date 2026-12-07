@@ -100,6 +100,23 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         self.assertIn(["-port", "5570"][0], command)
         self.assertEqual(command[command.index("-port") + 1], "5570")
 
+    def test_console_port_claim_rejects_emulator_with_implicit_port(self):
+        proc_root = Path(self.tempdir.name) / "proc-implicit-port"
+        process_dir = proc_root / "4322"
+        process_dir.mkdir(parents=True)
+        (process_dir / "cmdline").write_bytes(
+            b"/opt/android/emulator\0-avd\0Other_Device\0"
+        )
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+            ownership_dir=Path(self.tempdir.name) / "implicit-port-locks",
+        )
+        with self.assertRaisesRegex(RuntimeError, "no explicit console port"):
+            adapter._claim_console_port("nest-1", 5592)
+        self.assertNotIn("nest-1", adapter._port_fds)
     def test_console_port_claim_rejects_unmanaged_emulator_using_port(self):
         proc_root = Path(self.tempdir.name) / "proc-unmanaged-port"
         process_dir = proc_root / "4321"
