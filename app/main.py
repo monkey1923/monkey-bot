@@ -294,6 +294,44 @@ def _require_workspace_role(db, workspace_id: str, user_id: str, allowed: tuple[
     return membership['role']
 
 
+@app.get('/api/workspaces/{workspace_id}/capacity')
+def workspace_capacity(workspace_id: str, request: Request):
+    """Return workspace usage and configured fleet ceilings; this is not a reservation."""
+    with connect() as db:
+        selected_workspace = request_workspace_id(request, db)
+        if selected_workspace != workspace_id:
+            raise HTTPException(403, 'You are not a member of this workspace.')
+        accounts = db.execute(
+            'SELECT COUNT(*) AS total FROM accounts WHERE workspace_id=?',
+            (workspace_id,)
+        ).fetchone()['total']
+        profiles = db.execute(
+            'SELECT COUNT(*) AS total FROM android_instances WHERE workspace_id=?',
+            (workspace_id,)
+        ).fetchone()['total']
+        assigned = db.execute(
+            'SELECT COUNT(*) AS total FROM assignments WHERE workspace_id=? AND released_at IS NULL',
+            (workspace_id,)
+        ).fetchone()['total']
+        fleet_profiles = db.execute(
+            'SELECT COUNT(*) AS total FROM android_instances'
+        ).fetchone()['total']
+    profile_limit = max(0, int(os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '500')))
+    active_limit = max(0, int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '500')))
+    return {
+        'workspace_id': workspace_id,
+        'accounts': accounts,
+        'profiles': profiles,
+        'assigned_profiles': assigned,
+        'unassigned_profiles': profiles - assigned,
+        'fleet_profiles_registered': fleet_profiles,
+        'configured_profile_limit': profile_limit,
+        'configured_active_limit': active_limit,
+        'profile_slots_remaining_global': max(0, profile_limit - fleet_profiles),
+        'note': 'Configured limits are fleet ceilings, not reserved per-workspace quotas. Actual running capacity depends on healthy host resources.'
+    }
+
+
 @app.post('/api/workspaces/{workspace_id}/invites', status_code=status.HTTP_201_CREATED)
 def create_workspace_invite(workspace_id: str, payload: WorkspaceInviteCreate, request: Request):
     user_id = getattr(request.state, 'user_id', None)
