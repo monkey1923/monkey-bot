@@ -61,8 +61,7 @@ def main() -> int:
     )
     print(json.dumps(report, indent=2), flush=True)
     if args.check:
-        required = (report.get("emulator_path"), report.get("adb_path"), report.get("avds"))
-        return 0 if all(required) else 2
+        return 0 if report.get("runtime_ready") is True else 2
 
     host_id = str(config["host_id"])
     runtime_platform = str(config.get("platform", "android"))
