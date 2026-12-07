@@ -93,6 +93,17 @@ python scripts/run_host_agent.py --config config/host-agent.example.json --check
 
 The report includes the discovered Android Emulator and ADB executables, configured AVDs, CPU/RAM/disk planning bounds, KVM accessibility, host architecture, and explicit readiness blockers. The preflight does not install packages, download system images, create AVDs, or launch guests. The check exits successfully only when the emulator executable, ADB executable, and at least one AVD are available. Missing KVM is reported separately as a hardware-acceleration blocker; a positive resource estimate is not a load test or a promise that the host can run a particular fleet size.
 
+## Enrolling a remote runtime host
+
+Fleet administrators can create a one-use enrollment code for a named host:
+
+- `POST /api/admin/runtime/hosts/{host_id}/enrollment-code` — admin bearer token required; returns a code that expires after 30 minutes. Creating a replacement revokes any unused code for that host.
+- `POST /api/runtime/hosts/enroll` — submit `{ "host_id": "...", "enrollment_code": "..." }`; the code is consumed atomically and the response contains a host-scoped bearer token. The enrollment endpoint is public by design, but possession of the high-entropy, host-bound, expiring code is required.
+- Store the returned token only in the host's secret environment as `MONKEY_BOT_HOST_TOKEN`. It is shown once; an administrator can rotate or revoke host credentials from the protected credential endpoints.
+- The enrolled host registers and heartbeats only as its own host ID. It can claim work only through `POST /api/runtime/hosts/{host_id}/claim`; global fleet scheduling and host credential administration remain administrator-only.
+
+The host agent must still pass the Linux/x86_64, KVM, emulator, ADB, AVD, memory, disk, and adapter readiness checks before it can advertise schedulable capacity. Enrollment authenticates a host identity; it does not prove that the machine is trustworthy or ready.
+
 ## Host heartbeat agent (Linux prototype)
 
 A small Python check-in client is available at `scripts/instance_heartbeat.py`. It reports host-side instance health only; it does not automate or interact with the game. It requires Python 3.10+ and the standard library.
