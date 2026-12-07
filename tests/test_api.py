@@ -73,7 +73,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(host.post('/api/runtime/hosts/host-a/heartbeat').status_code, 200)
         self.assertEqual(host.post('/api/runtime/hosts/host-b/heartbeat').status_code, 401)
         self.assertEqual(host.get('/api/accounts').status_code, 401)
-        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 403)
+        self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-b'}).status_code, 401)
         self.assertEqual(host.post('/api/runtime/schedule', params={'host_id':'host-a'}).status_code, 403)
         self.assertEqual(host.post('/api/runtime/hosts/host-b/claim').status_code, 403)
         self.assertEqual(self.client.post('/api/runtime/instances/queue', json={
