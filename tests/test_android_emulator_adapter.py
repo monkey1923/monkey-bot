@@ -381,7 +381,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_revalidates_ownership_for_existing_local_process(self, run, popen):
         import json
-        run.return_value = MagicMock(stdout="Test_Device\\n", returncode=0)
+        run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
         process = MagicMock()
         process.poll.return_value = None
         process.pid = 1234
@@ -391,7 +391,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         handle = self.adapter._ownership_fds["nest-1"]
         handle.seek(0)
         handle.truncate()
-        handle.write(json.dumps({"instance_id": "nest-2", "pid": 1234}) + "\\n")
+        handle.write(json.dumps({"instance_id": "nest-2", "pid": 1234}) + "\n")
         handle.flush()
         with self.assertRaisesRegex(RuntimeError, "process identity does not match"):
             self.adapter.start("nest-1")
