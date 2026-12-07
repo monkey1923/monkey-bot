@@ -27,6 +27,8 @@ async def _host_token_can_access(request: Request, host_id: str) -> bool:
         return True
     if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/heartbeat':
         return True
+    if request.method == 'POST' and path == f'/api/runtime/hosts/{host_id}/claim':
+        return True
     if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/leases':
         return True
     if request.method == 'GET' and path == f'/api/runtime/hosts/{host_id}/screen-requests/next':
@@ -1162,6 +1164,17 @@ def queue_runtime_instance(payload: RuntimeInstanceEnqueue, request: Request):
             workspace_id = registered['workspace_id'] if registered else 'default'
     get_scheduler().enqueue(**payload.model_dump(), workspace_id=workspace_id)
     return {'instance_id': payload.instance_id, 'workspace_id': workspace_id, 'state': 'queued'}
+
+
+@app.post('/api/runtime/hosts/{host_id}/claim')
+def claim_runtime_host_work(request: Request, host_id: str, limit: int = 1):
+    """Let a host claim work only for itself; fleet-wide dispatch remains admin-only."""
+    if getattr(request.state, 'auth_kind', None) != 'runtime_host' or getattr(request.state, 'runtime_host_id', None) != host_id:
+        raise HTTPException(403, 'Host credential cannot claim work for another host.')
+    maximum = get_scheduler().active_limit
+    if limit < 1 or limit > maximum:
+        raise HTTPException(422, f'limit must be between 1 and {maximum}')
+    return {'assignments': get_scheduler().schedule(limit=limit, host_id=host_id)}
 
 
 @app.post('/api/runtime/schedule')
