@@ -98,6 +98,14 @@ class InstanceScheduler:
                     ON instance_profiles(state, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_instances_host
                     ON instance_profiles(host_id, state);
+                CREATE TABLE IF NOT EXISTS runtime_guest_health (
+                    instance_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    detail TEXT,
+                    checked_at REAL NOT NULL,
+                    FOREIGN KEY(instance_id) REFERENCES instance_profiles(instance_id)
+                        ON DELETE CASCADE
+                );
             """)
 
     @staticmethod
@@ -263,6 +271,24 @@ class InstanceScheduler:
                 WHERE instance_id=? AND state='starting' AND lease_token=?
                   AND lease_expires >= ? AND (? IS NULL OR host_id=?)
             """, (self.clock(), instance_id, lease_token, self.clock(), host_id, host_id))
+            return cur.rowcount == 1
+
+    def record_guest_health(self, instance_id: str, status: str,
+                            detail: str | None = None) -> bool:
+        """Persist a bounded, non-secret runtime health observation."""
+        self._validate_id(instance_id, "instance_id")
+        allowed = {"healthy", "unresponsive", "process_absent", "unknown"}
+        if status not in allowed:
+            raise ValueError("unsupported guest health status")
+        with self._connect() as db:
+            cur = db.execute("""
+                INSERT INTO runtime_guest_health(instance_id,status,detail,checked_at)
+                SELECT instance_id,?,?,? FROM instance_profiles
+                WHERE instance_id=?
+                ON CONFLICT(instance_id) DO UPDATE SET
+                    status=excluded.status, detail=excluded.detail,
+                    checked_at=excluded.checked_at
+            """, (status, (detail or "")[:240] or None, self.clock(), instance_id))
             return cur.rowcount == 1
 
     def renew_lease(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
@@ -517,14 +543,21 @@ class InstanceScheduler:
                 orphaned_profiles.append(orphan)
             guest_statuses = []
             for row in db.execute("""
-                SELECT instance_id, platform, state, host_id, updated_at,
-                       lease_expires, last_error
-                FROM instance_profiles
-                ORDER BY state, host_id, instance_id
+                SELECT p.instance_id, p.platform, p.state, p.host_id, p.updated_at,
+                       p.lease_expires, p.last_error,
+                       COALESCE(g.status, 'unknown') runtime_health,
+                       g.detail runtime_health_detail, g.checked_at runtime_health_checked_at
+                FROM instance_profiles p
+                LEFT JOIN runtime_guest_health g ON g.instance_id=p.instance_id
+                ORDER BY p.state, p.host_id, p.instance_id
             """).fetchall():
                 guest = dict(row)
                 guest["state_age_seconds"] = max(
                     0, int(current - float(guest["updated_at"]))
+                )
+                checked_at = guest.get("runtime_health_checked_at")
+                guest["runtime_health_age_seconds"] = (
+                    max(0, int(current - float(checked_at))) if checked_at is not None else None
                 )
                 expiry = guest.pop("lease_expires")
                 guest["lease_seconds_remaining"] = (
