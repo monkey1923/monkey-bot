@@ -204,7 +204,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with (
             patch("app.android_emulator_adapter.os.kill") as kill,
-            patch("app.android_emulator_adapter.time.monotonic", side_effect=[0, 6]),
+            patch("app.android_emulator_adapter.time.monotonic", side_effect=[0, 11, 12, 18]),
         ):
             with self.assertRaisesRegex(RuntimeError, "ownership remains reserved"):
                 adapter.stop("nest-1")
