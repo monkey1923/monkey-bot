@@ -533,6 +533,11 @@ class InstanceScheduler:
                       AND state IN ('starting','running','stopping','orphaned')
                       AND (? IS NULL OR host_id=?)
                 """, (now, instance_id, lease_token, host_id, host_id))
+            if cur.rowcount == 1:
+                db.execute(
+                    "DELETE FROM runtime_lease_recovery WHERE instance_id=? AND lease_token=?",
+                    (instance_id, lease_token),
+                )
             return cur.rowcount == 1
 
     def reap_expired_leases(self) -> int:
@@ -549,6 +554,13 @@ class InstanceScheduler:
                 WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
             """, (now, now, now)).rowcount
+            db.execute("""
+                DELETE FROM runtime_lease_recovery
+                WHERE instance_id IN (
+                    SELECT instance_id FROM instance_profiles
+                    WHERE state='queued' AND lease_token IS NULL
+                )
+            """)
             # A running guest with an expired lease is NOT automatically queued:
             # its old host may still have the emulator alive during a partition.
             # Keep its resources reserved until that host confirms it stopped.
@@ -595,6 +607,11 @@ class InstanceScheduler:
                     last_error='operator confirmed previous host stopped; requeued'
                 WHERE instance_id=? AND state='orphaned' AND host_id=?
             """, (self.clock(), instance_id, expected_host_id))
+            if cur.rowcount == 1:
+                db.execute(
+                    "DELETE FROM runtime_lease_recovery WHERE instance_id=?",
+                    (instance_id,),
+                )
             return cur.rowcount == 1
 
     def leases_for_host(self, host_id: str) -> list[dict[str, Any]]:
