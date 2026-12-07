@@ -23,6 +23,22 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             ownership_dir=Path(self.tempdir.name) / "ownership",
         )
 
+    def test_process_start_time_parses_stat_with_parentheses_in_command_name(self):
+        proc_root = Path(self.tempdir.name) / "proc-start-time"
+        process_dir = proc_root / "4321"
+        process_dir.mkdir(parents=True)
+        fields = ["S"] + ["0"] * 18 + ["987654"]
+        (process_dir / "stat").write_text("4321 (emulator (worker)) " + " ".join(fields), encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary,
+            avd_home=self.avd_home,
+            proc_root=proc_root,
+        )
+        self.assertEqual(adapter._process_start_time(4321), 987654)
+
+    def test_process_start_time_returns_none_for_exited_process(self):
+        self.assertIsNone(self.adapter._process_start_time(999999))
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_check_lists_configured_avds(self, run):
         run.return_value = MagicMock(stdout="Test_Device\n", returncode=0)
