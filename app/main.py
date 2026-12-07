@@ -74,11 +74,23 @@ async def require_api_token(request: Request, call_next):
                 request.state.runtime_host_id = host_credential['host_id']
                 request.state.auth_kind = 'runtime_host'
             elif user_credential:
-                allowed_user_paths = {'/api/users/me', '/api/users/workspaces', '/api/auth/logout', '/api/auth/accept-invite'}
+                allowed_user_paths = {
+                    '/api/users/me', '/api/users/workspaces', '/api/auth/logout',
+                    '/api/auth/accept-invite', '/api/accounts', '/api/instances',
+                    '/api/assignments', '/api/activity', '/api/activity/summary',
+                }
+                allowed_user_prefixes = (
+                    '/api/accounts/', '/api/instances/', '/api/assignments/',
+                    '/api/workspaces/',
+                )
+                is_workspace_data_route = (
+                    request.url.path in allowed_user_paths or
+                    any(request.url.path.startswith(prefix) for prefix in allowed_user_prefixes)
+                )
                 is_workspace_invite_route = request.url.path.startswith('/api/workspaces/') and request.url.path.endswith('/invites')
                 if is_workspace_invite_route:
                     allowed_user_paths.add(request.url.path)
-                if request.url.path not in allowed_user_paths:
+                if not is_workspace_data_route and request.url.path not in allowed_user_paths:
                     return JSONResponse(status_code=403, content={
                         'detail': 'Player access to fleet data is not enabled until workspace isolation is complete.'
                     })
