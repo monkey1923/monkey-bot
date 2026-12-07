@@ -93,14 +93,7 @@ async def require_api_token(request: Request, call_next):
                 )
                 if not ownership_exempt:
                     supplied_owner = request.headers.get('X-Monkey-Agent-Ownership', '')
-                    with connect() as db:
-                        ownership = db.execute(
-                            'SELECT owner_token, lease_expires FROM runtime_host_agent_ownership WHERE host_id=?',
-                            (host_id,),
-                        ).fetchone()
-                    if (not supplied_owner or not ownership or
-                            not hmac.compare_digest(supplied_owner, ownership['owner_token']) or
-                            float(ownership['lease_expires']) <= __import__('time').time()):
+                    if not get_scheduler().validate_host_agent_ownership(host_id, supplied_owner):
                         return JSONResponse(status_code=409, content={
                             'detail': 'Host agent ownership is missing, expired, or held by another agent.'
                         })
