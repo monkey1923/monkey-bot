@@ -324,6 +324,52 @@ def instance_health(stale_after_seconds: int = 300):
             'counts': counts, 'instances': instances}
 
 
+@app.get('/api/dashboard/summary')
+def dashboard_summary():
+    """Return one compact, read-only overview for the fleet dashboard."""
+    with connect() as db:
+        account_rows = db.execute(
+            "SELECT status, COUNT(*) AS amount FROM accounts GROUP BY status"
+        ).fetchall()
+        instance_rows = db.execute(
+            "SELECT status, COUNT(*) AS amount FROM android_instances GROUP BY status"
+        ).fetchall()
+        assignment_count = db.execute(
+            "SELECT COUNT(*) FROM assignments WHERE released_at IS NULL"
+        ).fetchone()[0]
+        available_accounts = db.execute("""
+            SELECT COUNT(*) FROM accounts ac
+            WHERE ac.status='active'
+              AND NOT EXISTS (
+                SELECT 1 FROM assignments a
+                WHERE a.account_id=ac.id AND a.released_at IS NULL
+              )
+        """).fetchone()[0]
+        available_instances = db.execute("""
+            SELECT COUNT(*) FROM android_instances i
+            WHERE i.status='online'
+              AND NOT EXISTS (
+                SELECT 1 FROM assignments a
+                WHERE a.instance_id=i.id AND a.released_at IS NULL
+              )
+        """).fetchone()[0]
+    return {
+        'accounts': {
+            'total': sum(row['amount'] for row in account_rows),
+            'by_status': {row['status']: row['amount'] for row in account_rows},
+            'available_for_assignment': available_accounts,
+        },
+        'instances': {
+            'total': sum(row['amount'] for row in instance_rows),
+            'by_status': {row['status']: row['amount'] for row in instance_rows},
+            'available_for_assignment': available_instances,
+        },
+        'assignments': {'active': assignment_count},
+        'fleet': get_scheduler().snapshot(),
+        'generated_at': now(),
+    }
+
+
 @app.post('/api/assignments', status_code=status.HTTP_201_CREATED)
 def assign_account(payload: AssignmentCreate):
     with connect() as db:
