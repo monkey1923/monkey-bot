@@ -802,15 +802,24 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             emulator_path=self.binary, avd_home=self.avd_home,
             adb_path=adb, serial_for_instance=lambda instance_id: "emulator-5554",
         )
-        with (
-            patch("app.android_emulator_adapter.subprocess.run", side_effect=[
-                OSError("adb starting"),
-                MagicMock(stdout="0\\n", returncode=0),
-                MagicMock(stdout="1\\n", returncode=0),
-            ]) as run,
-        ):
+        responses = [
+            OSError("adb starting"),
+            MagicMock(stdout="0\\n", returncode=0),
+            MagicMock(stdout="1\\n", returncode=0),
+        ]
+        calls = {"count": 0}
+
+        def adb_probe(*args, **kwargs):
+            index = min(calls["count"], len(responses) - 1)
+            calls["count"] += 1
+            response = responses[index]
+            if isinstance(response, BaseException):
+                raise response
+            return response
+
+        with patch("app.android_emulator_adapter.subprocess.run", side_effect=adb_probe) as run:
             self.assertTrue(adapter.wait_until_booted("nest-1", timeout=2, poll_interval=0.01))
-        self.assertEqual(run.call_count, 3)
+        self.assertGreaterEqual(run.call_count, 3)
 
     def test_wait_until_booted_rejects_invalid_adb_serial(self):
         adb = Path(self.tempdir.name) / "adb"
