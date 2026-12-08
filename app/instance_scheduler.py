@@ -122,6 +122,7 @@ class InstanceScheduler:
                     instance_id TEXT PRIMARY KEY,
                     lease_token TEXT NOT NULL,
                     restart_attempts INTEGER NOT NULL DEFAULT 0 CHECK(restart_attempts >= 0),
+                    restart_pending INTEGER NOT NULL DEFAULT 0 CHECK(restart_pending IN (0,1)),
                     startup_started_at REAL,
                     FOREIGN KEY(instance_id) REFERENCES instance_profiles(instance_id)
                         ON DELETE CASCADE
@@ -143,6 +144,8 @@ class InstanceScheduler:
             recovery_columns = {row["name"] for row in db.execute("PRAGMA table_info(runtime_lease_recovery)")}
             if "health_failures" not in recovery_columns:
                 db.execute("ALTER TABLE runtime_lease_recovery ADD COLUMN health_failures INTEGER NOT NULL DEFAULT 0")
+            if "restart_pending" not in recovery_columns:
+                db.execute("ALTER TABLE runtime_lease_recovery ADD COLUMN restart_pending INTEGER NOT NULL DEFAULT 0")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(instance_profiles)")}
             if "failure_count" not in columns:
                 db.execute("ALTER TABLE instance_profiles ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
@@ -555,11 +558,11 @@ class InstanceScheduler:
         self._validate_id(instance_id, "instance_id")
         with self._connect() as db:
             row = db.execute("""
-                SELECT restart_attempts, health_failures, startup_started_at
+                SELECT restart_attempts, health_failures, restart_pending, startup_started_at
                 FROM runtime_lease_recovery
                 WHERE instance_id=? AND lease_token=?
             """, (instance_id, lease_token)).fetchone()
-        return dict(row) if row else {"restart_attempts": 0, "health_failures": 0, "startup_started_at": None}
+        return dict(row) if row else {"restart_attempts": 0, "health_failures": 0, "restart_pending": 0, "startup_started_at": None}
 
 
     def record_lease_health_failure(self, instance_id: str, lease_token: str) -> int:
@@ -598,20 +601,33 @@ class InstanceScheduler:
         now = self.clock()
         with self._connect() as db:
             db.execute("""
-                INSERT INTO runtime_lease_recovery(instance_id,lease_token,restart_attempts)
-                SELECT instance_id,?,1 FROM instance_profiles
+                INSERT INTO runtime_lease_recovery(instance_id,lease_token,restart_attempts,restart_pending)
+                SELECT instance_id,?,1,1 FROM instance_profiles
                 WHERE instance_id=? AND lease_token=? AND state IN ('starting','running')
                 ON CONFLICT(instance_id) DO UPDATE SET
                     lease_token=excluded.lease_token,
                     restart_attempts=CASE
                         WHEN runtime_lease_recovery.lease_token=excluded.lease_token
-                        THEN runtime_lease_recovery.restart_attempts+1 ELSE 1 END
+                        THEN runtime_lease_recovery.restart_attempts+1 ELSE 1 END,
+                    restart_pending=1
             """, (lease_token, instance_id, lease_token))
             row=db.execute("""
                 SELECT restart_attempts FROM runtime_lease_recovery
                 WHERE instance_id=? AND lease_token=?
             """, (instance_id, lease_token)).fetchone()
         return int(row["restart_attempts"]) if row else 0
+
+    def complete_lease_restart(self, instance_id: str, lease_token: str) -> bool:
+        """Clear the interrupted-restart marker after Android is confirmed healthy."""
+        with self._connect() as db:
+            cur = db.execute("""
+                UPDATE runtime_lease_recovery SET restart_pending=0
+                WHERE instance_id=? AND lease_token=? AND EXISTS (
+                    SELECT 1 FROM instance_profiles
+                    WHERE instance_id=? AND lease_token=? AND state='running'
+                )
+            """, (instance_id, lease_token, instance_id, lease_token))
+        return cur.rowcount == 1
 
     def set_lease_startup_time(self, instance_id: str, lease_token: str,
                                started_at: float) -> bool:
