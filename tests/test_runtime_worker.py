@@ -536,6 +536,22 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(result["state"], "launch_failed")
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_partial_launch_failure_quarantines_if_cleanup_fails(self):
+        class PartialLaunchAdapter(FakeAdapter):
+            def start(self, instance_id):
+                self.started.append(instance_id)
+                raise RuntimeError("launch failed after process creation")
+            def stop(self, instance_id):
+                raise RuntimeError("partial guest would not stop")
+
+        adapter = PartialLaunchAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = worker.run_once()
+        self.assertEqual(result["state"], "stop_failed_quarantined")
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["orphaned"], 1)
+        self.assertEqual(self.scheduler.snapshot()["states"].get("queued", 0), 0)
+
     def test_lease_lost_after_launch_stops_guest(self):
         class ExpiringAdapter(FakeAdapter):
             def start(inner_self, instance_id):
