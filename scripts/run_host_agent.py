@@ -86,6 +86,17 @@ def runtime_capacity_is_schedulable(capacity) -> bool:
     """Require a fully ready probe and at least one schedulable guest slot."""
     return capacity.readiness_status == "ready" and capacity.max_instances > 0
 
+def assigned_avd_names(registry) -> set[str]:
+    """Return every AVD reserved by a persistent instance."""
+    assignments = registry.snapshot()
+    names = set()
+    for item in assignments:
+        name = item.get("avd_name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("AVD registry contains an invalid assignment")
+        names.add(name.strip())
+    return names
+
 
 def register_blocked_host(scheduler, capacity, reason: str) -> None:
     """Publish a zero-capacity readiness failure without losing probe blockers."""
@@ -167,9 +178,7 @@ def main() -> int:
             # Preserve AVDs already bound to persistent instances when the
             # configured pool target is reduced. These devices must remain
             # discoverable so the adapter can reattach existing guests.
-            assigned_avds = {
-                str(item["avd_name"]) for item in avd_registry.snapshot()
-            }
+            assigned_avds = assigned_avd_names(avd_registry)
             provisioner.ensure_pool(
                 target_pool, avd_names, assigned_avds=assigned_avds
             )
