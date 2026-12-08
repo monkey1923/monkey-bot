@@ -5,6 +5,7 @@ from scripts.run_host_agent import (
     assigned_avd_names,
     managed_avd_capacity_ceiling,
     select_managed_avds,
+    system_image_is_installed,
 )
 
 
@@ -60,6 +61,33 @@ class RunHostAgentTests(unittest.TestCase):
     def test_capacity_ceiling_rejects_negative_values(self):
         with self.assertRaises(ValueError):
             managed_avd_capacity_ceiling(2, -1)
+
+    def test_system_image_check_reads_local_inventory_only(self):
+        runner = Mock(return_value=Mock(
+            stdout="Installed packages:\nPath | Version | Description | Location\n"
+                   "system-images;android-35;google_apis;x86_64 | 2 | Android image | local\n"
+        ))
+        self.assertTrue(system_image_is_installed(
+            "/sdk/sdkmanager", "system-images;android-35;google_apis;x86_64",
+            runner=runner,
+        ))
+        runner.assert_called_once_with(
+            ["/sdk/sdkmanager", "--list_installed"],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+
+    def test_system_image_check_does_not_match_partial_package(self):
+        runner = Mock(return_value=Mock(
+            stdout="system-images;android-35;google_apis;x86 | 2 | Android image | local\n"
+        ))
+        self.assertFalse(system_image_is_installed(
+            "/sdk/sdkmanager", "system-images;android-35;google_apis;x86_64",
+            runner=runner,
+        ))
+
+    def test_system_image_check_requires_package_name(self):
+        with self.assertRaises(ValueError):
+            system_image_is_installed("/sdk/sdkmanager", " ")
 
 
 if __name__ == "__main__":
