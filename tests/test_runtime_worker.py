@@ -251,7 +251,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, [])
         self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
 
-    def test_maintain_starting_stops_guest_when_lease_is_lost(self):
+    def test_maintain_starting_does_not_stop_guest_after_lease_loss(self):
         class BootingAdapter(FakeAdapter):
             def is_booted(self, instance_id):
                 return False
@@ -261,9 +261,10 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(worker.run_once()["state"], "booting")
         self.clock.value += 31
         lost = worker.maintain_starting()
-        self.assertEqual(lost[0]["state"], "lease_lost")
-        self.assertEqual(adapter.stopped, ["nest-a"])
-        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        self.assertEqual(lost[0]["state"], "lease_lost_unmanaged")
+        self.assertEqual(adapter.stopped, [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
+        self.assertFalse(worker._starting_leases)
     def test_boot_probe_failure_releases_starting_guest_safely(self):
         class ProbeErrorAdapter(FakeAdapter):
             def is_booted(self, instance_id):
@@ -595,6 +596,26 @@ class RuntimeWorkerTests(unittest.TestCase):
         second = worker.maintain_running()
         self.assertEqual(second[0]["state"], "renewed")
         self.assertEqual(adapter.stopped, [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
+    def test_running_guest_is_not_stopped_after_lease_renewal_fails(self):
+        class UnhealthyAdapter(FakeAdapter):
+            def health_status(self, instance_id):
+                return "android_not_booted"
+
+        adapter = UnhealthyAdapter()
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=1,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        self.clock.value += 31
+        lost = worker.maintain_running()
+        self.assertEqual(lost[0]["state"], "lease_lost_unmanaged")
+        self.assertEqual(adapter.stopped, [])
+        self.assertFalse(worker._running_leases)
         self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
 
     def test_persistent_adb_failures_stop_guest_only_after_threshold(self):
