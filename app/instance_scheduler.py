@@ -718,37 +718,29 @@ class InstanceScheduler:
             return cur.rowcount == 1
 
     def reap_expired_leases(self) -> int:
-        """Return expired assignments to the queue for safe retry."""
+        """Quarantine expired guest leases until the former host confirms shutdown."""
         now = self.clock()
         with self._connect() as db:
+            # A starting guest may already have an emulator process even though
+            # Android has not acknowledged boot. Releasing it here could let a
+            # second host launch the same profile while the first process survives.
             starting = db.execute("""
                 UPDATE instance_profiles
-                SET state='queued', host_id=NULL, lease_token=NULL,
-                    lease_expires=NULL, updated_at=?,
-                    last_error='startup lease expired before acknowledgement',
-                    failure_count=failure_count + 1,
-                    retry_after=? + MIN(900, 30 * (1 << MIN(failure_count, 5)))
+                SET state='orphaned', updated_at=?,
+                    last_error='startup lease expired; awaiting host stop confirmation'
                 WHERE state='starting'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
-            """, (now, now, now)).rowcount
-            db.execute("""
-                DELETE FROM runtime_lease_recovery
-                WHERE instance_id IN (
-                    SELECT instance_id FROM instance_profiles
-                    WHERE state='queued' AND lease_token IS NULL
-                )
-            """)
-            # A running guest with an expired lease is NOT automatically queued:
-            # its old host may still have the emulator alive during a partition.
-            # Keep its resources reserved until that host confirms it stopped.
-            orphaned = db.execute("""
+            """, (now, now)).rowcount
+            # Running guests are likewise retained until their original host
+            # explicitly confirms shutdown. Neither path clears lease identity.
+            running = db.execute("""
                 UPDATE instance_profiles
                 SET state='orphaned', updated_at=?,
                     last_error='running lease expired; awaiting host stop confirmation'
                 WHERE state='running'
                   AND lease_expires IS NOT NULL AND lease_expires < ?
             """, (now, now)).rowcount
-            return starting + orphaned
+            return starting + running
 
     def quarantine_lease(self, instance_id: str, lease_token: str,
                          host_id: str, reason: str) -> bool:
