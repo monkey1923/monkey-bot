@@ -161,6 +161,23 @@ class RuntimeWorker:
                 })
                 continue
             if not process_running:
+                recovery_state = self.scheduler.lease_recovery_state(instance_id, token)
+                if recovery_state.get("restart_pending"):
+                    # A prior worker may have died between stop/start. Confirm a
+                    # clean stop before releasing the lease; a failed stop is
+                    # quarantined rather than allowing a duplicate guest launch.
+                    try:
+                        self.adapter.stop(instance_id)
+                    except Exception as exc:
+                        quarantined = self.scheduler.quarantine_lease(
+                            instance_id, token, self.host_id,
+                            f"interrupted restart recovery stop failed: {type(exc).__name__}",
+                        )
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "quarantined" if quarantined else "blocked",
+                        })
+                        continue
                 released = self.scheduler.release(
                     instance_id, token, "guest process absent during host-agent recovery",
                     host_id=self.host_id,
@@ -387,6 +404,9 @@ class RuntimeWorker:
                     reset_failures = getattr(self.scheduler, "reset_lease_health_failures", None)
                     if callable(reset_failures):
                         reset_failures(instance_id, token)
+                    complete_restart = getattr(self.scheduler, "complete_lease_restart", None)
+                    if callable(complete_restart):
+                        complete_restart(instance_id, token)
                 elif health_state != "process_absent" and probe_name != "process":
                     record_failure = getattr(self.scheduler, "record_lease_health_failure", None)
                     failures = (record_failure(instance_id, token) if callable(record_failure)
