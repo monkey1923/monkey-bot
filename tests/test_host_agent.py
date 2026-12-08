@@ -242,6 +242,35 @@ class HostAgentTests(unittest.TestCase):
         self.assertEqual(completed[0][0:2], ("host-1", "request-1"))
         self.assertEqual(failed, [])
 
+    def test_slow_screenshot_is_not_published_after_guest_lease_expires(self):
+        self.agent.run_once()
+        now = [self.scheduler.clock()]
+        self.scheduler.clock = lambda: now[0]
+
+        class SlowCapture:
+            def capture(inner_self, instance_id):
+                now[0] += 31
+                class Capture:
+                    png = b"png"
+                    width = 100
+                    height = 200
+                    captured_at = "2026-12-06T12:00:00+00:00"
+                return Capture()
+
+        requests = [{"request_id": "slow-request", "instance_id": "nest-1"}]
+        completed = []
+        failed = []
+        self.scheduler.next_screen_request = lambda host_id: requests.pop(0) if requests else None
+        self.scheduler.complete_screen_request = lambda *args: completed.append(args) or True
+        self.scheduler.fail_screen_request = lambda *args: failed.append(args) or True
+        self.agent.screen_capture_service = SlowCapture()
+
+        result = self.agent.process_screen_request()
+        self.assertEqual(result["state"], "lease_lost_unmanaged")
+        self.assertEqual(completed, [])
+        self.assertEqual(failed, [])
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
     def test_agent_refuses_screenshot_for_guest_without_active_lease(self):
         class FakeCapture:
             def capture(self, instance_id):
