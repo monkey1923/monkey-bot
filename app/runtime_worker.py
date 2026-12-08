@@ -238,9 +238,13 @@ class RuntimeWorker:
         try:
             self.adapter.start(instance_id)
         except Exception as exc:
-            self.scheduler.release(instance_id, token, f"launch failed: {type(exc).__name__}",
-                                   host_id=self.host_id)
-            return {"state": "launch_failed", "instance_id": instance_id}
+            # start() can fail after creating a process. Never free the lease
+            # until the adapter confirms that any partial guest was stopped.
+            state = self._stop_and_resolve(
+                instance_id, token, f"launch failed: {type(exc).__name__}",
+                "launch_failed",
+            )
+            return {"state": state, "instance_id": instance_id}
 
         is_booted = getattr(self.adapter, "is_booted", None)
         if callable(is_booted):
