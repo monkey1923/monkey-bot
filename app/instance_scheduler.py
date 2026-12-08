@@ -162,33 +162,56 @@ class InstanceScheduler:
     def register_host(self, capacity: HostCapacity) -> None:
         self._validate_id(capacity.host_id, "host_id")
         self._validate_id(capacity.platform, "platform")
-        values = (capacity.cpu_slots, capacity.memory_mb,
-                  capacity.storage_mb, capacity.max_instances)
-        if any(v < 0 for v in values):
+        values = (
+            capacity.cpu_slots,
+            capacity.memory_mb,
+            capacity.storage_mb,
+            capacity.max_instances,
+        )
+        if any(value < 0 for value in values):
             raise ValueError("host capacities cannot be negative")
+
         now = self.clock()
+        readiness_status = capacity.readiness_status
+        if readiness_status not in {"ready", "blocked", "unknown"}:
+            readiness_status = "unknown"
+        readiness_blockers = list(capacity.readiness_blockers)[:30]
+
         with self._connect() as db:
-            db.execute("""
+            db.execute(
+                """
                 INSERT INTO runtime_hosts
-                (host_id, platform, cpu_slots, memory_mb, storage_mb,
-                 max_instances, last_seen, enabled)
+                    (host_id, platform, cpu_slots, memory_mb, storage_mb,
+                     max_instances, last_seen, enabled)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 1)
                 ON CONFLICT(host_id) DO UPDATE SET
-                  platform=excluded.platform, cpu_slots=excluded.cpu_slots,
-                  memory_mb=excluded.memory_mb, storage_mb=excluded.storage_mb,
-                  max_instances=excluded.max_instances, last_seen=excluded.last_seen,
-                  enabled=1
-            """, (capacity.host_id, capacity.platform, *values, now))
-            import json
-            blockers = list(capacity.readiness_blockers)
-            status = capacity.readiness_status if capacity.readiness_status in {"ready", "blocked", "unknown"} else "unknown"
-            db.execute("""
-                INSERT INTO runtime_host_readiness(host_id,readiness_status,blockers_json,updated_at)
-                VALUES(?,?,?,?)
+                    platform=excluded.platform,
+                    cpu_slots=excluded.cpu_slots,
+                    memory_mb=excluded.memory_mb,
+                    storage_mb=excluded.storage_mb,
+                    max_instances=excluded.max_instances,
+                    last_seen=excluded.last_seen,
+                    enabled=1
+                """,
+                (capacity.host_id, capacity.platform, *values, now),
+            )
+            db.execute(
+                """
+                INSERT INTO runtime_host_readiness
+                    (host_id, readiness_status, blockers_json, updated_at)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(host_id) DO UPDATE SET
-                  readiness_status=excluded.readiness_status,
-                  blockers_json=excluded.blockers_json, updated_at=excluded.updated_at
-            """, (capacity.host_id, status, json.dumps(blockers[:30]), now))
+                    readiness_status=excluded.readiness_status,
+                    blockers_json=excluded.blockers_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    capacity.host_id,
+                    readiness_status,
+                    __import__("json").dumps(readiness_blockers),
+                    now,
+                ),
+            )
 
     def heartbeat(self, host_id: str) -> bool:
         self._validate_id(host_id, "host_id")
