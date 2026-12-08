@@ -103,19 +103,17 @@ class RuntimeWorker:
         if not ready:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 return {"instance_id": instance_id, "state": "booting"}
-            state = self._stop_and_resolve(
-                instance_id, token, "startup lease renewal failed", "lease_lost",
-            )
             self._starting_leases.pop(instance_id, None)
-            return {"instance_id": instance_id, "state": state}
+            self._startup_started_at.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": "lease_lost_unmanaged"}
 
         if not self.scheduler.acknowledge_started(instance_id, token, host_id=self.host_id):
-            state = self._stop_and_resolve(
-                instance_id, token, "lease expired before startup acknowledgement",
-                "lease_lost",
-            )
+            # The coordinator may have transferred this lease to another agent.
+            # Never stop a guest after acknowledgement fails; leave it to the
+            # current owner to inspect and reconcile.
             self._starting_leases.pop(instance_id, None)
-            return {"instance_id": instance_id, "state": state}
+            self._startup_started_at.pop(instance_id, None)
+            return {"instance_id": instance_id, "state": "lease_lost_unmanaged"}
         self._starting_leases.pop(instance_id, None)
         self._startup_started_at.pop(instance_id, None)
         self._running_leases[instance_id] = token
@@ -537,24 +535,13 @@ class RuntimeWorker:
                     renewed["health_record_error"] = health_record_error
                 outcomes.append(renewed)
                 continue
-            stop_error = None
-            try:
-                self.adapter.stop(instance_id)
-            except Exception as exc:
-                stop_error = exc
-            if stop_error is None:
-                self.scheduler.release(instance_id, token, "runtime lease renewal failed",
-                                       host_id=self.host_id)
-                state = "lease_lost"
-            else:
-                self.scheduler.quarantine_lease(
-                    instance_id, token, self.host_id,
-                    f"guest stop failed after runtime lease loss: {type(stop_error).__name__}",
-                )
-                state = "stop_failed_quarantined"
+            # Renewal failure means this worker no longer has authority to
+            # control the guest. Do not stop or release it: a replacement agent
+            # may already be managing the same emulator process.
             self._running_leases.pop(instance_id, None)
             self._next_health_check_at.pop(instance_id, None)
-            outcomes.append({"instance_id": instance_id, "state": state})
+            self._consecutive_health_failures.pop(instance_id, None)
+            outcomes.append({"instance_id": instance_id, "state": "lease_lost_unmanaged"})
         if self._running_leases:
             self._health_check_cursor = last_index % len(self._running_leases)
         else:
