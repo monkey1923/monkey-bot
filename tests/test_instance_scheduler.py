@@ -166,18 +166,28 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(counts.get("uncapped-team", 0), 2)
         self.assertEqual(self.scheduler.workspace_usage("capped-team")["active"], 1)
 
-    def test_total_capacity_is_capped_at_500_and_reported(self):
-        for index in range(500):
+    def test_profile_capacity_is_unlimited_by_default(self):
+        for index in range(750):
             self.scheduler.enqueue(f"capacity-{index:03}", "android")
         snapshot = self.scheduler.snapshot()
-        self.assertEqual(snapshot["total_profiles"], 500)
-        self.assertEqual(snapshot["total_capacity_limit"], 500)
+        self.assertEqual(snapshot["total_profiles"], 750)
+        self.assertIsNone(snapshot["total_capacity_limit"])
+        self.assertIsNone(snapshot["available_profile_slots"])
+
+    def test_optional_total_capacity_limit_is_enforced(self):
+        capped = InstanceScheduler(
+            self.database, active_limit=160, total_capacity_limit=3, clock=self.clock
+        )
+        for index in range(3):
+            capped.enqueue(f"limited-{index}", "android")
+        snapshot = capped.snapshot()
+        self.assertEqual(snapshot["total_profiles"], 3)
+        self.assertEqual(snapshot["total_capacity_limit"], 3)
         self.assertEqual(snapshot["available_profile_slots"], 0)
         with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
-            self.scheduler.enqueue("capacity-overflow", "android")
-        # Re-enqueuing an existing profile is idempotent even at capacity.
-        self.scheduler.enqueue("capacity-000", "android")
-        self.assertEqual(self.scheduler.snapshot()["total_profiles"], 500)
+            capped.enqueue("limited-overflow", "android")
+        capped.enqueue("limited-000", "android")
+        self.assertEqual(capped.snapshot()["total_profiles"], 3)
 
     def test_custom_capacity_and_active_limit_validation(self):
         with self.assertRaises(ValueError):
