@@ -307,6 +307,7 @@ def main() -> int:
         port_for_instance=lambda instance_id: port_registry.assign(
             instance_id, config.get("emulator_console_port_for_instance", {}).get(instance_id),
         ),
+        adb_probe_timeout_seconds=float(config.get("adb_probe_timeout_seconds", 5)),
     )
     actual_status = adapter.check()
     if not actual_status.get("available"):
