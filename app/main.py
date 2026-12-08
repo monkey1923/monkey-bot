@@ -152,7 +152,8 @@ def startup():
     # The active limit is a safety ceiling, not a target. Actual concurrency
     # is further bounded by each connected host's measured CPU/RAM/disk limits.
     active_limit = int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '500'))
-    profile_capacity = int(os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '500'))
+    profile_capacity_raw = os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '').strip()
+    profile_capacity = int(profile_capacity_raw) if profile_capacity_raw else None
     scheduler = InstanceScheduler(
         scheduler_path,
         active_limit=active_limit,
@@ -342,7 +343,8 @@ def workspace_capacity(workspace_id: str, request: Request):
         fleet_profiles = db.execute(
             'SELECT COUNT(*) AS total FROM android_instances'
         ).fetchone()['total']
-    profile_limit = max(0, int(os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '500')))
+    profile_limit_raw = os.getenv('MONKEY_BOT_PROFILE_CAPACITY', '').strip()
+    profile_limit = max(0, int(profile_limit_raw)) if profile_limit_raw else None
     active_limit = max(0, int(os.getenv('MONKEY_BOT_ACTIVE_LIMIT', '500')))
     return {
         'workspace_id': workspace_id,
@@ -353,7 +355,7 @@ def workspace_capacity(workspace_id: str, request: Request):
         'fleet_profiles_registered': fleet_profiles,
         'configured_profile_limit': profile_limit,
         'configured_active_limit': active_limit,
-        'profile_slots_remaining_global': max(0, profile_limit - fleet_profiles),
+        'profile_slots_remaining_global': (max(0, profile_limit - fleet_profiles) if profile_limit is not None else None),
         'runtime_scheduler': get_scheduler().workspace_usage(workspace_id),
         'note': 'Workspace runtime limits are enforced when profiles are queued and dispatched. Actual running capacity also depends on healthy host resources.'
     }
