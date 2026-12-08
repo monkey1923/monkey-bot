@@ -781,5 +781,40 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(history[0]['runtime_profile']['instance_id'], instance['id'])
         self.assertEqual(history[0]['runtime_profile']['state'], 'queued')
 
+
+    def test_expired_agent_cannot_claim_or_inspect_leases_after_takeover(self):
+        issued = self.client.post('/api/runtime/hosts/takeover-host/credential')
+        token = issued.json()['host_token']
+        host_headers = {'Authorization': 'Bearer ' + token}
+        old_owner = 'old-owner-token-000000000000000000'
+        new_owner = 'new-owner-token-000000000000000000'
+        old = TestClient(app, headers=host_headers)
+        body = {'host_id': 'takeover-host', 'platform': 'android',
+                'cpu_slots': 4, 'memory_mb': 4096, 'storage_mb': 10000,
+                'max_instances': 2}
+        self.assertEqual(old.post('/api/runtime/hosts/takeover-host/register',
+                                  json=body).status_code, 201)
+        self.assertTrue(old.post('/api/runtime/hosts/takeover-host/ownership/acquire',
+                                 json={'owner_token': old_owner,
+                                       'ttl_seconds': 120}).json()['acquired'])
+        old.headers.update({'X-Monkey-Agent-Ownership': old_owner})
+
+        scheduler = main_module.get_scheduler()
+        original_clock = scheduler.clock
+        scheduler.clock = lambda: original_clock() + 121
+        new = TestClient(app, headers={
+            **host_headers, 'X-Monkey-Agent-Ownership': new_owner,
+        })
+        self.assertTrue(new.post('/api/runtime/hosts/takeover-host/ownership/acquire',
+                                 json={'owner_token': new_owner,
+                                       'ttl_seconds': 120}).json()['acquired'])
+
+        # The host credential is still valid, but the old process no longer owns
+        # the host and must not claim work or inspect the replacement's leases.
+        self.assertEqual(old.post('/api/runtime/hosts/takeover-host/claim').status_code, 409)
+        self.assertEqual(old.get('/api/runtime/hosts/takeover-host/leases').status_code, 409)
+        self.assertEqual(new.get('/api/runtime/hosts/takeover-host/leases').status_code, 200)
+        scheduler.clock = original_clock
+
 if __name__ == '__main__':
     unittest.main()
