@@ -377,6 +377,12 @@ class RuntimeWorker:
                             "state": "lease_lost_unmanaged",
                         })
                         continue
+                    if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({"instance_id": instance_id, "state": "lease_lost_unmanaged"})
+                        continue
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
@@ -507,6 +513,15 @@ class RuntimeWorker:
                         )
                         state = "process_exited"
                     else:
+                        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                            self._running_leases.pop(instance_id, None)
+                            self._next_health_check_at.pop(instance_id, None)
+                            self._consecutive_health_failures.pop(instance_id, None)
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "lease_lost_unmanaged",
+                            })
+                            continue
                         stop_error = None
                         try:
                             self.adapter.stop(instance_id)
