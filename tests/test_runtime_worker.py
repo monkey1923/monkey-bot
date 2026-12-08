@@ -665,6 +665,33 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.stopped, [])
 
 
+    def test_restart_does_not_relaunch_after_stop_outlives_lease(self):
+        class SlowStopAdapter(FakeAdapter):
+            def __init__(self, clock):
+                super().__init__()
+                self.clock = clock
+                self.health = iter(["android_not_booted", "android_not_booted"])
+            def health_status(self, instance_id):
+                return next(self.health)
+            def stop(self, instance_id):
+                super().stop(instance_id)
+                self.clock.value += 31
+
+        adapter = SlowStopAdapter(self.clock)
+        worker = RuntimeWorker(
+            self.scheduler, adapter, "host-a", "android",
+            health_check_interval_seconds=1,
+            health_check_clock=lambda: self.clock.value,
+            max_consecutive_health_failures=1,
+        )
+        self.assertEqual(worker.run_once()["state"], "running")
+        outcome = worker.maintain_running()
+        self.assertEqual(outcome[0]["state"], "lease_lost_unmanaged")
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertFalse(worker.is_active("nest-a"))
+        self.assertEqual(self.scheduler.snapshot()["states"]["running"], 1)
+
     def test_android_not_booted_restarts_same_lease_after_failure_threshold(self):
         class RestartingAdapter(FakeAdapter):
             def __init__(self):
