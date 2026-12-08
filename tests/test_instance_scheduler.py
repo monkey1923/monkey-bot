@@ -450,6 +450,27 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.schedule(), [])
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
+    def test_blocked_host_is_never_scheduled_even_with_reported_capacity(self):
+        self.scheduler.register_host(
+            HostCapacity(
+                "blocked-host", "android", 8, 8192, 10000, 4,
+                readiness_status="blocked",
+                readiness_blockers=("Android emulator prerequisites are missing.",),
+            )
+        )
+        self.scheduler.enqueue("blocked-host-profile", "android")
+
+        self.assertEqual(self.scheduler.schedule(host_id="blocked-host"), [])
+        self.assertEqual(self.scheduler.schedule(), [])
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["queued"], 1)
+        blocked = next(item for item in snapshot["hosts"] if item["host_id"] == "blocked-host")
+        self.assertEqual(blocked["readiness_status"], "blocked")
+        self.assertEqual(
+            blocked["readiness_blockers"],
+            ["Android emulator prerequisites are missing."],
+        )
+
     def test_snapshot_reports_fleet_capacity_and_host_health(self):
         self.scheduler.register_host(
             HostCapacity("host-live", "android", 8, 8192, 10000, 4)
