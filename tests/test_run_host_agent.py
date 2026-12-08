@@ -40,6 +40,14 @@ class RunHostAgentTests(unittest.TestCase):
             with self.subTest(assigned=assigned), self.assertRaises(ValueError):
                 select_managed_avds(["monkeybot_0001"], assigned, 1)
 
+    def test_default_pool_uses_all_managed_devices_only(self):
+        installed = ["personal_phone", "monkeybot_0001", "monkeybot_0002"]
+        managed_count = len([name for name in installed if name.startswith("monkeybot_")])
+        self.assertEqual(
+            select_managed_avds(installed, set(), managed_count),
+            ["monkeybot_0001", "monkeybot_0002"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
