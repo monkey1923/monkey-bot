@@ -867,7 +867,8 @@ def assignment_history(request: Request, limit: int = 100):
     with connect() as db:
         workspace_id = request_workspace_id(request, db)
         rows = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
-            a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
+            a.instance_id,i.name AS instance_name,i.status AS instance_status,
+            i.last_seen_at AS instance_last_seen_at,a.assigned_at,a.released_at
             FROM assignments a JOIN accounts ac ON ac.id=a.account_id
             JOIN android_instances i ON i.id=a.instance_id
             WHERE a.workspace_id=? ORDER BY a.assigned_at DESC LIMIT ?''',
