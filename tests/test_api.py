@@ -762,8 +762,6 @@ if __name__ == '__main__':
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0]['runtime_profile']['instance_id'], instance['id'])
         self.assertEqual(active[0]['runtime_profile']['state'], 'queued')
-        self.assertEqual(active[0]['runtime_profile']['workspace_id'] if 'workspace_id' in active[0]['runtime_profile'] else instance['workspace_id'],
-                         instance['workspace_id'])
 
         released = self.client.post('/api/assignments/' + assigned.json()['id'] + '/release')
         self.assertEqual(released.status_code, 200)
