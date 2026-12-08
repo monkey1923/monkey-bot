@@ -164,8 +164,16 @@ def main() -> int:
             name_prefix=str(config.get("avd_name_prefix", "monkeybot")),
         )
         try:
-            provisioner.ensure_pool(target_pool, avd_names)
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            # Preserve AVDs already bound to persistent instances when the
+            # configured pool target is reduced. These devices must remain
+            # discoverable so the adapter can reattach existing guests.
+            assigned_avds = {
+                str(item["avd_name"]) for item in avd_registry.snapshot()
+            }
+            provisioner.ensure_pool(
+                target_pool, avd_names, assigned_avds=assigned_avds
+            )
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
             print(f"AVD provisioning failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
         report = probe_host(
