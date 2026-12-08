@@ -454,6 +454,37 @@ class InstanceSchedulerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.scheduler.record_guest_health("health-guest", "secret-token")
 
+    def test_snapshot_exposes_runtime_lifecycle_phases(self):
+        self.scheduler.register_host(
+            HostCapacity("phase-host", "android", 8, 8192, 10000, 4)
+        )
+        for guest_id in ("phase-queued", "phase-booting", "phase-healthy"):
+            self.scheduler.enqueue(guest_id, "android")
+        assignments = {
+            item["instance_id"]: item
+            for item in self.scheduler.schedule(limit=2, host_id="phase-host")
+        }
+        self.scheduler.record_guest_health(
+            "phase-booting", "android_not_booted", "Boot is still in progress"
+        )
+        healthy_lease = assignments["phase-healthy"]
+        self.assertTrue(self.scheduler.acknowledge_started(
+            "phase-healthy", healthy_lease["lease_token"], host_id="phase-host"
+        ))
+        self.scheduler.record_guest_health("phase-healthy", "healthy")
+
+        snapshot = self.scheduler.snapshot()
+        phases = {
+            item["instance_id"]: item["runtime_phase"]
+            for item in snapshot["guest_statuses"]
+        }
+        self.assertEqual(phases["phase-queued"], "queued")
+        self.assertEqual(phases["phase-booting"], "booting")
+        self.assertEqual(phases["phase-healthy"], "healthy")
+        self.assertEqual(snapshot["runtime_phase_summary"], {
+            "queued": 1, "booting": 1, "healthy": 1,
+        })
+
     def test_snapshot_summarizes_fleet_guest_health_and_staleness(self):
         for guest_id in ("health-good", "health-bad", "health-stale", "health-unchecked"):
             self.scheduler.enqueue(guest_id, "android")
