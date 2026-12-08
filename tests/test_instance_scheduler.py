@@ -723,7 +723,10 @@ class InstanceSchedulerTests(unittest.TestCase):
                      if item["instance_id"] == "expired-start")
         self.assertEqual(guest["state"], "orphaned")
         self.assertEqual(guest["host_id"], "reaper-host")
-        self.assertEqual(guest["lease_token"], first["lease_token"])
+        self.assertTrue(self.scheduler.release(
+            "expired-start", first["lease_token"],
+            "former host confirmed stopped", host_id="reaper-host",
+        ))
 
 
     def test_schedule_orphans_expired_running_guest_before_capacity_check(self):
