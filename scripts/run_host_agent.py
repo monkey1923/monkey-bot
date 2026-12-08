@@ -292,8 +292,10 @@ def main() -> int:
             disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
         )
         capacity = capacity_from_probe(host_id, runtime_platform, fresh_report)
-        # One writable AVD per guest. Resource estimates remain the tighter bound.
-        ceiling = min(capacity.max_instances, len(fresh_report.get("avds", [])))
+        # Capacity must be capped by this agent's selected bot-managed pool,
+        # never by every AVD installed on the machine (which may include
+        # personal devices deliberately excluded from assignment).
+        ceiling = min(capacity.max_instances, len(avd_names))
         return replace(
             capacity,
             max_instances=ceiling,
