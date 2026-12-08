@@ -188,6 +188,32 @@ class HostAgentTests(unittest.TestCase):
         self.agent.stop()
         self.assertEqual(second.run_once()["dispatch"]["state"], "idle")
 
+    def test_replacement_agent_takes_over_expired_owner_without_old_agent_stopping_guest(self):
+        first = self.agent.run_once()
+        self.assertEqual(first["dispatch"]["state"], "running")
+
+        with self.scheduler._connect() as db:
+            db.execute(
+                "UPDATE runtime_host_agent_ownership SET lease_expires=? WHERE host_id=?",
+                (self.scheduler.clock() - 1, "host-1"),
+            )
+
+        replacement_worker = RuntimeWorker(
+            self.scheduler, self.adapter, "host-1", "android"
+        )
+        replacement = HostAgent(
+            replacement_worker, lambda: self.capacity, poll_seconds=0.1
+        )
+        takeover = replacement.run_once()
+        self.assertEqual(takeover["recovery"][0]["state"], "reattached")
+        self.assertEqual(takeover["renewals"][0]["state"], "renewed")
+        self.assertEqual(self.adapter.running, {"nest-1"})
+
+        stale = self.agent.run_once()
+        self.assertEqual(stale["state"], "ownership_held_elsewhere")
+        self.assertEqual(self.adapter.stopped, [])
+        self.assertEqual(self.adapter.running, {"nest-1"})
+
     def test_agent_processes_one_screenshot_for_active_guest(self):
         class FakeCapture:
             def __init__(self):
