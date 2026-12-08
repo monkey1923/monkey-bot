@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from scripts.run_host_agent import assigned_avd_names, select_managed_avds
+from scripts.run_host_agent import (\n    assigned_avd_names,\n    managed_avd_capacity_ceiling,\n    select_managed_avds,\n)
 
 
 class RunHostAgentTests(unittest.TestCase):
@@ -47,6 +47,15 @@ class RunHostAgentTests(unittest.TestCase):
             select_managed_avds(installed, set(), managed_count),
             ["monkeybot_0001", "monkeybot_0002"],
         )
+
+    def test_capacity_never_counts_personal_avds(self):
+        # Resource probe sees all installed AVDs, but this host agent owns only 2.
+        self.assertEqual(managed_avd_capacity_ceiling(12, 2), 2)
+        self.assertEqual(managed_avd_capacity_ceiling(1, 2), 1)
+
+    def test_capacity_ceiling_rejects_negative_values(self):
+        with self.assertRaises(ValueError):
+            managed_avd_capacity_ceiling(2, -1)
 
 
 if __name__ == "__main__":
