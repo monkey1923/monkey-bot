@@ -830,7 +830,8 @@ def list_assignments(request: Request):
     with connect() as db:
         workspace_id = request_workspace_id(request, db)
         rows = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
-          a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
+          a.instance_id,i.name AS instance_name,i.status AS instance_status,
+          i.last_seen_at AS instance_last_seen_at,a.assigned_at,a.released_at
           FROM assignments a JOIN accounts ac ON ac.id=a.account_id
           JOIN android_instances i ON i.id=a.instance_id
           WHERE a.released_at IS NULL AND a.workspace_id=? ORDER BY a.assigned_at''', (workspace_id,)).fetchall()
@@ -851,7 +852,8 @@ def release_assignment(assignment_id: str, request: Request):
                 raise HTTPException(404, 'Assignment not found')
             raise HTTPException(409, 'Assignment has already been released')
         row = db.execute('''SELECT a.id,a.account_id,ac.label AS account_label,
-            a.instance_id,i.name AS instance_name,a.assigned_at,a.released_at
+            a.instance_id,i.name AS instance_name,i.status AS instance_status,
+            i.last_seen_at AS instance_last_seen_at,a.assigned_at,a.released_at
             FROM assignments a JOIN accounts ac ON ac.id=a.account_id
             JOIN android_instances i ON i.id=a.instance_id WHERE a.id=? AND a.workspace_id=?''',
             (assignment_id, workspace_id)).fetchone()
