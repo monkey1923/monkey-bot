@@ -134,6 +134,15 @@ class InstanceSchedulerTests(unittest.TestCase):
             "profiles": 2, "active": 0, "max_profiles": 2, "max_active": None
         })
 
+    def test_existing_profile_cannot_be_reused_across_workspaces_or_platforms(self):
+        self.scheduler.enqueue("shared-profile", "android", workspace_id="team-a")
+        with self.assertRaisesRegex(ValueError, "another workspace"):
+            self.scheduler.enqueue("shared-profile", "android", workspace_id="team-b")
+        with self.assertRaisesRegex(ValueError, "platform does not match"):
+            self.scheduler.enqueue("shared-profile", "ios", workspace_id="team-a")
+        self.assertEqual(self.scheduler.profile_status("shared-profile", "team-a")["platform"], "android")
+        self.assertIsNone(self.scheduler.profile_status("shared-profile", "team-b"))
+
     def test_workspace_active_quota_is_enforced_during_dispatch(self):
         self.scheduler.register_host(
             HostCapacity("quota-host", "android", 16, 16384, 10000, 8)
