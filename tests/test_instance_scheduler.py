@@ -306,6 +306,14 @@ class InstanceSchedulerTests(unittest.TestCase):
             "former host confirmed stopped", host_id="host-expired",
         ))
         self.scheduler.heartbeat("host-expired")
+        # The expired host lease is deliberately fenced until the former
+        # host agent confirms it has stopped managing the guest. A heartbeat
+        # alone is not proof that the orphaned guest is safe to reuse.
+        self.assertEqual(self.scheduler.schedule(host_id="host-expired"), [])
+        self.assertTrue(self.scheduler.release(
+            "nest-expired", assignment["lease_token"],
+            "former host confirmed stopped", host_id="host-expired",
+        ))
         retry = self.scheduler.schedule(host_id="host-expired")[0]
         self.assertEqual(retry["instance_id"], "nest-expired")
 
