@@ -92,7 +92,7 @@ async function refreshFleet(){
  $('fleet-active').textContent=(data.active_profiles??0)+' / '+data.active_limit;
  $('fleet-queued').textContent=data.queued_profiles??0;
  $('fleet-slots').textContent=data.available_active_slots??0;
- $('fleet-active-limit-note').textContent='No account required: emulator profiles can run unassigned. Global active ceiling: '+data.active_limit+'; registered profile capacity: '+data.total_capacity_limit+'. Actual safe concurrency is limited by connected host resources and readiness.';
+ $('fleet-active-limit-note').textContent='No account required: emulator profiles can run unassigned. Configured active safety ceiling: '+data.active_limit+'; logical profile capacity: '+(data.total_capacity_limit==null?'Unlimited':data.total_capacity_limit)+'. Actual safe concurrency is limited by connected host resources and readiness.';
  $('fleet-health').textContent=(data.online_hosts??0)+' online hosts · '+(data.offline_hosts??0)+' offline hosts · '+(data.orphaned_profiles??0)+' orphaned profiles awaiting safe recovery';
  const health=data.guest_health_summary||{total:0,stale_after_seconds:90,counts:{}};
  const healthCounts=health.counts||{};
