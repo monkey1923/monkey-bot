@@ -305,6 +305,10 @@ class RuntimeWorker:
             self.scheduler.release(instance_id, token, "assignment belongs to another host",
                                    host_id=self.host_id)
             return {"state": "skipped", "instance_id": instance_id}
+        # Scheduling grants a lease, but host-agent ownership can change before
+        # the adapter call. Revalidate immediately before starting the guest.
+        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+            return {"state": "lease_lost_unmanaged", "instance_id": instance_id}
         try:
             self.adapter.start(instance_id)
         except Exception as exc:
@@ -316,6 +320,10 @@ class RuntimeWorker:
             )
             return {"state": state, "instance_id": instance_id}
 
+        # A slow start may outlive the lease or host-agent ownership. Do not
+        # adopt or probe the guest unless the coordinator still recognizes us.
+        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+            return {"state": "lease_lost_unmanaged", "instance_id": instance_id}
         is_booted = getattr(self.adapter, "is_booted", None)
         if callable(is_booted):
             self._starting_leases[instance_id] = token
