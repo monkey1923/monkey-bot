@@ -857,6 +857,36 @@ class InstanceScheduler:
             "is_estimate_only": True,
         }
 
+    def profile_status(self, instance_id: str, workspace_id: str) -> dict[str, Any] | None:
+        """Return a workspace-scoped runtime profile summary for an assigned instance."""
+        self._validate_id(instance_id, "instance_id")
+        self._validate_id(workspace_id, "workspace_id")
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT p.instance_id, p.platform, p.state, p.host_id, p.updated_at,
+                       p.last_error, p.failure_count, p.retry_after, p.paused,
+                       h.last_seen AS host_last_seen, h.enabled AS host_enabled,
+                       COALESCE(r.readiness_status, 'unknown') AS host_readiness
+                FROM instance_profiles p
+                LEFT JOIN runtime_hosts h ON h.host_id=p.host_id
+                LEFT JOIN runtime_host_readiness r ON r.host_id=p.host_id
+                WHERE p.instance_id=? AND p.workspace_id=?
+            """, (instance_id, workspace_id)).fetchone()
+            if row is None:
+                return None
+            result = dict(row)
+            if result["host_last_seen"] is None:
+                result["host_health"] = "unknown"
+            else:
+                result["host_health"] = (
+                    "online" if result["host_enabled"]
+                    and max(0, self.clock() - float(result["host_last_seen"])) <= self.heartbeat_timeout
+                    else "offline"
+                )
+            result.pop("host_last_seen", None)
+            result.pop("host_enabled", None)
+            return result
+
     def snapshot(self) -> dict[str, Any]:
         with self._connect() as db:
             counts = {
