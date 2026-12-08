@@ -1,7 +1,11 @@
 import unittest
 from unittest.mock import Mock
 
-from scripts.run_host_agent import (\n    assigned_avd_names,\n    managed_avd_capacity_ceiling,\n    select_managed_avds,\n)
+from scripts.run_host_agent import (
+    assigned_avd_names,
+    managed_avd_capacity_ceiling,
+    select_managed_avds,
+)
 
 
 class RunHostAgentTests(unittest.TestCase):
