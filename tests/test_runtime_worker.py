@@ -684,6 +684,27 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
 
+    def test_interrupted_restart_stop_failure_quarantines_without_requeue(self):
+        class UnstoppableAbsentAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                return False
+            def stop(self, instance_id):
+                raise RuntimeError("stop could not be confirmed")
+
+        adapter = UnstoppableAbsentAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        lease = self.scheduler.leases_for_host("host-a")[0]
+        self.assertEqual(self.scheduler.record_lease_restart(
+            "nest-a", lease["lease_token"]), 1)
+
+        replacement = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = replacement.recover_owned_leases()
+        self.assertEqual(result[0]["state"], "quarantined")
+        snapshot = self.scheduler.snapshot()
+        self.assertEqual(snapshot["states"]["orphaned"], 1)
+        self.assertEqual(snapshot["states"].get("queued", 0), 0)
+
     def test_interrupted_restart_with_absent_process_is_stopped_before_requeue(self):
         class AbsentRestartAdapter(FakeAdapter):
             def is_process_running(self, instance_id):
