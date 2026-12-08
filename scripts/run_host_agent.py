@@ -45,6 +45,22 @@ def find_avdmanager(sdk_root: str | Path | None) -> str | None:
     ]
     return next((str(path) for path in candidates if path.is_file()), shutil.which("avdmanager"))
 
+def system_image_is_installed(sdkmanager: str, package: str,
+                              runner=subprocess.run) -> bool:
+    """Check the local SDK package inventory without downloading anything."""
+    if not package or not package.strip():
+        raise ValueError("system image package is required")
+    result = runner(
+        [sdkmanager, "--list_installed"],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    installed = {
+        line.split("|", 1)[0].strip()
+        for line in result.stdout.splitlines()
+        if "|" in line
+    }
+    return package.strip() in installed
+
 
 def load_host_token(config: dict) -> str:
     """Load a host credential from the environment or a private token file."""
@@ -191,10 +207,19 @@ def main() -> int:
             avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
             system_image = config.get("system_image_package")
             device_id = config.get("device_id")
-            if not avdmanager or not system_image or not device_id:
+            sdkmanager = report.get("sdkmanager_path")
+            if not avdmanager or not sdkmanager or not system_image or not device_id:
                 print(
-                    "AVD pool expansion requested, but avdmanager, system_image_package, "
-                    "and device_id must be configured. Install the system image first.",
+                    "AVD pool expansion requested, but avdmanager, sdkmanager, "
+                    "system_image_package, and device_id must be configured.",
+                    file=sys.stderr,
+                )
+                return 2
+            if not system_image_is_installed(str(sdkmanager), str(system_image)):
+                print(
+                    f"Android system image is not installed: {system_image}. "
+                    "Install it with sdkmanager before requesting AVD pool expansion; "
+                    "Monkey Bot will not download SDK packages automatically.",
                     file=sys.stderr,
                 )
                 return 2
