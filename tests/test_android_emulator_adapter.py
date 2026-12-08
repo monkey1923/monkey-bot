@@ -794,6 +794,36 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "serial mapping"):
             adapter.wait_until_booted("nest-1", timeout=1)
 
+    def test_wait_until_booted_retries_transient_adb_errors_until_complete(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary, avd_home=self.avd_home,
+            adb_path=adb, serial_for_instance=lambda instance_id: "emulator-5554",
+        )
+        with (
+            patch("app.android_emulator_adapter.subprocess.run", side_effect=[
+                OSError("adb starting"),
+                MagicMock(stdout="0\\n", returncode=0),
+                MagicMock(stdout="1\\n", returncode=0),
+            ]) as run,
+            patch("app.android_emulator_adapter.time.sleep"),
+        ):
+            self.assertTrue(adapter.wait_until_booted("nest-1", timeout=2, poll_interval=0.01))
+        self.assertEqual(run.call_count, 3)
+
+    def test_wait_until_booted_rejects_invalid_adb_serial(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device",
+            emulator_path=self.binary, avd_home=self.avd_home,
+            adb_path=adb, serial_for_instance=lambda instance_id: "phone-5554",
+        )
+        with self.assertRaisesRegex(ValueError, "emulator-<port>"):
+            adapter.wait_until_booted("nest-1", timeout=1)
+
     @patch("app.android_emulator_adapter.subprocess.run")
     def test_start_refuses_when_emulator_binary_is_missing(self, run):
         self.adapter.emulator_path = ""
