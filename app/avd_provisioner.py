@@ -48,12 +48,22 @@ class AvdProvisioner:
                     assigned_avds: set[str] | None = None) -> list[str]:
         if target_count < 0:
             raise ValueError("target_count cannot be negative")
-        assigned = assigned_avds or set()
+        assigned = set(assigned_avds or ())
         managed = sorted(
             name for name in installed_avds
             if name.startswith(self.name_prefix + "_")
         )
-        while len(managed) < target_count:
+        # A reduced pool target must never hide an AVD that still owns an
+        # assigned guest. Reject stale or unmanaged assignments rather than
+        # silently returning an incomplete pool view.
+        missing_assigned = assigned.difference(managed)
+        if missing_assigned:
+            raise ValueError(
+                "assigned AVDs must exist and use the configured bot prefix: "
+                + ", ".join(sorted(missing_assigned))
+            )
+        effective_target = max(target_count, len(assigned))
+        while len(managed) < effective_target:
             index = 1
             while f"{self.name_prefix}_{index:04d}" in installed_avds:
                 index += 1
@@ -61,8 +71,11 @@ class AvdProvisioner:
             self.create(name)
             installed_avds.append(name)
             managed.append(name)
+        # Keep assigned devices visible even when the requested pool shrinks.
         # Do not automatically remove extras: deletion is an explicit operation.
-        return managed[:target_count]
+        selected = sorted(assigned)
+        selected.extend(name for name in managed if name not in assigned)
+        return selected[:effective_target]
 
     def prune(self, managed_avds: list[str], keep: set[str],
               assigned_avds: set[str]) -> list[str]:
