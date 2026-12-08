@@ -46,6 +46,23 @@ def probe_host(
         candidate = sdk / "platform-tools" / "adb"
         if candidate.is_file():
             adb = str(candidate)
+    # These tools are needed to create new managed AVDs, but not to boot
+    # an already-provisioned AVD. Report them separately from runtime readiness.
+    avdmanager_candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager",
+        sdk / "tools" / "bin" / "avdmanager",
+    ]
+    avdmanager = next((str(path) for path in avdmanager_candidates if path.is_file()), None)
+    if not avdmanager:
+        avdmanager = shutil.which("avdmanager")
+    sdkmanager_candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "sdkmanager",
+        sdk / "tools" / "bin" / "sdkmanager",
+    ]
+    sdkmanager = next((str(path) for path in sdkmanager_candidates if path.is_file()), None)
+    if not sdkmanager:
+        sdkmanager = shutil.which("sdkmanager")
+    java = shutil.which("java")
     avds: list[str] = []
     avd_error = None
     if emulator:
@@ -83,6 +100,24 @@ def probe_host(
         readiness_blockers.append("No Android Virtual Devices were discovered.")
     if not kvm_accessible:
         readiness_blockers.append("KVM is not accessible; hardware acceleration is unavailable.")
+    if total_mem is None or available_mem is None:
+        readiness_blockers.append("Available system memory could not be measured.")
+    elif available_gb < memory_per_guest_gb:
+        readiness_blockers.append(
+            f"Insufficient available RAM: {available_gb:.2f} GB available; "
+            f"at least {memory_per_guest_gb:.2f} GB is budgeted for one guest."
+        )
+    if free_disk_gb < disk_per_guest_gb:
+        readiness_blockers.append(
+            f"Insufficient free disk: {free_disk_gb:.2f} GB available; "
+            f"at least {disk_per_guest_gb:.2f} GB is budgeted for one guest."
+        )
+    if cpu_bound < 1:
+        readiness_blockers.append("No CPU capacity is available under the conservative host budget.")
+    if avd_error:
+        readiness_blockers.append(
+            f"Android Virtual Device discovery failed ({avd_error}); check the emulator installation."
+        )
     return {
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -96,9 +131,25 @@ def probe_host(
         "android_sdk_root": str(sdk),
         "emulator_path": emulator,
         "adb_path": adb,
+        "avdmanager_path": avdmanager,
+        "sdkmanager_path": sdkmanager,
+        "java_path": java,
+        "avd_provisioning_toolchain_ready": bool(avdmanager and sdkmanager and java),
+        "avd_provisioning_toolchain_blockers": [
+            label for label, available in (
+                ("Android avdmanager was not found.", avdmanager),
+                ("Android sdkmanager was not found.", sdkmanager),
+                ("Java runtime was not found.", java),
+            ) if not available
+        ],
         "avds": avds,
         "runtime_ready": not readiness_blockers,
         "readiness_blockers": readiness_blockers,
+        "readiness_summary": (
+            "Ready for conservative guest scheduling."
+            if not readiness_blockers
+            else "Not ready: " + " ".join(readiness_blockers)
+        ),
         "hardware_acceleration_ready": kvm_accessible,
         "avd_discovery_error": avd_error,
         "planning_assumptions": {

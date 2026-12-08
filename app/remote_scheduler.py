@@ -22,6 +22,7 @@ class RemoteScheduler:
         self.api_token = api_token
         self.timeout = timeout
         self.opener = opener
+        self.agent_ownership_token: str | None = None
         parsed = urlsplit(self.base_url)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname:
             raise ValueError("base_url must be an absolute HTTP(S) URL")
@@ -43,6 +44,8 @@ class RemoteScheduler:
             "Authorization": f"Bearer {self.api_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            **({"X-Monkey-Agent-Ownership": self.agent_ownership_token}
+               if self.agent_ownership_token else {}),
             **(extra_headers or {}),
         })
         try:
@@ -65,11 +68,32 @@ class RemoteScheduler:
             "host_id": capacity.host_id, "platform": capacity.platform,
             "cpu_slots": capacity.cpu_slots, "memory_mb": capacity.memory_mb,
             "storage_mb": capacity.storage_mb, "max_instances": capacity.max_instances,
+            "readiness_status": capacity.readiness_status,
+            "readiness_blockers": list(capacity.readiness_blockers),
         })
 
     def heartbeat(self, host_id: str) -> bool:
         self._request("POST", f"/api/runtime/hosts/{host_id}/heartbeat")
         return True
+
+    def set_agent_ownership_token(self, owner_token: str | None) -> None:
+        """Fence all subsequent host-control requests with the current owner token."""
+        self.agent_ownership_token = owner_token or None
+
+    def acquire_host_agent_ownership(self, host_id: str, owner_token: str,
+                                    ttl_seconds: int = 30) -> bool:
+        result = self._request(
+            "POST", f"/api/runtime/hosts/{host_id}/ownership/acquire",
+            {"owner_token": owner_token, "ttl_seconds": ttl_seconds},
+        )
+        return bool(result.get("acquired"))
+
+    def release_host_agent_ownership(self, host_id: str, owner_token: str) -> bool:
+        result = self._request(
+            "POST", f"/api/runtime/hosts/{host_id}/ownership/release",
+            {"owner_token": owner_token},
+        )
+        return bool(result.get("released"))
 
     def enqueue(self, instance_id: str, platform: str, cpu_slots: int = 1,
                 memory_mb: int = 1024, storage_mb: int = 0) -> None:
@@ -79,8 +103,10 @@ class RemoteScheduler:
         })
 
     def schedule(self, limit: int = 1, host_id: str | None = None):
-        query = urlencode({"limit": limit, "host_id": host_id} if host_id else {"limit": limit})
-        result = self._request("POST", f"/api/runtime/schedule?{query}")
+        if not host_id:
+            raise ValueError("host_id is required for host-scoped work claiming")
+        query = urlencode({"limit": limit})
+        result = self._request("POST", f"/api/runtime/hosts/{host_id}/claim?{query}")
         return result.get("assignments", [])
 
     def acknowledge_started(self, instance_id: str, lease_token: str, host_id: str | None = None) -> bool:
