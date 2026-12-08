@@ -26,5 +26,6 @@
   "coordinator_url": null,
   "health_check_interval_seconds": 60,
   "max_health_checks_per_tick": 4,
-  "max_consecutive_health_failures": 3
+  "max_consecutive_health_failures": 3,
+  "startup_timeout_seconds": 300
 }
