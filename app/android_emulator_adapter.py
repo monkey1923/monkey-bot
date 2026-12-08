@@ -31,7 +31,11 @@ class AndroidEmulatorAdapter:
         serial_for_instance: Callable[[str], str] | None = None,
         port_for_instance: Callable[[str], int] | None = None,
         ownership_dir: str | Path | None = None,
+        adb_probe_timeout_seconds: float = 5.0,
     ) -> None:
+        if adb_probe_timeout_seconds <= 0:
+            raise ValueError("adb_probe_timeout_seconds must be positive")
+        self.adb_probe_timeout_seconds = float(adb_probe_timeout_seconds)
         self.avd_for_instance = avd_for_instance
         discovered = shutil.which("emulator")
         self.emulator_path = str(emulator_path or discovered or "")
@@ -570,7 +574,7 @@ class AndroidEmulatorAdapter:
         try:
             result = subprocess.run(
                 [self.adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"],
-                capture_output=True, text=True, timeout=5, check=False,
+                capture_output=True, text=True, timeout=self.adb_probe_timeout_seconds, check=False,
             )
         except (OSError, subprocess.SubprocessError):
             return False
