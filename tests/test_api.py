@@ -743,9 +743,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(body['fleet']['total_profiles'], 0)
         self.assertIn('generated_at', body)
 
-if __name__ == '__main__':
-    unittest.main()
-
 
     def test_assignment_includes_matching_persistent_runtime_profile(self):
         account = self.client.post('/api/accounts', json={'label': 'Runtime-linked nest'}).json()
@@ -755,7 +752,7 @@ if __name__ == '__main__':
         scheduler.enqueue(instance['id'], 'android', workspace_id=instance['workspace_id'])
 
         assigned = self.client.post('/api/assignments', json={
-            'account_id': account['id'], 'instance_id': instance['id']
+            'account_id': account['id'], 'instance_id': instance['id]
         })
         self.assertEqual(assigned.status_code, 201)
         active = self.client.get('/api/assignments').json()
@@ -768,3 +765,6 @@ if __name__ == '__main__':
         history = self.client.get('/api/assignments/history').json()
         self.assertEqual(history[0]['runtime_profile']['instance_id'], instance['id'])
         self.assertEqual(history[0]['runtime_profile']['state'], 'queued')
+
+if __name__ == '__main__':
+    unittest.main()
