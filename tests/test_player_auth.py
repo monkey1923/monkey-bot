@@ -152,6 +152,46 @@ class PlayerAuthTests(unittest.TestCase):
         )
         self.assertEqual(denied.status_code, 403)
 
+    def test_owner_can_remove_member_but_cannot_remove_owner(self):
+        owner = self.register('remove-owner@example.test').json()
+        guest = self.register('remove-guest@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        guest_headers = {'Authorization': 'Bearer ' + guest['access_token']}
+        invite = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers=owner_headers, json={'role': 'member'},
+        ).json()
+        self.client.post('/api/auth/accept-invite', headers=guest_headers,
+                         json={'invite_token': invite['invite_token']})
+        path = '/api/workspaces/' + owner['workspace']['id'] + '/members/'
+        removed = self.client.delete(path + guest['user']['id'], headers=owner_headers)
+        self.assertEqual(removed.status_code, 200)
+        self.assertTrue(removed.json()['removed'])
+        protected = self.client.delete(
+            path + owner['user']['id'], headers=owner_headers
+        )
+        self.assertEqual(protected.status_code, 409)
+
+    def test_admin_can_remove_member_but_not_another_admin(self):
+        owner = self.register('role-owner@example.test').json()
+        admin = self.register('role-admin@example.test').json()
+        member = self.register('role-member@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        admin_headers = {'Authorization': 'Bearer ' + admin['access_token']}
+        for player, role in ((admin, 'admin'), (member, 'member')):
+            invite = self.client.post(
+                '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+                headers=owner_headers, json={'role': role},
+            ).json()
+            self.client.post('/api/auth/accept-invite',
+                             headers={'Authorization': 'Bearer ' + player['access_token']},
+                             json={'invite_token': invite['invite_token']})
+        path = '/api/workspaces/' + owner['workspace']['id'] + '/members/'
+        denied = self.client.delete(path + admin['user']['id'], headers=admin_headers)
+        self.assertEqual(denied.status_code, 403)
+        removed = self.client.delete(path + member['user']['id'], headers=admin_headers)
+        self.assertEqual(removed.status_code, 200)
+
     def test_workspace_member_cannot_create_invites(self):
         owner = self.register('owner2@example.test').json()
         guest = self.register('guest2@example.test').json()
