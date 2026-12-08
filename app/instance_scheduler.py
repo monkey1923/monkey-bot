@@ -355,9 +355,16 @@ class InstanceScheduler:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             exists = db.execute(
-                "SELECT 1 FROM instance_profiles WHERE instance_id=?", (instance_id,)
+                "SELECT platform, workspace_id FROM instance_profiles WHERE instance_id=?",
+                (instance_id,)
             ).fetchone()
             if exists:
+                if exists["workspace_id"] != workspace_id:
+                    db.rollback()
+                    raise ValueError("instance profile already belongs to another workspace")
+                if exists["platform"] != platform:
+                    db.rollback()
+                    raise ValueError("instance profile platform does not match the requested platform")
                 db.commit()
                 return
             workspace_limit = db.execute(
