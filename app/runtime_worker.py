@@ -474,6 +474,19 @@ class RuntimeWorker:
                         self.adapter.stop(instance_id)
                         self.adapter.start(instance_id)
                     except Exception as restart_exc:
+                        # The stop/start attempt may have outlived this lease.
+                        # Revalidate before any cleanup stop or coordinator mutation.
+                        if not self.scheduler.renew_lease(
+                            instance_id, token, host_id=self.host_id
+                        ):
+                            self._running_leases.pop(instance_id, None)
+                            self._next_health_check_at.pop(instance_id, None)
+                            self._consecutive_health_failures.pop(instance_id, None)
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "lease_lost_unmanaged",
+                            })
+                            continue
                         stop_error = None
                         try:
                             self.adapter.stop(instance_id)
@@ -519,6 +532,17 @@ class RuntimeWorker:
                     continue
                 if not guest_ok:
                     if health_state == "process_absent" or probe_name == "process":
+                        if not self.scheduler.renew_lease(
+                            instance_id, token, host_id=self.host_id
+                        ):
+                            self._running_leases.pop(instance_id, None)
+                            self._next_health_check_at.pop(instance_id, None)
+                            self._consecutive_health_failures.pop(instance_id, None)
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "lease_lost_unmanaged",
+                            })
+                            continue
                         self.scheduler.release(
                             instance_id, token, "runtime process exited",
                             host_id=self.host_id,
