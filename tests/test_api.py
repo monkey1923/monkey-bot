@@ -430,6 +430,39 @@ class RegistryTests(unittest.TestCase):
         response = self.client.post('/api/assignments/not-a-real-id/release')
         self.assertEqual(response.status_code, 404)
 
+    def test_active_account_and_instance_cannot_be_assigned_twice(self):
+        account = self.client.post('/api/accounts', json={'label':'single-owner nest'}).json()
+        instance = self.client.post('/api/instances', json={'name':'single-owner android'}).json()
+        self.set_instance_online(instance['id'])
+
+        first = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': instance['id']
+        })
+        self.assertEqual(first.status_code, 201)
+
+        duplicate_pair = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': instance['id']
+        })
+        self.assertEqual(duplicate_pair.status_code, 409)
+
+        second_instance = self.client.post('/api/instances', json={
+            'name':'second android'
+        }).json()
+        self.set_instance_online(second_instance['id'])
+        duplicate_account = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': second_instance['id']
+        })
+        self.assertEqual(duplicate_account.status_code, 409)
+
+        second_account = self.client.post('/api/accounts', json={
+            'label':'second nest'
+        }).json()
+        duplicate_instance = self.client.post('/api/assignments', json={
+            'account_id': second_account['id'], 'instance_id': instance['id']
+        })
+        self.assertEqual(duplicate_instance.status_code, 409)
+        self.assertEqual(len(self.client.get('/api/assignments').json()), 1)
+
     def test_release_assignment_twice_returns_409(self):
         account = self.client.post('/api/accounts', json={'label':'Main nest'}).json()
         instance = self.client.post('/api/instances', json={'name':'android-01'}).json()
