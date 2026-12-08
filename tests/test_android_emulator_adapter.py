@@ -706,7 +706,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_adb_probe_timeout_is_configurable_and_must_be_positive(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
@@ -714,7 +714,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             adb_probe_timeout_seconds=12,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            run.return_value = MagicMock(stdout="1\n", returncode=0)
             self.assertTrue(adapter.is_booted("nest-1"))
             self.assertEqual(run.call_args.kwargs["timeout"], 12)
         with self.assertRaises(ValueError):
@@ -743,7 +743,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_health_status_uses_configured_adb_probe_timeout(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device", emulator_path=self.binary,
             avd_home=self.avd_home, adb_path=adb,
@@ -752,7 +752,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with patch.object(adapter, "is_process_running", return_value=True):
             with patch("app.android_emulator_adapter.subprocess.run") as run:
-                run.return_value = MagicMock(stdout="1\\n", returncode=0)
+                run.return_value = MagicMock(stdout="1\n", returncode=0)
                 self.assertEqual(adapter.health_status("nest-1"), "healthy")
                 self.assertEqual(run.call_args.kwargs["timeout"], 14)
 
@@ -858,7 +858,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_wait_until_booted_rejects_invalid_adb_serial(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary, avd_home=self.avd_home,
