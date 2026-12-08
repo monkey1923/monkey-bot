@@ -387,6 +387,26 @@ def create_workspace_invite(workspace_id: str, payload: WorkspaceInviteCreate, r
     }
 
 
+@app.get('/api/workspaces/{workspace_id}/members')
+def list_workspace_members(workspace_id: str, request: Request):
+    """List workspace member identities and roles for owners/admins only."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        _require_workspace_role(db, workspace_id, user_id, ('owner', 'admin'))
+        rows = db.execute(
+            '''SELECT u.id AS user_id,u.email,m.role,m.created_at AS joined_at
+               FROM workspace_memberships m
+               JOIN users u ON u.id=m.user_id
+               WHERE m.workspace_id=? AND u.status='active'
+               ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
+                        u.email COLLATE NOCASE''',
+            (workspace_id,)
+        ).fetchall()
+    return {'workspace_id': workspace_id, 'members': [dict(row) for row in rows]}
+
+
 @app.get('/api/workspaces/{workspace_id}/invites')
 def list_workspace_invites(workspace_id: str, request: Request):
     user_id = getattr(request.state, 'user_id', None)
