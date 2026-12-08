@@ -553,7 +553,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.snapshot()["states"]["orphaned"], 1)
         self.assertEqual(self.scheduler.snapshot()["states"].get("queued", 0), 0)
 
-    def test_lease_lost_after_launch_stops_guest(self):
+    def test_lease_lost_after_launch_does_not_stop_unowned_guest(self):
         class ExpiringAdapter(FakeAdapter):
             def start(inner_self, instance_id):
                 super().start(instance_id)
@@ -562,9 +562,10 @@ class RuntimeWorkerTests(unittest.TestCase):
         adapter = ExpiringAdapter()
         worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
         result = worker.run_once()
-        self.assertEqual(result["state"], "lease_lost")
-        self.assertEqual(adapter.stopped, ["nest-a"])
-        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+        self.assertEqual(result["state"], "lease_lost_unmanaged")
+        self.assertEqual(adapter.stopped, [])
+        self.assertEqual(adapter.running, {"nest-a"})
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
 
 
 
