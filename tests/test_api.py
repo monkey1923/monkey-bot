@@ -459,6 +459,8 @@ class RegistryTests(unittest.TestCase):
         history = self.client.get('/api/assignments/history').json()
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]['id'], assigned['id'])
+        self.assertEqual(history[0]['instance_status'], 'online')
+        self.assertIn('instance_last_seen_at', history[0])
         reassigned = self.client.post('/api/assignments', json={
             'account_id': account['id'], 'instance_id': second['id']
         })
