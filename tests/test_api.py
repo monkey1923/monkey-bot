@@ -110,6 +110,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_runtime_host_cannot_use_another_hosts_lease(self):
         tokens = {}
+        ownership_tokens = {}
         for host_id in ('host-a', 'host-b'):
             issued = self.client.post('/api/runtime/hosts/' + host_id + '/credential')
             tokens[host_id] = issued.json()['host_token']
@@ -118,17 +119,22 @@ class RegistryTests(unittest.TestCase):
                     'memory_mb':4096,'storage_mb':10000,'max_instances':2}
             self.assertEqual(host.post('/api/runtime/hosts/' + host_id + '/register',
                                        json=body).status_code, 201)
-            owner_token = 'owner-token-' + host_id + '-000000000000'
+            ownership_tokens[host_id] = 'owner-token-' + host_id + '-000000000000'
             self.assertTrue(host.post('/api/runtime/hosts/' + host_id + '/ownership/acquire', json={
-                'owner_token': owner_token, 'ttl_seconds': 120
+                'owner_token': ownership_tokens[host_id], 'ttl_seconds': 120
             }).json()['acquired'])
-            host.headers.update({'X-Monkey-Agent-Ownership': owner_token})
         self.assertEqual(self.client.post('/api/runtime/instances/queue', json={
             'instance_id':'lease-owner-test','platform':'android','cpu_slots':1,
             'memory_mb':1024,'storage_mb':100
         }).status_code, 202)
-        owner = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-a']})
-        other = TestClient(app, headers={'Authorization':'Bearer '+tokens['host-b']})
+        owner = TestClient(app, headers={
+            'Authorization':'Bearer '+tokens['host-a'],
+            'X-Monkey-Agent-Ownership': ownership_tokens['host-a'],
+        })
+        other = TestClient(app, headers={
+            'Authorization':'Bearer '+tokens['host-b'],
+            'X-Monkey-Agent-Ownership': ownership_tokens['host-b'],
+        })
         assignment = owner.post('/api/runtime/hosts/host-a/claim').json()['assignments'][0]
         lease_headers = {'X-Monkey-Lease': assignment['lease_token']}
         path = '/api/runtime/instances/lease-owner-test'
