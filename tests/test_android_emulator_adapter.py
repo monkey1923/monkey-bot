@@ -752,7 +752,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         with patch.object(adapter, "is_process_running", return_value=True):
             with patch("app.android_emulator_adapter.subprocess.run") as run:
-                run.return_value = MagicMock(stdout="1\n", returncode=0)
+                run.return_value = MagicMock(stdout="1", returncode=0)
                 self.assertEqual(adapter.health_status("nest-1"), "healthy")
                 self.assertEqual(run.call_args.kwargs["timeout"], 14)
 
