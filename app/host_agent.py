@@ -148,11 +148,19 @@ class HostAgent:
         try:
             if not request_id or not instance_id:
                 raise ValueError("malformed screenshot request")
-            if not self.worker.is_active(instance_id):
-                raise RuntimeError("guest does not have an active lease on this host")
+            renew = getattr(self.worker, "renew_active_lease", None)
+            if not self.worker.is_active(instance_id) or not callable(renew):
+                raise RuntimeError("guest does not have a renewable active lease on this host")
+            if not renew(instance_id):
+                raise RuntimeError("guest lease expired or ownership was transferred before capture")
             capture = self.screen_capture_service.capture(instance_id)
-            complete(self.worker.host_id, request_id, capture.png,
-                     capture.width, capture.height, capture.captured_at)
+            # Captures can be slow. Revalidate the same guest lease before
+            # publishing the image so an expired agent cannot return stale work.
+            if not renew(instance_id):
+                return {"state": "lease_lost_unmanaged", "instance_id": instance_id}
+            if not complete(self.worker.host_id, request_id, capture.png,
+                            capture.width, capture.height, capture.captured_at):
+                raise RuntimeError("screenshot request expired or was no longer claimable")
             return {"state": "completed", "instance_id": instance_id}
         except Exception as exc:
             if request_id:
