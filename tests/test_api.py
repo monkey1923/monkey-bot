@@ -738,7 +738,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(body['instances']['by_status']['online'], 1)
         self.assertEqual(body['instances']['available_for_assignment'], 0)
         self.assertEqual(body['assignments']['active'], 1)
-        self.assertEqual(body['fleet']['total_capacity_limit'], 500)
+        self.assertIsNone(body['fleet']['total_capacity_limit'])
         self.assertEqual(body['fleet']['active_limit'], 500)
         self.assertEqual(body['fleet']['total_profiles'], 1)
         self.assertIn('generated_at', body)
