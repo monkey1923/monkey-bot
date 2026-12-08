@@ -186,7 +186,7 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["available_profile_slots"], 0)
         with self.assertRaisesRegex(ValueError, "fleet capacity reached"):
             capped.enqueue("limited-overflow", "android")
-        capped.enqueue("limited-000", "android")
+        capped.enqueue("limited-0", "android")
         self.assertEqual(capped.snapshot()["total_profiles"], 3)
 
     def test_custom_capacity_and_active_limit_validation(self):
