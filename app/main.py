@@ -407,6 +407,37 @@ def list_workspace_members(workspace_id: str, request: Request):
     return {'workspace_id': workspace_id, 'members': [dict(row) for row in rows]}
 
 
+@app.delete('/api/workspaces/{workspace_id}/members/{member_user_id}')
+def remove_workspace_member(workspace_id: str, member_user_id: str, request: Request):
+    """Remove a member without allowing admins to remove owners or fellow admins."""
+    actor_id = getattr(request.state, 'user_id', None)
+    if not actor_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        actor_role = _require_workspace_role(
+            db, workspace_id, actor_id, ('owner', 'admin')
+        )
+        target = db.execute(
+            'SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+            (workspace_id, member_user_id),
+        ).fetchone()
+        if not target:
+            raise HTTPException(404, 'Workspace member not found.')
+        if target['role'] == 'owner':
+            raise HTTPException(409, 'Workspace owners cannot be removed.')
+        if actor_role == 'admin' and target['role'] != 'member':
+            raise HTTPException(403, 'Admins can remove members only.')
+        if actor_id == member_user_id:
+            raise HTTPException(409, 'Use workspace ownership transfer before leaving as its owner.')
+        deleted = db.execute(
+            'DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+            (workspace_id, member_user_id),
+        )
+        if deleted.rowcount != 1:
+            raise HTTPException(409, 'Workspace membership changed; refresh and try again.')
+    return {'workspace_id': workspace_id, 'user_id': member_user_id, 'removed': True}
+
+
 @app.get('/api/workspaces/{workspace_id}/invites')
 def list_workspace_invites(workspace_id: str, request: Request):
     user_id = getattr(request.state, 'user_id', None)
