@@ -796,7 +796,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
 
     def test_wait_until_booted_retries_transient_adb_errors_until_complete(self):
         adb = Path(self.tempdir.name) / "adb"
-        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
             lambda instance_id: "Test_Device",
             emulator_path=self.binary, avd_home=self.avd_home,
@@ -804,8 +804,8 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
         )
         responses = [
             OSError("adb starting"),
-            MagicMock(stdout="0\\n", returncode=0),
-            MagicMock(stdout="1\\n", returncode=0),
+            MagicMock(stdout="0\n", returncode=0),
+            MagicMock(stdout="1\n", returncode=0),
         ]
         calls = {"count": 0}
 
