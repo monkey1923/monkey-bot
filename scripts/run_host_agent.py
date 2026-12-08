@@ -339,6 +339,7 @@ def main() -> int:
         health_check_interval_seconds=float(config.get("health_check_interval_seconds", 60)),
         max_health_checks_per_tick=int(config.get("max_health_checks_per_tick", 4)),
         max_consecutive_health_failures=int(config.get("max_consecutive_health_failures", 3)),
+        startup_timeout_seconds=float(config.get("startup_timeout_seconds", 300)),
     )
 
     # A single lease-guarded capture service feeds the remote relay and, when
