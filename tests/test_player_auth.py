@@ -192,6 +192,34 @@ class PlayerAuthTests(unittest.TestCase):
         removed = self.client.delete(path + member['user']['id'], headers=admin_headers)
         self.assertEqual(removed.status_code, 200)
 
+    def test_only_owner_can_change_member_and_admin_roles(self):
+        owner = self.register('change-owner@example.test').json()
+        admin = self.register('change-admin@example.test').json()
+        member = self.register('change-member@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        admin_headers = {'Authorization': 'Bearer ' + admin['access_token']}
+        for player, role in ((admin, 'admin'), (member, 'member')):
+            invite = self.client.post(
+                '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+                headers=owner_headers, json={'role': role},
+            ).json()
+            self.client.post('/api/auth/accept-invite',
+                             headers={'Authorization': 'Bearer ' + player['access_token']},
+                             json={'invite_token': invite['invite_token']})
+        path = '/api/workspaces/' + owner['workspace']['id'] + '/members/'
+        denied = self.client.put(path + member['user']['id'] + '/role',
+                                 headers=admin_headers, json={'role': 'admin'})
+        self.assertEqual(denied.status_code, 403)
+        promoted = self.client.put(path + member['user']['id'] + '/role',
+                                   headers=owner_headers, json={'role': 'admin'})
+        self.assertEqual(promoted.status_code, 200)
+        demoted = self.client.put(path + admin['user']['id'] + '/role',
+                                  headers=owner_headers, json={'role': 'member'})
+        self.assertEqual(demoted.status_code, 200)
+        protected = self.client.put(path + owner['user']['id'] + '/role',
+                                    headers=owner_headers, json={'role': 'member'})
+        self.assertEqual(protected.status_code, 409)
+
     def test_workspace_member_cannot_create_invites(self):
         owner = self.register('owner2@example.test').json()
         guest = self.register('guest2@example.test').json()
