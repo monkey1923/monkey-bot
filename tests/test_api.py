@@ -813,6 +813,7 @@ class RegistryTests(unittest.TestCase):
         # the host and must not claim work or inspect the replacement's leases.
         self.assertEqual(old.post('/api/runtime/hosts/takeover-host/claim').status_code, 409)
         self.assertEqual(old.get('/api/runtime/hosts/takeover-host/leases').status_code, 409)
+        self.assertEqual(old.get('/api/runtime/hosts/takeover-host/screen-requests/next').status_code, 409)
         self.assertEqual(new.get('/api/runtime/hosts/takeover-host/leases').status_code, 200)
         scheduler.clock = original_clock
 
