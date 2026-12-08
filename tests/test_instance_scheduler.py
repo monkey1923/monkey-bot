@@ -306,6 +306,8 @@ class InstanceSchedulerTests(unittest.TestCase):
             "former host confirmed stopped", host_id="host-expired",
         ))
         self.scheduler.heartbeat("host-expired")
+        # Failed guests receive the scheduler's retry backoff before reuse.
+        self.clock.advance(31)
         retry = self.scheduler.schedule(host_id="host-expired")[0]
         self.assertEqual(retry["instance_id"], "nest-expired")
 
