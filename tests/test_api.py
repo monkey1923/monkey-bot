@@ -745,3 +745,28 @@ class RegistryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+    def test_assignment_includes_matching_persistent_runtime_profile(self):
+        account = self.client.post('/api/accounts', json={'label': 'Runtime-linked nest'}).json()
+        instance = self.client.post('/api/instances', json={'name': 'runtime-linked-01'}).json()
+        self.set_instance_online(instance['id'])
+        scheduler = main_module.get_scheduler()
+        scheduler.enqueue(instance['id'], 'android', workspace_id=instance['workspace_id'])
+
+        assigned = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': instance['id']
+        })
+        self.assertEqual(assigned.status_code, 201)
+        active = self.client.get('/api/assignments').json()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]['runtime_profile']['instance_id'], instance['id'])
+        self.assertEqual(active[0]['runtime_profile']['state'], 'queued')
+        self.assertEqual(active[0]['runtime_profile']['workspace_id'] if 'workspace_id' in active[0]['runtime_profile'] else instance['workspace_id'],
+                         instance['workspace_id'])
+
+        released = self.client.post('/api/assignments/' + assigned.json()['id'] + '/release')
+        self.assertEqual(released.status_code, 200)
+        history = self.client.get('/api/assignments/history').json()
+        self.assertEqual(history[0]['runtime_profile']['instance_id'], instance['id'])
+        self.assertEqual(history[0]['runtime_profile']['state'], 'queued')
