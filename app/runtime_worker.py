@@ -472,6 +472,19 @@ class RuntimeWorker:
                         )
                     try:
                         self.adapter.stop(instance_id)
+                        # Stopping can take long enough for the lease to expire.
+                        # Do not relaunch unless this worker still owns the guest.
+                        if not self.scheduler.renew_lease(
+                            instance_id, token, host_id=self.host_id
+                        ):
+                            self._running_leases.pop(instance_id, None)
+                            self._next_health_check_at.pop(instance_id, None)
+                            self._consecutive_health_failures.pop(instance_id, None)
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "lease_lost_unmanaged",
+                            })
+                            continue
                         self.adapter.start(instance_id)
                     except Exception as restart_exc:
                         # The stop/start attempt may have outlived this lease.
