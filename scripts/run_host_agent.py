@@ -86,6 +86,12 @@ def runtime_capacity_is_schedulable(capacity) -> bool:
     """Require a fully ready probe and at least one schedulable guest slot."""
     return capacity.readiness_status == "ready" and capacity.max_instances > 0
 
+def managed_avd_capacity_ceiling(resource_capacity: int, managed_avd_count: int) -> int:
+    """Limit scheduling to writable AVDs owned by this host agent."""
+    if resource_capacity < 0 or managed_avd_count < 0:
+        raise ValueError("capacity and managed AVD count cannot be negative")
+    return min(resource_capacity, managed_avd_count)
+
 def assigned_avd_names(registry) -> set[str]:
     """Return every AVD reserved by a persistent instance."""
     assignments = registry.snapshot()
@@ -295,7 +301,7 @@ def main() -> int:
         # Capacity must be capped by this agent's selected bot-managed pool,
         # never by every AVD installed on the machine (which may include
         # personal devices deliberately excluded from assignment).
-        ceiling = min(capacity.max_instances, len(avd_names))
+        ceiling = managed_avd_capacity_ceiling(capacity.max_instances, len(avd_names))
         return replace(
             capacity,
             max_instances=ceiling,
