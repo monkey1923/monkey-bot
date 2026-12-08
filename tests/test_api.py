@@ -405,6 +405,42 @@ class RegistryTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 409)
 
+    def test_offline_assigned_instance_keeps_assignment_until_explicit_release(self):
+        account = self.client.post('/api/accounts', json={'label':'offline recovery nest'}).json()
+        first = self.client.post('/api/instances', json={'name':'offline-owned instance'}).json()
+        second = self.client.post('/api/instances', json={'name':'replacement instance'}).json()
+        self.set_instance_online(first['id'])
+        self.set_instance_online(second['id'])
+
+        assigned = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': first['id']
+        })
+        self.assertEqual(assigned.status_code, 201)
+        assignment_id = assigned.json()['id']
+
+        offline = self.client.patch('/api/instances/' + first['id'] + '/status',
+                                    json={'status':'offline'})
+        self.assertEqual(offline.status_code, 200)
+        active = self.client.get('/api/assignments').json()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]['id'], assignment_id)
+
+        blocked_transfer = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': second['id']
+        })
+        self.assertEqual(blocked_transfer.status_code, 409)
+        self.assertEqual(len(self.client.get('/api/assignments/history').json()), 1)
+
+        released = self.client.post('/api/assignments/' + assignment_id + '/release')
+        self.assertEqual(released.status_code, 200)
+        reassigned = self.client.post('/api/assignments', json={
+            'account_id': account['id'], 'instance_id': second['id']
+        })
+        self.assertEqual(reassigned.status_code, 201)
+        history = self.client.get('/api/assignments/history').json()
+        self.assertEqual(len(history), 2)
+        self.assertEqual(sum(row['released_at'] is None for row in history), 1)
+
     def test_release_assignment_preserves_history_and_frees_instance(self):
         account = self.client.post('/api/accounts', json={'label':'Main nest'}).json()
         first = self.client.post('/api/instances', json={'name':'android-01'}).json()
