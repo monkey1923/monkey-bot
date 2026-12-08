@@ -21,7 +21,21 @@ class AvdProvisionerTests(unittest.TestCase):
             "/sdk/cmdline-tools/latest/bin/avdmanager", "create", "avd"
         ])
         self.assertIn("system-images;android-35;google_apis;x86_64", args.args[0])
-        self.assertEqual(args.kwargs["input"], "no\n")
+        self.assertEqual(args.kwargs["input"], "no\\n")
+        self.assertNotIn("env", args.kwargs)
+
+    def test_create_and_delete_use_configured_sdk_and_avd_environment(self):
+        env = {"ANDROID_SDK_ROOT": "/opt/android-sdk", "ANDROID_AVD_HOME": "/data/avds"}
+        provisioner = AvdProvisioner(
+            "/opt/android-sdk/cmdline-tools/latest/bin/avdmanager",
+            "system-images;android-35;google_apis;x86_64",
+            "pixel_2", runner=self.runner, env=env,
+        )
+        provisioner.create("monkeybot_0001")
+        self.assertEqual(self.runner.call_args.kwargs["env"], env)
+        provisioner.delete("monkeybot_0001")
+        self.assertEqual(self.runner.call_args.kwargs["env"], env)
+        self.assertIn("delete", self.runner.call_args.args[0])
 
     def test_refuses_unmanaged_name_for_delete(self):
         with self.assertRaises(ValueError):
