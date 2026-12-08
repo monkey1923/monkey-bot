@@ -438,14 +438,18 @@ class InstanceScheduler:
 
             if host_id is None:
                 hosts = db.execute("""
-                    SELECT * FROM runtime_hosts
-                    WHERE enabled=1 AND last_seen >= ?
-                    ORDER BY last_seen DESC, host_id
+                    SELECT h.* FROM runtime_hosts h
+                    LEFT JOIN runtime_host_readiness r ON r.host_id=h.host_id
+                    WHERE h.enabled=1 AND h.last_seen >= ?
+                      AND COALESCE(r.readiness_status, 'unknown') != 'blocked'
+                    ORDER BY h.last_seen DESC, h.host_id
                 """, (now - self.heartbeat_timeout,)).fetchall()
             else:
                 hosts = db.execute("""
-                    SELECT * FROM runtime_hosts
-                    WHERE enabled=1 AND last_seen >= ? AND host_id=?
+                    SELECT h.* FROM runtime_hosts h
+                    LEFT JOIN runtime_host_readiness r ON r.host_id=h.host_id
+                    WHERE h.enabled=1 AND h.last_seen >= ? AND h.host_id=?
+                      AND COALESCE(r.readiness_status, 'unknown') != 'blocked'
                 """, (now - self.heartbeat_timeout, host_id)).fetchall()
 
             for host in hosts:
