@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from scripts.run_host_agent import assigned_avd_names
+from scripts.run_host_agent import assigned_avd_names, select_managed_avds
 
 
 class RunHostAgentTests(unittest.TestCase):
@@ -11,16 +11,34 @@ class RunHostAgentTests(unittest.TestCase):
             {"instance_id": "instance-a", "avd_name": "monkeybot_0001", "assigned_at": 1},
             {"instance_id": "instance-b", "avd_name": "monkeybot_0003", "assigned_at": 2},
         ]
-        self.assertEqual(
-            assigned_avd_names(registry),
-            {"monkeybot_0001", "monkeybot_0003"},
-        )
+        self.assertEqual(assigned_avd_names(registry), {"monkeybot_0001", "monkeybot_0003"})
 
     def test_rejects_corrupt_registry_rows(self):
         registry = Mock()
         registry.snapshot.return_value = [{"instance_id": "instance-a"}]
         with self.assertRaises(ValueError):
             assigned_avd_names(registry)
+
+    def test_pool_selection_excludes_personal_avds_and_preserves_assignments(self):
+        self.assertEqual(
+            select_managed_avds(
+                ["personal_phone", "monkeybot_0001", "monkeybot_0002", "monkeybot_0003"],
+                {"monkeybot_0003"}, 1,
+            ),
+            ["monkeybot_0003"],
+        )
+
+    def test_pool_selection_expands_for_assigned_devices(self):
+        self.assertEqual(
+            select_managed_avds(["monkeybot_0001", "monkeybot_0002"],
+                                {"monkeybot_0001", "monkeybot_0002"}, 1),
+            ["monkeybot_0001", "monkeybot_0002"],
+        )
+
+    def test_pool_selection_rejects_missing_or_unmanaged_assignment(self):
+        for assigned in ({"monkeybot_missing"}, {"personal_phone"}):
+            with self.subTest(assigned=assigned), self.assertRaises(ValueError):
+                select_managed_avds(["monkeybot_0001"], assigned, 1)
 
 
 if __name__ == "__main__":
