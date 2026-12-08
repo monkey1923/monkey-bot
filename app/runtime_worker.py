@@ -286,24 +286,13 @@ class RuntimeWorker:
             if self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
                 outcomes.append({"instance_id": instance_id, "state": "renewed"})
                 continue
-            stop_error = None
-            try:
-                self.adapter.stop(instance_id)
-            except Exception as exc:
-                stop_error = exc
-            if stop_error is None:
-                self.scheduler.release(instance_id, token, "startup lease renewal failed",
-                                       host_id=self.host_id)
-                state = "lease_lost"
-            else:
-                self.scheduler.quarantine_lease(
-                    instance_id, token, self.host_id,
-                    f"guest stop failed after startup lease loss: {type(stop_error).__name__}",
-                )
-                state = "stop_failed_quarantined"
+            # A failed coordinator renewal may mean another agent has taken
+            # ownership. Do not touch the local emulator: that could stop a
+            # guest now managed by the replacement agent. Leave reconciliation
+            # to the current owner and discard this worker's local lease view.
             self._starting_leases.pop(instance_id, None)
             self._startup_started_at.pop(instance_id, None)
-            outcomes.append({"instance_id": instance_id, "state": state})
+            outcomes.append({"instance_id": instance_id, "state": "lease_lost_unmanaged"})
         return outcomes
 
     def maintain_running(self) -> list[dict[str, str]]:
@@ -380,6 +369,17 @@ class RuntimeWorker:
                                 "consecutive_failures": failures,
                             })
                             continue
+                        # Lease renewal can fail because host-agent ownership
+                        # changed. Never stop a guest after losing coordinator
+                        # authority; the replacement owner must reconcile it.
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
+                        continue
                     stop_error = None
                     try:
                         self.adapter.stop(instance_id)
