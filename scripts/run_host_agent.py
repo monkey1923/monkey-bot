@@ -97,6 +97,23 @@ def assigned_avd_names(registry) -> set[str]:
         names.add(name.strip())
     return names
 
+def select_managed_avds(installed_avds: list[str], assigned: set[str],
+                        target_count: int, name_prefix: str = "monkeybot") -> list[str]:
+    """Select a bot-owned pool without hiding persistent assignments."""
+    if target_count < 0:
+        raise ValueError("avd_pool_size cannot be negative")
+    if not name_prefix or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in name_prefix):
+        raise ValueError("AVD name prefix contains unsafe characters")
+    managed = sorted({name for name in installed_avds
+                      if isinstance(name, str) and name.startswith(name_prefix + "_")})
+    missing = assigned.difference(managed)
+    if missing:
+        raise ValueError("assigned AVDs are missing or unmanaged: " + ", ".join(sorted(missing)))
+    effective_target = max(target_count, len(assigned))
+    selected = sorted(assigned)
+    selected.extend(name for name in managed if name not in assigned)
+    return selected[:effective_target]
+
 
 def register_blocked_host(scheduler, capacity, reason: str) -> None:
     """Publish a zero-capacity readiness failure without losing probe blockers."""
@@ -147,50 +164,49 @@ def main() -> int:
     )
     avd_names = list(report.get("avds", []))
 
-    # Optional provisioning is opt-in. It uses an already-installed system image
-    # and creates only bot-prefixed AVDs; it never downloads SDK packages.
+    # Optional provisioning is opt-in. Only bot-prefixed AVDs enter the
+    # managed pool; personal AVDs are never auto-assigned to user instances.
     target_pool = int(config.get("avd_pool_size", 0))
     if target_pool < 0:
         raise ValueError("avd_pool_size cannot be negative")
-    if target_pool > len(avd_names):
-        disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
-        if target_pool > disk_bound:
-            print(
-                f"Requested AVD pool ({target_pool}) exceeds the current free-disk planning bound ({disk_bound}).",
-                file=sys.stderr,
-            )
-            return 2
-        avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
-        system_image = config.get("system_image_package")
-        device_id = config.get("device_id")
-        if not avdmanager or not system_image or not device_id:
-            print(
-                "AVD pool expansion requested, but avdmanager, system_image_package, "
-                "and device_id must be configured. Install the system image first.",
-                file=sys.stderr,
-            )
-            return 2
-        provisioner = AvdProvisioner(
-            avdmanager, system_image, device_id,
-            name_prefix=str(config.get("avd_name_prefix", "monkeybot")),
-        )
+    avd_prefix = str(config.get("avd_name_prefix", "monkeybot"))
+    if target_pool > 0:
         try:
-            # Preserve AVDs already bound to persistent instances when the
-            # configured pool target is reduced. These devices must remain
-            # discoverable so the adapter can reattach existing guests.
             assigned_avds = assigned_avd_names(avd_registry)
-            provisioner.ensure_pool(
-                target_pool, avd_names, assigned_avds=assigned_avds
-            )
+            managed_count = len([name for name in avd_names if name.startswith(avd_prefix + "_")])
+            required_count = max(target_pool, len(assigned_avds))
+            if managed_count < required_count:
+                disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
+                if required_count > disk_bound:
+                    print(
+                        f"Requested AVD pool ({required_count}) exceeds the current free-disk planning bound ({disk_bound}).",
+                        file=sys.stderr,
+                    )
+                    return 2
+                avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
+                system_image = config.get("system_image_package")
+                device_id = config.get("device_id")
+                if not avdmanager or not system_image or not device_id:
+                    print(
+                        "AVD pool expansion requested, but avdmanager, system_image_package, "
+                        "and device_id must be configured. Install the system image first.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                provisioner = AvdProvisioner(
+                    avdmanager, system_image, device_id, name_prefix=avd_prefix,
+                )
+                provisioner.ensure_pool(required_count, avd_names, assigned_avds=assigned_avds)
+                report = probe_host(
+                    workspace=workspace, sdk_root=config.get("sdk_root"),
+                    memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+                    disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+                )
+                avd_names = list(report.get("avds", []))
+            avd_names = select_managed_avds(avd_names, assigned_avds, target_pool, avd_prefix)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
-            print(f"AVD provisioning failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"AVD pool configuration failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
-        report = probe_host(
-            workspace=workspace, sdk_root=config.get("sdk_root"),
-            memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
-            disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
-        )
-        avd_names = list(report.get("avds", []))
 
     adb_path = config.get("adb_path") or report.get("adb_path")
     # Register the probe result before adapter validation. A host missing its
