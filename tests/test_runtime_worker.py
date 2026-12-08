@@ -52,6 +52,24 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.scheduler.enqueue("nest-a", "android", 1, 512, 100)
 
 
+    def test_slow_guest_start_does_not_continue_after_lease_expires(self):
+        class SlowStartAdapter(FakeAdapter):
+            def start(inner_self, instance_id):
+                super(SlowStartAdapter, inner_self).start(instance_id)
+                self.clock.value += 31
+
+            def is_booted(inner_self, instance_id):
+                raise AssertionError("boot probe must not run after lease loss")
+
+        adapter = SlowStartAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = worker.run_once()
+        self.assertEqual(result["state"], "lease_lost_unmanaged")
+        self.assertEqual(adapter.started, ["nest-a"])
+        self.assertEqual(adapter.stopped, [])
+        self.assertFalse(worker._starting_leases)
+        self.assertEqual(self.scheduler.snapshot()["states"]["starting"], 1)
+
     def test_agent_restart_reattaches_running_guest_without_relaunch(self):
         adapter = FakeAdapter()
         first_worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
