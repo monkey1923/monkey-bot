@@ -695,6 +695,15 @@ class RuntimeWorker:
         """Return whether this worker currently owns an acknowledged guest lease."""
         return instance_id in self._running_leases
 
+    def renew_active_lease(self, instance_id: str) -> bool:
+        """Fence a guest operation against expiry or transfer of its running lease."""
+        token = self._running_leases.get(instance_id)
+        if token is None:
+            return False
+        return bool(self.scheduler.renew_lease(
+            instance_id, token, host_id=self.host_id,
+        ))
+
     def android_session(self, device_controller):
         """Create a control facade that rejects input to guests without live leases."""
         from .android_session import AndroidAutomationSession
