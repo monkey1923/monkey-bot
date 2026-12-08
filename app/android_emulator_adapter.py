@@ -597,7 +597,7 @@ class AndroidEmulatorAdapter:
         try:
             result = subprocess.run(
                 [self.adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"],
-                capture_output=True, text=True, timeout=5, check=False,
+                capture_output=True, text=True, timeout=self.adb_probe_timeout_seconds, check=False,
             )
         except (OSError, subprocess.SubprocessError):
             return "adb_unresponsive"
