@@ -752,7 +752,7 @@ class RegistryTests(unittest.TestCase):
         scheduler.enqueue(instance['id'], 'android', workspace_id=instance['workspace_id'])
 
         assigned = self.client.post('/api/assignments', json={
-            'account_id': account['id'], 'instance_id': instance['id]
+            'account_id': account['id'], 'instance_id': instance['id']
         })
         self.assertEqual(assigned.status_code, 201)
         active = self.client.get('/api/assignments').json()
