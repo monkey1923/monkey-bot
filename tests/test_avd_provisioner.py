@@ -33,6 +33,22 @@ class AvdProvisionerTests(unittest.TestCase):
         self.assertEqual(result, ["monkeybot_0001", "monkeybot_0002", "monkeybot_0003"])
         self.assertEqual(self.runner.call_count, 2)
 
+    def test_pool_shrink_keeps_all_assigned_devices_visible(self):
+        result = self.provisioner.ensure_pool(
+            1,
+            ["monkeybot_0001", "monkeybot_0002"],
+            assigned_avds={"monkeybot_0002"},
+        )
+        self.assertEqual(result, ["monkeybot_0002"])
+        self.runner.assert_not_called()
+
+    def test_pool_rejects_missing_or_unmanaged_assigned_avds(self):
+        for assigned in ({"monkeybot_missing"}, {"personal_phone"}):
+            with self.subTest(assigned=assigned):
+                with self.assertRaises(ValueError):
+                    self.provisioner.ensure_pool(1, ["monkeybot_0001"], assigned)
+        self.runner.assert_not_called()
+
     def test_prune_never_deletes_assigned_or_kept_devices(self):
         removed = self.provisioner.prune(
             ["monkeybot_0001", "monkeybot_0002", "personal_phone"],
