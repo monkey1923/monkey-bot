@@ -684,6 +684,24 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
 
 
+    def test_interrupted_restart_with_absent_process_is_stopped_before_requeue(self):
+        class AbsentRestartAdapter(FakeAdapter):
+            def is_process_running(self, instance_id):
+                return False
+
+        adapter = AbsentRestartAdapter()
+        worker = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        self.assertEqual(worker.run_once()["state"], "running")
+        lease = self.scheduler.leases_for_host("host-a")[0]
+        self.assertEqual(self.scheduler.record_lease_restart(
+            "nest-a", lease["lease_token"]), 1)
+
+        replacement = RuntimeWorker(self.scheduler, adapter, "host-a", "android")
+        result = replacement.recover_owned_leases()
+        self.assertEqual(result[0]["state"], "process_absent_requeued")
+        self.assertEqual(adapter.stopped, ["nest-a"])
+        self.assertEqual(self.scheduler.snapshot()["states"]["queued"], 1)
+
     def test_agent_restart_does_not_reset_android_restart_budget(self):
         class NeverBootsAdapter(FakeAdapter):
             def health_status(self, instance_id):
