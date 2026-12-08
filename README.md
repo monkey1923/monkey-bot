@@ -6,7 +6,7 @@ Monkey Bot is being developed as a browser-accessible control center for managin
 
 ## Current development status
 
-The runtime scheduler supports a configurable pool of instance profiles (500 by default) and a separately configurable active ceiling (500 by default). `MONKEY_BOT_PROFILE_CAPACITY` controls how many emulator profiles can be registered; `MONKEY_BOT_ACTIVE_LIMIT` controls the maximum number allowed to run concurrently. Both are independent of game-account registration: an emulator can be provisioned, tested, and left unassigned until an account is ready. The active ceiling is only an upper bound; actual concurrency is constrained by each connected host's available CPU, memory, storage, and runtime readiness.
+The runtime scheduler supports an uncapped profile registry by default, a configurable global active ceiling (500 by default in the supplied environment template), and optional per-workspace profile and active quotas. Set `MONKEY_BOT_PROFILE_CAPACITY` only when an operator deliberately wants a global profile cap; leaving it unset permits profiles beyond 500. `MONKEY_BOT_ACTIVE_LIMIT` is a concurrency safety ceiling, not a promise that one host can run that many guests. Actual concurrency is constrained by connected hosts' measured CPU, memory, storage, managed AVD inventory, and runtime readiness. Profiles can be registered and left unassigned until an account is ready.
 
 The current core includes:
 
@@ -38,7 +38,7 @@ export MONKEY_BOT_API_TOKEN="$(python -c 'import secrets; print(secrets.token_ur
 uvicorn app.main:app --reload
 ```
 
-Set `MONKEY_BOT_ACTIVE_LIMIT` and `MONKEY_BOT_PROFILE_CAPACITY` in `.env` (or the process environment) to configure concurrent guests and the size of the emulator-profile pool. Both default to 500. These settings do not force the host to run that many guests: the scheduler also enforces each host's reported CPU, memory, storage, per-host instance limit, heartbeat, and readiness. Profiles do not need game accounts assigned to be created or queued.
+Set `MONKEY_BOT_ACTIVE_LIMIT` in `.env` (or the process environment) to configure the global active-guest ceiling. The supplied `.env.example` sets it to 500; the application fallback is also 500. `MONKEY_BOT_PROFILE_CAPACITY` is optional: leave it unset for an uncapped profile registry, or set a positive integer to impose a deliberate global cap. Workspace owners can additionally configure optional workspace-specific profile and active quotas. None of these limits forces a host to run that many guests: the scheduler also enforces each host's reported CPU, memory, storage, managed AVD count, heartbeat, and readiness. Profiles do not need game accounts assigned to be created or queued.
 
 Open `http://127.0.0.1:8000/` for the dashboard, `http://127.0.0.1:8000/docs` for interactive API documentation, and `http://127.0.0.1:8000/health` for the health check.
 
