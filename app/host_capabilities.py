@@ -46,6 +46,23 @@ def probe_host(
         candidate = sdk / "platform-tools" / "adb"
         if candidate.is_file():
             adb = str(candidate)
+    # These tools are needed to create new managed AVDs, but not to boot
+    # an already-provisioned AVD. Report them separately from runtime readiness.
+    avdmanager_candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "avdmanager",
+        sdk / "tools" / "bin" / "avdmanager",
+    ]
+    avdmanager = next((str(path) for path in avdmanager_candidates if path.is_file()), None)
+    if not avdmanager:
+        avdmanager = shutil.which("avdmanager")
+    sdkmanager_candidates = [
+        sdk / "cmdline-tools" / "latest" / "bin" / "sdkmanager",
+        sdk / "tools" / "bin" / "sdkmanager",
+    ]
+    sdkmanager = next((str(path) for path in sdkmanager_candidates if path.is_file()), None)
+    if not sdkmanager:
+        sdkmanager = shutil.which("sdkmanager")
+    java = shutil.which("java")
     avds: list[str] = []
     avd_error = None
     if emulator:
@@ -114,6 +131,17 @@ def probe_host(
         "android_sdk_root": str(sdk),
         "emulator_path": emulator,
         "adb_path": adb,
+        "avdmanager_path": avdmanager,
+        "sdkmanager_path": sdkmanager,
+        "java_path": java,
+        "avd_provisioning_toolchain_ready": bool(avdmanager and sdkmanager and java),
+        "avd_provisioning_toolchain_blockers": [
+            label for label, available in (
+                ("Android avdmanager was not found.", avdmanager),
+                ("Android sdkmanager was not found.", sdkmanager),
+                ("Java runtime was not found.", java),
+            ) if not available
+        ],
         "avds": avds,
         "runtime_ready": not readiness_blockers,
         "readiness_blockers": readiness_blockers,
