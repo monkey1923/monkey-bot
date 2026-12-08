@@ -123,6 +123,35 @@ class PlayerAuthTests(unittest.TestCase):
             200,
         )
 
+    def test_workspace_owner_can_view_member_roster_but_member_cannot(self):
+        owner = self.register('roster-owner@example.test').json()
+        guest = self.register('roster-guest@example.test').json()
+        owner_headers = {'Authorization': 'Bearer ' + owner['access_token']}
+        guest_headers = {'Authorization': 'Bearer ' + guest['access_token']}
+        invite = self.client.post(
+            '/api/workspaces/' + owner['workspace']['id'] + '/invites',
+            headers=owner_headers, json={'role': 'member'},
+        ).json()
+        self.client.post('/api/auth/accept-invite', headers=guest_headers,
+                         json={'invite_token': invite['invite_token']})
+        roster = self.client.get(
+            '/api/workspaces/' + owner['workspace']['id'] + '/members',
+            headers=owner_headers,
+        )
+        self.assertEqual(roster.status_code, 200)
+        members = roster.json()['members']
+        self.assertEqual({member['email'] for member in members},
+                         {'roster-owner@example.test', 'roster-guest@example.test'})
+        self.assertEqual(
+            next(member['role'] for member in members
+                 if member['email'] == 'roster-owner@example.test'), 'owner'
+        )
+        denied = self.client.get(
+            '/api/workspaces/' + owner['workspace']['id'] + '/members',
+            headers=guest_headers,
+        )
+        self.assertEqual(denied.status_code, 403)
+
     def test_workspace_member_cannot_create_invites(self):
         owner = self.register('owner2@example.test').json()
         guest = self.register('guest2@example.test').json()
