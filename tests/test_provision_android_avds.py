@@ -24,7 +24,7 @@ class ProvisionAndroidAvdsCliTests(unittest.TestCase):
         self.assertIn("emulator not found", report["blockers"])
 
     def test_creates_pool_and_uses_same_configured_sdk_and_avd_home(self):
-        runner_result = Mock(stdout="personal_phone\\nmonkeybot_0001\\n")
+        runner_result = Mock(stdout="personal_phone\nmonkeybot_0001\n")
         with patch.object(provision_android_avds, "_tool", side_effect=["/sdk/avdmanager", "/sdk/emulator"]), \
              patch.object(provision_android_avds.subprocess, "run", return_value=runner_result) as run, \
              patch.object(provision_android_avds.AvdProvisioner, "ensure_pool", return_value=[
