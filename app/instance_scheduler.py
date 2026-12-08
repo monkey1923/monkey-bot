@@ -37,14 +37,14 @@ class InstanceScheduler:
         self,
         database: str | Path,
         active_limit: int = 160,
-        total_capacity_limit: int = 500,
+        total_capacity_limit: int | None = None,
         lease_seconds: int = 90,
         heartbeat_timeout: int = 60,
         clock=time.time,
     ) -> None:
-        if active_limit < 1 or total_capacity_limit < 1 or lease_seconds < 1 or heartbeat_timeout < 1:
+        if active_limit < 1 or (total_capacity_limit is not None and total_capacity_limit < 1) or lease_seconds < 1 or heartbeat_timeout < 1:
             raise ValueError("limits and timeouts must be positive")
-        if active_limit > total_capacity_limit:
+        if total_capacity_limit is not None and active_limit > total_capacity_limit:
             raise ValueError("active_limit cannot exceed total_capacity_limit")
         self.database = str(database)
         self.active_limit = active_limit
@@ -381,12 +381,13 @@ class InstanceScheduler:
                     raise ValueError(
                         f"workspace profile limit reached ({workspace_limit['max_profiles']})"
                     )
-            total = db.execute("SELECT COUNT(*) FROM instance_profiles").fetchone()[0]
-            if total >= self.total_capacity_limit:
-                db.rollback()
-                raise ValueError(
-                    f"fleet capacity reached ({self.total_capacity_limit} instance profiles)"
-                )
+            if self.total_capacity_limit is not None:
+                total = db.execute("SELECT COUNT(*) FROM instance_profiles").fetchone()[0]
+                if total >= self.total_capacity_limit:
+                    db.rollback()
+                    raise ValueError(
+                        f"fleet capacity reached ({self.total_capacity_limit} instance profiles)"
+                    )
             db.execute("""
                 INSERT INTO instance_profiles
                 (instance_id, platform, cpu_slots, memory_mb, storage_mb,
@@ -1051,7 +1052,7 @@ class InstanceScheduler:
             return {
                 "active_limit": self.active_limit,
                 "total_capacity_limit": self.total_capacity_limit,
-                "available_profile_slots": max(0, self.total_capacity_limit - total),
+                "available_profile_slots": (max(0, self.total_capacity_limit - total) if self.total_capacity_limit is not None else None),
                 "total_profiles": total,
                 "active_profiles": active,
                 "queued_profiles": counts.get("queued", 0),
