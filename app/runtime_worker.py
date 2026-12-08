@@ -255,10 +255,9 @@ class RuntimeWorker:
 
         # Adapters without a readiness probe retain the legacy start/ack contract.
         if not self.scheduler.acknowledge_started(instance_id, token, host_id=self.host_id):
-            state = self._stop_and_resolve(
-                instance_id, token, "lease expired during launch", "lease_lost",
-            )
-            return {"state": state, "instance_id": instance_id}
+            # A failed acknowledgement means this worker cannot prove it
+            # still owns the lease. Leave any launched process untouched.
+            return {"state": "lease_lost_unmanaged", "instance_id": instance_id}
         self._running_leases[instance_id] = token
         return {"state": "running", "instance_id": instance_id, "host_id": self.host_id}
 
@@ -481,14 +480,15 @@ class RuntimeWorker:
                         outcomes.append({"instance_id": instance_id, "state": state})
                         continue
                     if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
-                        state = self._stop_and_resolve(
-                            instance_id, token, "lease lost after controlled restart",
-                            "lease_lost",
-                        )
+                        # The restart completed, but lease authority did not
+                        # survive the operation. Do not issue another stop.
                         self._running_leases.pop(instance_id, None)
                         self._next_health_check_at.pop(instance_id, None)
                         self._consecutive_health_failures.pop(instance_id, None)
-                        outcomes.append({"instance_id": instance_id, "state": state})
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
                         continue
                     self._consecutive_health_failures.pop(instance_id, None)
                     reset_failures = getattr(self.scheduler, "reset_lease_health_failures", None)
