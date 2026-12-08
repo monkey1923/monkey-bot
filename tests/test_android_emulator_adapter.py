@@ -808,7 +808,6 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
                 MagicMock(stdout="0\\n", returncode=0),
                 MagicMock(stdout="1\\n", returncode=0),
             ]) as run,
-            patch("app.android_emulator_adapter.time.sleep"),
         ):
             self.assertTrue(adapter.wait_until_booted("nest-1", timeout=2, poll_interval=0.01))
         self.assertEqual(run.call_count, 3)
