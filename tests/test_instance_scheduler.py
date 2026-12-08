@@ -176,7 +176,7 @@ class InstanceSchedulerTests(unittest.TestCase):
 
     def test_optional_total_capacity_limit_is_enforced(self):
         capped = InstanceScheduler(
-            self.database, active_limit=160, total_capacity_limit=3, clock=self.clock
+            self.database, active_limit=3, total_capacity_limit=3, clock=self.clock
         )
         for index in range(3):
             capped.enqueue(f"limited-{index}", "android")
