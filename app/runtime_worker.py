@@ -69,11 +69,25 @@ class RuntimeWorker:
         try:
             self.adapter.stop(instance_id)
         except Exception as exc:
+            if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                self._starting_leases.pop(instance_id, None)
+                self._running_leases.pop(instance_id, None)
+                self._startup_started_at.pop(instance_id, None)
+                self._next_health_check_at.pop(instance_id, None)
+                self._consecutive_health_failures.pop(instance_id, None)
+                return "lease_lost_unmanaged"
             self.scheduler.quarantine_lease(
                 instance_id, token, self.host_id,
                 f"{reason}; guest stop failed: {type(exc).__name__}",
             )
             return "stop_failed_quarantined"
+        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+            self._starting_leases.pop(instance_id, None)
+            self._running_leases.pop(instance_id, None)
+            self._startup_started_at.pop(instance_id, None)
+            self._next_health_check_at.pop(instance_id, None)
+            self._consecutive_health_failures.pop(instance_id, None)
+            return "lease_lost_unmanaged"
         # A clean shutdown is terminal; startup/health failures that were
         # successfully stopped may be retried from the queue.
         release_error = None if success_state == "stopped" else reason
@@ -400,6 +414,17 @@ class RuntimeWorker:
                         self.adapter.stop(instance_id)
                     except Exception as stop_exc:
                         stop_error = stop_exc
+                    if not self.scheduler.renew_lease(
+                        instance_id, token, host_id=self.host_id
+                    ):
+                        self._running_leases.pop(instance_id, None)
+                        self._next_health_check_at.pop(instance_id, None)
+                        self._consecutive_health_failures.pop(instance_id, None)
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
+                        continue
                     if stop_error is None:
                         self.scheduler.release(
                             instance_id, token,
