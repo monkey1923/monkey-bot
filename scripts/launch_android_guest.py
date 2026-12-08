@@ -55,6 +55,7 @@ def main() -> int:
         print(json.dumps({"state": "blocked", "blockers": [f"{name} executable not found" for name in missing]}, indent=2))
         return 2
 
+    os.environ.update(env)
     avd_home.mkdir(parents=True, exist_ok=True)
     if not (avd_home / f"{args.avd_name}.ini").is_file():
         if not avdmanager or not args.system_image:
