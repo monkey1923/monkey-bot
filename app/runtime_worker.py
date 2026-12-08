@@ -53,7 +53,19 @@ class RuntimeWorker:
         self, instance_id: str, token: str, reason: str,
         success_state: str,
     ) -> str:
-        """Release a guest only after stop succeeds; otherwise reserve it as orphaned."""
+        """Release a guest only after stop succeeds; otherwise reserve it as orphaned.
+
+        Revalidate the coordinator lease immediately before touching the emulator.
+        A timeout or probe may have outlived the lease, in which case a replacement
+        agent—not this worker—must reconcile the guest.
+        """
+        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+            self._starting_leases.pop(instance_id, None)
+            self._running_leases.pop(instance_id, None)
+            self._startup_started_at.pop(instance_id, None)
+            self._next_health_check_at.pop(instance_id, None)
+            self._consecutive_health_failures.pop(instance_id, None)
+            return "lease_lost_unmanaged"
         try:
             self.adapter.stop(instance_id)
         except Exception as exc:
