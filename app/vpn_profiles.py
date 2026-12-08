@@ -6,7 +6,8 @@ runtime gates and must pass before a guest can be marked VPN-protected.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 import stat
@@ -20,10 +21,10 @@ _BASE64_KEY = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 class WireGuardProfile:
     name: str
     config_path: Path
-    private_key: str
-    addresses: tuple[str, ...]
-    dns: tuple[str, ...]
-    endpoint: str
+    private_key: str = field(repr=False)
+    addresses: tuple[str, ...] = ()
+    dns: tuple[str, ...] = ()
+    endpoint: str = ""
 
 
 def load_wireguard_profile(name: str, config_path: str | Path) -> WireGuardProfile:
@@ -39,7 +40,7 @@ def load_wireguard_profile(name: str, config_path: str | Path) -> WireGuardProfi
         raise ValueError("VPN profile must be a regular file")
     if metadata.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise ValueError("VPN profile permissions are too broad; use chmod 600")
-    if metadata.st_uid != __import__("os").getuid():
+    if metadata.st_uid != os.getuid():
         raise ValueError("VPN profile must be owned by the running host user")
 
     try:
@@ -78,10 +79,8 @@ def load_wireguard_profile(name: str, config_path: str | Path) -> WireGuardProfi
         raise ValueError("WireGuard Interface must contain a valid PrivateKey")
     if not addresses or not endpoint or not allowed_ips:
         raise ValueError("WireGuard profile requires Address, Peer Endpoint, and AllowedIPs")
-    if not peer.get("publickey"):
-        raise ValueError("WireGuard Peer must contain a PublicKey")
-    if not peer.get("allowedips"):
-        raise ValueError("WireGuard Peer must contain AllowedIPs")
+    if not _BASE64_KEY.fullmatch(peer.get("publickey", "")):
+        raise ValueError("WireGuard Peer must contain a valid PublicKey")
     return WireGuardProfile(
         name=name,
         config_path=path,
