@@ -817,6 +817,21 @@ def assign_account(payload: AssignmentCreate, request: Request):
             raise HTTPException(404, 'Android instance not found')
         if instance['status'] != 'online':
             raise HTTPException(409, 'Only online Android instances can receive new assignments')
+        active_conflict = db.execute(
+            'SELECT id FROM assignments WHERE workspace_id=? AND released_at IS NULL '
+            'AND (account_id=? OR instance_id=?) LIMIT 1',
+            (workspace_id, payload.account_id, payload.instance_id)
+        ).fetchone()
+        if active_conflict:
+            raise HTTPException(409, 'Account or instance already has an active assignment')
+        try:
+            # Provision the persistent runtime profile before recording the assignment.
+            # enqueue() is idempotent for an existing profile in the same workspace.
+            get_scheduler().enqueue(
+                payload.instance_id, 'android', workspace_id=workspace_id
+            )
+        except ValueError as exc:
+            raise HTTPException(409, f'Android runtime profile could not be queued: {exc}') from exc
         try:
             assignment_id = str(uuid4())
             db.execute('INSERT INTO assignments(id,account_id,instance_id,assigned_at,workspace_id) VALUES(?,?,?,?,?)',
