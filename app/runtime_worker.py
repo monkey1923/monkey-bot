@@ -432,14 +432,15 @@ class RuntimeWorker:
                     # gets one controlled in-place restart per lease. Keep the same lease
                     # and profile assignment; never start until stop has completed.
                     if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
-                        state = self._stop_and_resolve(
-                            instance_id, token, "lease lost before controlled restart",
-                            "lease_lost",
-                        )
+                        # Ownership may have moved while this health check ran.
+                        # Do not stop a guest that a replacement agent may own.
                         self._running_leases.pop(instance_id, None)
                         self._next_health_check_at.pop(instance_id, None)
                         self._consecutive_health_failures.pop(instance_id, None)
-                        outcomes.append({"instance_id": instance_id, "state": state})
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
                         continue
                     # Count before touching the process so an interrupted restart
                     # cannot create an unbounded retry loop in this worker.
