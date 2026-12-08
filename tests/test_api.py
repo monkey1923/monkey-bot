@@ -34,6 +34,22 @@ class RegistryTests(unittest.TestCase):
         response = TestClient(app, headers={'Authorization': 'Bearer wrong'}).get('/api/accounts')
         self.assertEqual(response.status_code, 401)
 
+    def test_workspace_runtime_limits_can_exceed_500_and_are_optional(self):
+        response = self.client.put(
+            '/api/admin/workspaces/large-team/runtime-limits',
+            json={'max_profiles': 2500, 'max_active': 700},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['max_profiles'], 2500)
+        self.assertEqual(response.json()['max_active'], 700)
+
+    def test_player_workspace_quota_route_requires_player_login(self):
+        response = self.client.put(
+            '/api/workspaces/team-a/runtime-limits',
+            json={'max_profiles': 1000},
+        )
+        self.assertEqual(response.status_code, 403)
+
     def test_runtime_schedule_batch_limit_uses_configured_active_ceiling(self):
         scheduler = main_module.get_scheduler()
         self.assertGreaterEqual(scheduler.active_limit, 500)
