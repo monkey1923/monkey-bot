@@ -424,6 +424,8 @@ class RegistryTests(unittest.TestCase):
         active = self.client.get('/api/assignments').json()
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0]['id'], assignment_id)
+        self.assertEqual(active[0]['instance_status'], 'offline')
+        self.assertIn('instance_last_seen_at', active[0])
 
         blocked_transfer = self.client.post('/api/assignments', json={
             'account_id': account['id'], 'instance_id': second['id']
