@@ -92,6 +92,36 @@ class InstanceSchedulerTests(unittest.TestCase):
         self.assertEqual(row["workspace_id"], "default")
         self.assertEqual(migrated.snapshot()["queued_profiles"], 1)
 
+    def test_profiles_leases_and_workspace_limits_survive_scheduler_reopen(self):
+        self.scheduler.enqueue(
+            "persistent-nest", "android", workspace_id="persistent-team"
+        )
+        self.scheduler.set_profile_paused("persistent-nest", True)
+        self.scheduler.set_workspace_limits(
+            "persistent-team", max_profiles=12, max_active=4
+        )
+        with self.scheduler._connect() as db:
+            row = db.execute(
+                "SELECT * FROM instance_profiles WHERE instance_id=?",
+                ("persistent-nest",),
+            ).fetchone()
+        self.assertEqual(row["workspace_id"], "persistent-team")
+        self.assertEqual(row["paused"], 1)
+
+        reopened = InstanceScheduler(
+            self.database, active_limit=160, lease_seconds=30,
+            heartbeat_timeout=60, clock=self.clock,
+        )
+        snapshot = reopened.snapshot()
+        self.assertEqual(snapshot["total_profiles"], 1)
+        self.assertEqual(snapshot["paused_profiles"], 1)
+        self.assertEqual(reopened.workspace_usage("persistent-team"), {
+            "profiles": 1, "active": 0, "max_profiles": 12, "max_active": 4
+        })
+        # Reopening the coordinator must not silently unpause or duplicate it.
+        self.assertFalse(reopened.retry_profile_now("persistent-nest"))
+        self.assertEqual(reopened.snapshot()["total_profiles"], 1)
+
     def test_workspace_profile_quota_is_enforced(self):
         self.scheduler.set_workspace_limits("small-team", max_profiles=2)
         self.scheduler.enqueue("small-1", "android", workspace_id="small-team")
