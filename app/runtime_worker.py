@@ -168,12 +168,26 @@ class RuntimeWorker:
                 continue
             if instance_id in self._starting_leases or instance_id in self._running_leases:
                 continue
+            if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+                outcomes.append({
+                    "instance_id": instance_id,
+                    "state": "lease_lost_unmanaged",
+                })
+                continue
             try:
                 process_running = bool(is_running(instance_id))
             except Exception as exc:
                 # An inspection failure is not evidence that the guest is gone.
-                # Quarantine this profile (which continues consuming its host and
-                # fleet capacity) so unrelated profiles can use remaining capacity.
+                # Revalidate after the probe before changing coordinator state.
+                if not self.scheduler.renew_lease(
+                    instance_id, token, host_id=self.host_id
+                ):
+                    outcomes.append({
+                        "instance_id": instance_id,
+                        "state": "lease_lost_unmanaged",
+                    })
+                    continue
+                # Quarantine this profile so unrelated profiles can use remaining capacity.
                 quarantined = self.scheduler.quarantine_lease(
                     instance_id, token, self.host_id,
                     f"process inspection failed during recovery: {type(exc).__name__}",
@@ -190,9 +204,25 @@ class RuntimeWorker:
                     # A prior worker may have died between stop/start. Confirm a
                     # clean stop before releasing the lease; a failed stop is
                     # quarantined rather than allowing a duplicate guest launch.
+                    if not self.scheduler.renew_lease(
+                        instance_id, token, host_id=self.host_id
+                    ):
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
+                        continue
                     try:
                         self.adapter.stop(instance_id)
                     except Exception as exc:
+                        if not self.scheduler.renew_lease(
+                            instance_id, token, host_id=self.host_id
+                        ):
+                            outcomes.append({
+                                "instance_id": instance_id,
+                                "state": "lease_lost_unmanaged",
+                            })
+                            continue
                         quarantined = self.scheduler.quarantine_lease(
                             instance_id, token, self.host_id,
                             f"interrupted restart recovery stop failed: {type(exc).__name__}",
@@ -202,6 +232,22 @@ class RuntimeWorker:
                             "state": "quarantined" if quarantined else "blocked",
                         })
                         continue
+                    if not self.scheduler.renew_lease(
+                        instance_id, token, host_id=self.host_id
+                    ):
+                        outcomes.append({
+                            "instance_id": instance_id,
+                            "state": "lease_lost_unmanaged",
+                        })
+                        continue
+                elif not self.scheduler.renew_lease(
+                    instance_id, token, host_id=self.host_id
+                ):
+                    outcomes.append({
+                        "instance_id": instance_id,
+                        "state": "lease_lost_unmanaged",
+                    })
+                    continue
                 released = self.scheduler.release(
                     instance_id, token, "guest process absent during host-agent recovery",
                     host_id=self.host_id,
