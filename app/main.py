@@ -222,6 +222,10 @@ class WorkspaceInviteAccept(BaseModel):
     invite_token: str = Field(min_length=20, max_length=256)
 
 
+class WorkspaceMemberRoleUpdate(BaseModel):
+    role: Literal['admin', 'member']
+
+
 class WorkspaceInviteCreate(BaseModel):
     role: Literal['admin', 'member'] = 'member'
     expires_in_days: int = Field(default=7, ge=1, le=30)
@@ -405,6 +409,36 @@ def list_workspace_members(workspace_id: str, request: Request):
             (workspace_id,)
         ).fetchall()
     return {'workspace_id': workspace_id, 'members': [dict(row) for row in rows]}
+
+
+@app.put('/api/workspaces/{workspace_id}/members/{member_user_id}/role')
+def update_workspace_member_role(
+    workspace_id: str, member_user_id: str,
+    payload: WorkspaceMemberRoleUpdate, request: Request,
+):
+    """Only the workspace owner may promote or demote admins and members."""
+    actor_id = getattr(request.state, 'user_id', None)
+    if not actor_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    with connect() as db:
+        _require_workspace_role(db, workspace_id, actor_id, ('owner',))
+        target = db.execute(
+            'SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?',
+            (workspace_id, member_user_id),
+        ).fetchone()
+        if not target:
+            raise HTTPException(404, 'Workspace member not found.')
+        if target['role'] == 'owner':
+            raise HTTPException(409, 'Workspace ownership cannot be changed here.')
+        changed = db.execute(
+            '''UPDATE workspace_memberships SET role=?
+               WHERE workspace_id=? AND user_id=? AND role IN ('admin','member')''',
+            (payload.role, workspace_id, member_user_id),
+        )
+        if changed.rowcount != 1:
+            raise HTTPException(409, 'Workspace membership changed; refresh and try again.')
+    return {'workspace_id': workspace_id, 'user_id': member_user_id,
+            'role': payload.role, 'updated': True}
 
 
 @app.delete('/api/workspaces/{workspace_id}/members/{member_user_id}')
