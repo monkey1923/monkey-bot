@@ -825,6 +825,18 @@ def assign_account(payload: AssignmentCreate, request: Request):
             raise HTTPException(409, 'Account or instance already has an active assignment') from exc
     return {'id': assignment_id, 'account_id': payload.account_id, 'instance_id': payload.instance_id, 'status': 'assigned'}
 
+def _assignment_runtime_view(rows, workspace_id: str):
+    scheduler_instance = get_scheduler()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item['runtime_profile'] = scheduler_instance.profile_status(
+            item['instance_id'], workspace_id
+        )
+        result.append(item)
+    return result
+
+
 @app.get('/api/assignments')
 def list_assignments(request: Request):
     with connect() as db:
@@ -835,7 +847,7 @@ def list_assignments(request: Request):
           FROM assignments a JOIN accounts ac ON ac.id=a.account_id
           JOIN android_instances i ON i.id=a.instance_id
           WHERE a.released_at IS NULL AND a.workspace_id=? ORDER BY a.assigned_at''', (workspace_id,)).fetchall()
-    return [dict(row) for row in rows]
+    return _assignment_runtime_view(rows, workspace_id)
 
 
 @app.post('/api/assignments/{assignment_id}/release')
@@ -873,7 +885,7 @@ def assignment_history(request: Request, limit: int = 100):
             JOIN android_instances i ON i.id=a.instance_id
             WHERE a.workspace_id=? ORDER BY a.assigned_at DESC LIMIT ?''',
             (workspace_id, limit)).fetchall()
-    return [dict(row) for row in rows]
+    return _assignment_runtime_view(rows, workspace_id)
 
 @app.post('/api/activity', status_code=status.HTTP_201_CREATED)
 def create_activity(payload: ActivityCreate, request: Request):
