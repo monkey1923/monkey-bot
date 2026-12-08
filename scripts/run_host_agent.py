@@ -170,43 +170,47 @@ def main() -> int:
     if target_pool < 0:
         raise ValueError("avd_pool_size cannot be negative")
     avd_prefix = str(config.get("avd_name_prefix", "monkeybot"))
-    if target_pool > 0:
-        try:
-            assigned_avds = assigned_avd_names(avd_registry)
-            managed_count = len([name for name in avd_names if name.startswith(avd_prefix + "_")])
-            required_count = max(target_pool, len(assigned_avds))
-            if managed_count < required_count:
-                disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
-                if required_count > disk_bound:
-                    print(
-                        f"Requested AVD pool ({required_count}) exceeds the current free-disk planning bound ({disk_bound}).",
-                        file=sys.stderr,
-                    )
-                    return 2
-                avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
-                system_image = config.get("system_image_package")
-                device_id = config.get("device_id")
-                if not avdmanager or not system_image or not device_id:
-                    print(
-                        "AVD pool expansion requested, but avdmanager, system_image_package, "
-                        "and device_id must be configured. Install the system image first.",
-                        file=sys.stderr,
-                    )
-                    return 2
-                provisioner = AvdProvisioner(
-                    avdmanager, system_image, device_id, name_prefix=avd_prefix,
+    try:
+        assigned_avds = assigned_avd_names(avd_registry)
+        managed_count = len([name for name in avd_names if name.startswith(avd_prefix + "_")])
+        required_count = max(target_pool, len(assigned_avds))
+        if target_pool > 0 and managed_count < required_count:
+            disk_bound = int(report.get("planning_assumptions", {}).get("disk_bound", 0))
+            if required_count > disk_bound:
+                print(
+                    f"Requested AVD pool ({required_count}) exceeds the current free-disk planning bound ({disk_bound}).",
+                    file=sys.stderr,
                 )
-                provisioner.ensure_pool(required_count, avd_names, assigned_avds=assigned_avds)
-                report = probe_host(
-                    workspace=workspace, sdk_root=config.get("sdk_root"),
-                    memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
-                    disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+                return 2
+            avdmanager = find_avdmanager(config.get("sdk_root") or report.get("android_sdk_root"))
+            system_image = config.get("system_image_package")
+            device_id = config.get("device_id")
+            if not avdmanager or not system_image or not device_id:
+                print(
+                    "AVD pool expansion requested, but avdmanager, system_image_package, "
+                    "and device_id must be configured. Install the system image first.",
+                    file=sys.stderr,
                 )
-                avd_names = list(report.get("avds", []))
-            avd_names = select_managed_avds(avd_names, assigned_avds, target_pool, avd_prefix)
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
-            print(f"AVD pool configuration failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            return 2
+                return 2
+            provisioner = AvdProvisioner(
+                avdmanager, system_image, device_id, name_prefix=avd_prefix,
+            )
+            provisioner.ensure_pool(required_count, avd_names, assigned_avds=assigned_avds)
+            report = probe_host(
+                workspace=workspace, sdk_root=config.get("sdk_root"),
+                memory_per_guest_gb=float(config.get("memory_per_guest_gb", 1.5)),
+                disk_per_guest_gb=float(config.get("disk_per_guest_gb", 4.0)),
+            )
+            avd_names = list(report.get("avds", []))
+        # A zero pool size means "use installed bot-managed AVDs", not
+        # "allow the adapter to consume personal emulator profiles".
+        selection_count = target_pool if target_pool > 0 else managed_count
+        avd_names = select_managed_avds(
+            avd_names, assigned_avds, selection_count, avd_prefix
+        )
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as exc:
+        print(f"AVD pool configuration failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
 
     adb_path = config.get("adb_path") or report.get("adb_path")
     # Register the probe result before adapter validation. A host missing its
