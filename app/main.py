@@ -1020,8 +1020,8 @@ class RuntimeInstanceEnqueue(BaseModel):
     storage_mb: int = Field(default=0, ge=0, le=10_000_000)
 
 class WorkspaceRuntimeLimits(BaseModel):
-    max_profiles: int | None = Field(default=None, ge=0, le=500)
-    max_active: int | None = Field(default=None, ge=0, le=500)
+    max_profiles: int | None = Field(default=None, ge=0)
+    max_active: int | None = Field(default=None, ge=0)
 
 
 @app.post('/api/admin/runtime/hosts/{host_id}/enrollment-code')
@@ -1101,6 +1101,37 @@ def revoke_runtime_host_credential(host_id: str, request: Request):
     if not cursor.rowcount:
         raise HTTPException(404, 'Active host credential not found')
     return {'host_id': host_id, 'revoked': True}
+
+
+@app.put('/api/workspaces/{workspace_id}/runtime-limits')
+def set_player_workspace_runtime_limits(
+    workspace_id: str, payload: WorkspaceRuntimeLimits, request: Request
+):
+    """Allow workspace owners/admins to manage their own optional quotas."""
+    user_id = getattr(request.state, 'user_id', None)
+    if not user_id:
+        raise HTTPException(403, 'This endpoint requires a player login token.')
+    if not payload.model_fields_set:
+        raise HTTPException(422, 'Set at least one workspace limit.')
+    with connect() as db:
+        _require_workspace_role(db, workspace_id, user_id, ('owner', 'admin'))
+    current = get_scheduler().workspace_usage(workspace_id)
+    max_profiles = (
+        payload.max_profiles if 'max_profiles' in payload.model_fields_set
+        else current['max_profiles']
+    )
+    max_active = (
+        payload.max_active if 'max_active' in payload.model_fields_set
+        else current['max_active']
+    )
+    get_scheduler().set_workspace_limits(
+        workspace_id, max_profiles=max_profiles, max_active=max_active,
+    )
+    return {
+        'workspace_id': workspace_id,
+        **get_scheduler().workspace_usage(workspace_id),
+        'updated': True,
+    }
 
 
 @app.put('/api/admin/workspaces/{workspace_id}/runtime-limits')
