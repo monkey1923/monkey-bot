@@ -993,7 +993,40 @@ class InstanceScheduler:
                 guest["lease_seconds_remaining"] = (
                     max(0, int(float(expiry) - current)) if expiry is not None else None
                 )
+                # Present an operator-friendly lifecycle without confusing a
+                # queued profile with a booted Android guest.
+                if guest["state"] == "queued":
+                    guest["runtime_phase"] = (
+                        "retry_wait" if guest["retry_seconds_remaining"] > 0 else "queued"
+                    )
+                elif guest["state"] == "starting":
+                    guest["runtime_phase"] = (
+                        "booting" if guest["runtime_health"] == "android_not_booted"
+                        else "launching"
+                    )
+                elif guest["state"] == "running":
+                    if guest["runtime_health"] == "healthy" and (
+                        guest["runtime_health_age_seconds"] is not None
+                        and guest["runtime_health_age_seconds"] <= 90
+                    ):
+                        guest["runtime_phase"] = "healthy"
+                    elif guest["runtime_health_age_seconds"] is not None and (
+                        guest["runtime_health_age_seconds"] > 90
+                    ):
+                        guest["runtime_phase"] = "health_stale"
+                    elif guest["runtime_health"] == "unknown":
+                        guest["runtime_phase"] = "health_check_pending"
+                    else:
+                        guest["runtime_phase"] = "unhealthy"
+                elif guest["state"] == "orphaned":
+                    guest["runtime_phase"] = "quarantined"
+                else:
+                    guest["runtime_phase"] = guest["state"]
                 guest_statuses.append(guest)
+            phase_counts = {}
+            for guest in guest_statuses:
+                phase = guest["runtime_phase"]
+                phase_counts[phase] = phase_counts.get(phase, 0) + 1
             health_stale_after_seconds = 90
             health_counts = {"healthy": 0, "unhealthy": 0, "unchecked": 0, "stale": 0}
             unhealthy_states = {
@@ -1033,6 +1066,7 @@ class InstanceScheduler:
                 "orphaned_profiles": counts.get("orphaned", 0),
                 "orphaned_instances": orphaned_profiles,
                 "guest_statuses": guest_statuses,
+                "runtime_phase_summary": phase_counts,
                 "guest_health_summary": {
                     "total": len(guest_statuses),
                     "stale_after_seconds": health_stale_after_seconds,
