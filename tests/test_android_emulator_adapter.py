@@ -703,6 +703,25 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
+
+    def test_adb_probe_timeout_is_configurable_and_must_be_positive(self):
+        adb = Path(self.tempdir.name) / "adb"
+        adb.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        adapter = AndroidEmulatorAdapter(
+            lambda instance_id: "Test_Device", emulator_path=self.binary,
+            avd_home=self.avd_home, adb_path=adb,
+            serial_for_instance=lambda instance_id: "emulator-5554",
+            adb_probe_timeout_seconds=12,
+        )
+        with patch("app.android_emulator_adapter.subprocess.run") as run:
+            run.return_value = MagicMock(stdout="1\\n", returncode=0)
+            self.assertTrue(adapter.is_booted("nest-1"))
+            self.assertEqual(run.call_args.kwargs["timeout"], 12)
+        with self.assertRaises(ValueError):
+            AndroidEmulatorAdapter(
+                lambda instance_id: "Test_Device", adb_probe_timeout_seconds=0,
+            )
+
     def test_is_healthy_requires_android_shell_round_trip(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
