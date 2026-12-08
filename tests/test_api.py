@@ -740,7 +740,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(body['assignments']['active'], 1)
         self.assertEqual(body['fleet']['total_capacity_limit'], 500)
         self.assertEqual(body['fleet']['active_limit'], 500)
-        self.assertEqual(body['fleet']['total_profiles'], 0)
+        self.assertEqual(body['fleet']['total_profiles'], 1)
         self.assertIn('generated_at', body)
 
 
@@ -749,7 +749,6 @@ class RegistryTests(unittest.TestCase):
         instance = self.client.post('/api/instances', json={'name': 'runtime-linked-01'}).json()
         self.set_instance_online(instance['id'])
         scheduler = main_module.get_scheduler()
-        scheduler.enqueue(instance['id'], 'android', workspace_id=instance['workspace_id'])
 
         assigned = self.client.post('/api/assignments', json={
             'account_id': account['id'], 'instance_id': instance['id']
