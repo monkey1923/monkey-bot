@@ -192,7 +192,17 @@ class AndroidEmulatorAdapter:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        return result.returncode == 0 and result.stdout.strip() == "1"
+        if result.returncode != 0 or result.stdout.strip() != "1":
+            return False
+        # Boot completion alone does not guarantee that Android services work.
+        try:
+            services = subprocess.run(
+                [self.adb_path, "-s", serial, "shell", "service", "check", "package"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return services.returncode == 0 and services.stdout.strip() == "Service package: found"
 
     def wait_until_booted(self, instance_id: str, timeout: float = 180,
                           poll_interval: float = 3) -> bool:
@@ -217,7 +227,7 @@ class AndroidEmulatorAdapter:
                     capture_output=True, text=True, timeout=min(10, max(1, timeout)),
                     check=False,
                 )
-                if result.returncode == 0 and result.stdout.strip() == "1":
+                if result.returncode == 0 and result.stdout.strip() == "1" and self.is_booted(instance_id):
                     return True
             except (OSError, subprocess.SubprocessError):
                 pass
