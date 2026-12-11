@@ -135,6 +135,24 @@ class RuntimeWorker:
         from .android_session import AndroidAutomationSession
         return AndroidAutomationSession(device_controller, self.is_active)
 
+    def prepare_android_game(self, instance_id: str, device_controller) -> dict[str, str]:
+        """Advance game startup for an acknowledged Android guest.
+
+        Installation remains an explicit operator operation. A foreground
+        activity is not proof of login or gameplay readiness.
+        """
+        session = self.android_session(device_controller)
+        session._require_active(instance_id)
+        token = self._running_leases[instance_id]
+        if not self.scheduler.renew_lease(instance_id, token, host_id=self.host_id):
+            raise RuntimeError("Cannot prepare game: runtime lease renewal failed")
+        if not device_controller.ant_legion_installed(instance_id):
+            return {"instance_id": instance_id, "state": "game_missing"}
+        if session.ant_legion_ready(instance_id):
+            return {"instance_id": instance_id, "state": "game_foreground"}
+        session.launch_ant_legion(instance_id)
+        return {"instance_id": instance_id, "state": "game_launch_requested"}
+
     def stop_all(self) -> list[str]:
         """Stop every guest this worker launched and release its scheduler lease."""
         stopped = []
