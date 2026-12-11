@@ -44,4 +44,4 @@ jobs:
           PY
           node --check /tmp/monkey-dashboard.js
       - name: Run test suite
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest tests -q
