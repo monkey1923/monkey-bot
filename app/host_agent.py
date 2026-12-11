@@ -34,6 +34,7 @@ class HostAgent:
         self.screen_poll_seconds = screen_poll_seconds
         self._next_screen_poll = 0.0
         self.android_device_controller = android_device_controller
+        self._game_pending: dict[str, int] = {}
         self._stop = threading.Event()
 
     def run_once(self) -> dict[str, object]:
@@ -50,12 +51,22 @@ class HostAgent:
         dispatch = self.worker.run_once()
         game_result = {"state": "disabled"}
         if self.android_device_controller is not None and dispatch.get("state") == "running":
-            instance_id = str(dispatch["instance_id"])
+            self._game_pending[str(dispatch["instance_id"])] = 0
+        for guest in list(self._game_pending):
+            if not self.worker.is_active(guest):
+                self._game_pending.pop(guest, None)
+        if self.android_device_controller is not None and self._game_pending:
+            instance_id = next(iter(self._game_pending))
+            attempts = self._game_pending.pop(instance_id) + 1
             try:
                 game_result = self.worker.prepare_android_game(instance_id, self.android_device_controller)
             except Exception as exc:
                 game_result = {"state": "error", "instance_id": instance_id,
                                "error": type(exc).__name__}
+            if game_result["state"] == "game_launch_requested" and attempts < 3:
+                self._game_pending[instance_id] = attempts
+            elif game_result["state"] == "game_launch_requested":
+                game_result["state"] = "game_startup_unconfirmed"
         screen_result = {"state": "deferred"}
         now = time.monotonic()
         if self.screen_capture_service is not None and now >= self._next_screen_poll:
