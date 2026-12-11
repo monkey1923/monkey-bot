@@ -24,6 +24,10 @@ class AvdRegistry:
                 )
             """)
 
+            db.execute("""CREATE TABLE IF NOT EXISTS retired_avds (
+                avd_name TEXT PRIMARY KEY, retired_at REAL NOT NULL
+            )""")
+
     def _connect(self):
         db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
@@ -56,6 +60,11 @@ class AvdRegistry:
                 return str(current["avd_name"])
             candidates = [preferred_avd] if preferred_avd else avds
             for avd_name in candidates:
+                if db.execute("SELECT 1 FROM retired_avds WHERE avd_name=?", (avd_name,)).fetchone():
+                    if preferred_avd:
+                        db.rollback()
+                        raise RuntimeError("AVD is retired pending verified sanitization")
+                    continue
                 try:
                     db.execute(
                         "INSERT INTO instance_avd_assignments(instance_id,avd_name,assigned_at) VALUES(?,?,?)",
@@ -80,10 +89,13 @@ class AvdRegistry:
 
     def release(self, instance_id: str) -> bool:
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT OR IGNORE INTO retired_avds(avd_name,retired_at) SELECT avd_name,? FROM instance_avd_assignments WHERE instance_id=?", (self.clock(), instance_id))
             changed = db.execute(
                 "DELETE FROM instance_avd_assignments WHERE instance_id=?",
                 (instance_id,),
             )
+            db.commit()
             return changed.rowcount == 1
 
     def snapshot(self) -> list[dict[str, object]]:
