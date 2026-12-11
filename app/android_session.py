@@ -9,6 +9,7 @@ import struct
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
+from pathlib import Path
 
 from .android_device import AndroidDeviceController
 
@@ -72,3 +73,18 @@ class AndroidAutomationSession:
             height=height,
             png=png,
         )
+
+    def install_ant_legion(self, instance_id: str, apk_path: str | Path,
+                           expected_sha256: str) -> None:
+        self._require_active(instance_id)
+        self.device.install_ant_legion(instance_id, apk_path, expected_sha256)
+
+    def launch_ant_legion(self, instance_id: str) -> None:
+        self._require_active(instance_id)
+        self.device.launch_ant_legion(instance_id)
+
+    def ant_legion_ready(self, instance_id: str) -> bool:
+        """Check package presence and foreground activity, not gameplay readiness."""
+        self._require_active(instance_id)
+        return (self.device.ant_legion_installed(instance_id)
+                and self.device.ant_legion_in_foreground(instance_id))
