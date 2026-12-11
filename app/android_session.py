@@ -112,3 +112,18 @@ class AndroidAutomationSession:
             raise RuntimeError("Screen dimensions changed; refresh before sending input")
         self.tap(instance_id, round(x * (capture.width - 1)),
                  round(y * (capture.height - 1)))
+
+    def swipe_normalized(self, instance_id: str, x1: float, y1: float,
+                         x2: float, y2: float, expected_width: int,
+                         expected_height: int, duration_ms: int = 300) -> None:
+        """Translate a browser drag into guest coordinates, excluding padding."""
+        if not all(0 <= v <= 1 for v in (x1, y1, x2, y2)):
+            raise ValueError("Normalized coordinates must be between zero and one")
+        capture = self.capture(instance_id)
+        if (capture.width, capture.height) != (expected_width, expected_height):
+            raise RuntimeError("Screen dimensions changed; refresh before sending input")
+        self.swipe(instance_id,
+                   round(x1 * (capture.width - 1)),
+                   round(y1 * (capture.height - 1)),
+                   round(x2 * (capture.width - 1)),
+                   round(y2 * (capture.height - 1)), duration_ms)
