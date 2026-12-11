@@ -178,6 +178,19 @@ class NestTaskQueue:
             """, (self.clock(), task_id))
             return cur.rowcount == 1
 
+    def recover_interrupted_dispatches(self) -> int:
+        """At exclusive worker startup, flag unresolved dispatches for review.
+
+        Never call while another worker may be executing these tasks.
+        """
+        with self._connect() as db:
+            result = db.execute(
+                "UPDATE nest_tasks SET review_required=1, updated_at=? "
+                "WHERE state='dispatched' AND review_required=0",
+                (self.clock(),),
+            )
+            return result.rowcount
+
     def mark_needs_review(self, task_id: str) -> bool:
         """Flag an uncertain dispatched action for explicit operator review."""
         with self._connect() as db:
