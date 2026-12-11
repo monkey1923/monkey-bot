@@ -21,6 +21,7 @@ class HostAgent:
         on_error: Callable[[Exception, float], None] | None = None,
         screen_capture_service=None,
         screen_poll_seconds: float = 5.0,
+        android_device_controller=None,
     ) -> None:
         if poll_seconds <= 0 or max_backoff_seconds <= 0 or screen_poll_seconds <= 0:
             raise ValueError("poll and backoff intervals must be positive")
@@ -32,6 +33,7 @@ class HostAgent:
         self.screen_capture_service = screen_capture_service
         self.screen_poll_seconds = screen_poll_seconds
         self._next_screen_poll = 0.0
+        self.android_device_controller = android_device_controller
         self._stop = threading.Event()
 
     def run_once(self) -> dict[str, object]:
@@ -46,6 +48,14 @@ class HostAgent:
             raise RuntimeError("scheduler did not acknowledge host heartbeat")
         renewals = self.worker.maintain_running()
         dispatch = self.worker.run_once()
+        game_result = {"state": "disabled"}
+        if self.android_device_controller is not None and dispatch.get("state") == "running":
+            instance_id = str(dispatch["instance_id"])
+            try:
+                game_result = self.worker.prepare_android_game(instance_id, self.android_device_controller)
+            except Exception as exc:
+                game_result = {"state": "error", "instance_id": instance_id,
+                               "error": type(exc).__name__}
         screen_result = {"state": "deferred"}
         now = time.monotonic()
         if self.screen_capture_service is not None and now >= self._next_screen_poll:
@@ -56,7 +66,7 @@ class HostAgent:
                 # Screenshot transport must never prevent the next scheduler tick.
                 screen_result = {"state": "error", "error": type(exc).__name__}
         return {"host_id": self.worker.host_id, "renewals": renewals,
-                "screen": screen_result, "dispatch": dispatch}
+                "screen": screen_result, "dispatch": dispatch, "game": game_result}
 
     def process_screen_request(self) -> dict[str, str]:
         """Handle at most one host-scoped screenshot request per poll cycle."""
