@@ -101,3 +101,14 @@ class AndroidAutomationSession:
             return status
         self._require_active(instance_id)
         return {"state": self.device.recover_ant_legion(instance_id)}
+
+    def tap_normalized(self, instance_id: str, x: float, y: float,
+                       expected_width: int, expected_height: int) -> None:
+        """Map a browser tap relative to the displayed screenshot, excluding padding."""
+        if not 0 <= x <= 1 or not 0 <= y <= 1:
+            raise ValueError("Normalized coordinates must be between zero and one")
+        capture = self.capture(instance_id)
+        if (capture.width, capture.height) != (expected_width, expected_height):
+            raise RuntimeError("Screen dimensions changed; refresh before sending input")
+        self.tap(instance_id, round(x * (capture.width - 1)),
+                 round(y * (capture.height - 1)))
