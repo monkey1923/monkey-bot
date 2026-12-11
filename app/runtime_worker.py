@@ -165,3 +165,20 @@ class RuntimeWorker:
                     leases.pop(instance_id, None)
                 stopped.append(instance_id)
         return stopped
+
+    def pause_instance(self, instance_id: str) -> bool:
+        """Stop a locally owned guest without releasing its persistent AVD mapping.
+
+        The scheduler remains responsible for whether and when it is eligible
+        for another rotation. Failed stops retain the local lease for recovery.
+        """
+        leases = (self._running_leases if instance_id in self._running_leases
+                  else self._starting_leases)
+        token = leases.get(instance_id)
+        if token is None:
+            return False
+        self.adapter.stop(instance_id)
+        self.scheduler.release(instance_id, token, "rotation pause",
+                               host_id=self.host_id)
+        leases.pop(instance_id, None)
+        return True
