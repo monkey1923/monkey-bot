@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Monkey Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101710;color:#edf4e9;font:16px system-ui}main{max-width:1000px;margin:auto;padding:24px}h1{color:#f9d65b}section{background:#1c291f;border:1px solid #3c513e;border-radius:16px;padding:20px;margin:16px 0}button,select{font:inherit;padding:10px;border-radius:8px;border:1px solid #52634d;background:#29392a;color:white;margin:4px}button:disabled{opacity:.4} .screen{background:#080d09;aspect-ratio:16/9;display:grid;place-items:center;border-radius:12px;color:#aab9a7;text-align:center;padding:20px}small{color:#aab9a7}
+</style><main><h1>🐒 Monkey Lab</h1><p>Experimental Android control panel</p><section><strong>Simulation mode — no live Android connection</strong><p>Practice the emulator lifecycle without touching real accounts.</p><label for="profile">Practice profile</label><select id="profile"><option>Lab 01</option><option>Lab 02</option></select><p id="status" role="status"></p><button id="start">Start simulation</button><button id="stop">Stop simulation</button><button id="restart">Restart simulation</button></section><section><h2>Android screen</h2><div class="screen" id="screen"></div><p><small>Live screenshots and input require a connected Android host. This prototype sends no emulator commands.</small></p></section></main>
+<script>
+const profiles = new Map();
+const profile = document.getElementById('profile');
+const status = document.getElementById('status');
+const screen = document.getElementById('screen');
+const start = document.getElementById('start');
+const stop = document.getElementById('stop');
+const restart = document.getElementById('restart');
+function render(){
+ const running = profiles.get(profile.value) === true;
+ status.textContent = profile.value + ': ' + (running ? 'Simulated running' : 'Stopped');
+ screen.textContent = running ? 'Simulated guest running — no live screen' : 'Guest stopped';
+ start.disabled = running; stop.disabled = !running; restart.disabled = !running;
+}
+profile.onchange = render;
+start.onclick = () => {profiles.set(profile.value,true);render()};
+stop.onclick = () => {profiles.set(profile.value,false);render()};
+restart.onclick = () => {profiles.set(profile.value,true);render();status.textContent += ' (simulated restart)'};
+render();
+</script></html>
