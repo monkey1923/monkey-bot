@@ -118,3 +118,13 @@ class AvdRegistry:
             ).fetchone()
             if row is None or row["avd_name"] != avd_name:
                 raise RuntimeError("Android profile ownership could not be verified")
+
+    def resolve_resume_profile(self, instance_id: str, available_avds: list[str]) -> str:
+        """Resolve an existing profile only; never silently allocate a replacement."""
+        avd_name = self.get(instance_id)
+        if avd_name is None:
+            raise RuntimeError("No persistent Android profile exists for this instance")
+        self.require_assignment(instance_id, avd_name)
+        if avd_name not in available_avds:
+            raise RuntimeError("Persistent Android profile is missing from this host")
+        return avd_name
