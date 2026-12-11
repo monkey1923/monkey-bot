@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import hashlib
+import hmac
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,12 +19,12 @@ class AndroidDeviceController:
         self.adb_path = str(adb_path or shutil.which("adb") or "")
         self.command_timeout = command_timeout
 
-    def _run(self, instance_id: str, *args: str, binary: bool = False) -> str | bytes:
+    def _run(self, instance_id: str, *args: str, binary: bool = False, timeout: float | None = None) -> str | bytes:
         if not instance_id or not instance_id.strip(): raise ValueError("instance_id is required")
         if not self.adb_path or not Path(self.adb_path).is_file(): raise RuntimeError("ADB executable is unavailable")
         serial = self.serial_for_instance(instance_id)
         if not serial or not re.fullmatch(r"emulator-[0-9]+", serial): raise ValueError("A valid emulator serial is not configured for this instance")
-        result = subprocess.run([self.adb_path, "-s", serial, *args], capture_output=True, text=not binary, timeout=self.command_timeout, check=False)
+        result = subprocess.run([self.adb_path, "-s", serial, *args], capture_output=True, text=not binary, timeout=timeout if timeout is not None else self.command_timeout, check=False)
         if result.returncode != 0:
             detail = result.stderr.strip() if not binary else "binary ADB command failed"
             raise RuntimeError(f"ADB command failed ({result.returncode}): {detail[:240]}")
@@ -56,3 +58,28 @@ class AndroidDeviceController:
         data = self._run(instance_id, "exec-out", "screencap", "-p", binary=True)
         if not isinstance(data, bytes) or not data.startswith(bytes([137,80,78,71,13,10,26,10])): raise RuntimeError("ADB did not return a valid PNG screenshot")
         return data
+
+    def install_ant_legion(self, instance_id: str, apk_path: str | Path,
+                           expected_sha256: str) -> None:
+        """Install an operator-supplied, independently verified standalone APK."""
+        apk = Path(apk_path).expanduser().resolve(strict=True)
+        if not apk.is_file() or apk.suffix.lower() != ".apk":
+            raise ValueError("A standalone APK file is required")
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256):
+            raise ValueError("A trusted SHA-256 digest is required")
+        with apk.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if not hmac.compare_digest(digest, expected_sha256.lower()):
+            raise ValueError("APK checksum mismatch")
+        # No uninstall, data wipe, downgrade, or signature bypass.
+        result = self._run(instance_id, "install", "-r", str(apk), timeout=180)
+        if not isinstance(result, str) or "Success" not in result.splitlines():
+            raise RuntimeError("APK installation was not confirmed")
+        if not self.ant_legion_installed(instance_id):
+            raise RuntimeError("Ant Legion package was not found after installation")
+
+    def ant_legion_installed(self, instance_id: str) -> bool:
+        result = self._run(instance_id, "shell", "pm", "path", "com.global.antgame")
+        return isinstance(result, str) and any(
+            line.startswith("package:") for line in result.splitlines()
+        )
