@@ -97,7 +97,12 @@ class AndroidEmulatorAdapter:
                 argv = [part.decode("utf-8", errors="replace") for part in raw.split(bytes([0])) if part]
             except OSError:
                 continue
-            if not argv or Path(argv[0]).name not in {"emulator", "emulator64-arm", "emulator64-x86"}:
+            if not argv or Path(argv[0]).name not in {
+                "emulator", "emulator64-arm", "emulator64-x86",
+                "qemu-system-x86_64", "qemu-system-aarch64",
+                "qemu-system-i386", "qemu-system-arm",
+                "qemu-system-x86_64-headless", "qemu-system-aarch64-headless",
+            }:
                 continue
             if any(argv[index] == "-avd" and argv[index + 1] == avd_name for index in range(len(argv) - 1)):
                 matches.append(int(entry.name))
