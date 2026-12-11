@@ -88,3 +88,16 @@ class AndroidAutomationSession:
         self._require_active(instance_id)
         return (self.device.ant_legion_installed(instance_id)
                 and self.device.ant_legion_in_foreground(instance_id))
+
+    def health_status(self, instance_id: str) -> dict[str, str]:
+        self._require_active(instance_id)
+        return self.device.health_status(instance_id)
+
+    def recover_stopped_game(self, instance_id: str) -> dict[str, str]:
+        """One recovery attempt; caller owns retry scheduling and cooldown."""
+        self._require_active(instance_id)
+        status = self.device.health_status(instance_id)
+        if status.get("state") != "game_stopped":
+            return status
+        self._require_active(instance_id)
+        return {"state": self.device.recover_ant_legion(instance_id)}
