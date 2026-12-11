@@ -125,3 +125,27 @@ class AndroidDeviceController:
             return "process_running"
         self.launch_ant_legion(instance_id)
         return "recovery_requested"
+
+    def health_status(self, instance_id: str) -> dict[str, str]:
+        """Read-only health probe; never restart or mutate a guest."""
+        try:
+            state = self._run(instance_id, "get-state")
+            if not isinstance(state, str) or state.strip() != "device":
+                return {"state": "adb_unavailable"}
+            boot = self._run(instance_id, "shell", "getprop", "sys.boot_completed")
+            if not isinstance(boot, str) or boot.strip() != "1":
+                return {"state": "android_booting"}
+            service = self._run(instance_id, "shell", "service", "check", "package")
+            if not isinstance(service, str) or service.strip() != "Service package: found":
+                return {"state": "android_services_unready"}
+            if not self.ant_legion_installed(instance_id):
+                return {"state": "game_missing"}
+            if not self.ant_legion_process_running(instance_id):
+                return {"state": "game_stopped"}
+            if not self.ant_legion_in_foreground(instance_id):
+                return {"state": "game_background"}
+            return {"state": "game_foreground"}
+        except subprocess.TimeoutExpired:
+            return {"state": "probe_timeout"}
+        except (RuntimeError, OSError, ValueError) as exc:
+            return {"state": "probe_failed", "error": type(exc).__name__}
