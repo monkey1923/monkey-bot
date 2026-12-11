@@ -83,3 +83,25 @@ class AndroidDeviceController:
         return isinstance(result, str) and any(
             line.startswith("package:") for line in result.splitlines()
         )
+
+    def launch_ant_legion(self, instance_id: str) -> None:
+        """Request launch of the installed game; foreground readiness is separate."""
+        if not self.ant_legion_installed(instance_id):
+            raise RuntimeError("Ant Legion is not installed")
+        result = self._run(instance_id, "shell", "monkey", "-p",
+                           "com.global.antgame", "-c",
+                           "android.intent.category.LAUNCHER", "1")
+        if not isinstance(result, str) or "Events injected: 1" not in result:
+            raise RuntimeError("Game launch request was not confirmed")
+
+    def ant_legion_in_foreground(self, instance_id: str) -> bool:
+        """Conservatively check the resumed activity, not merely a running process."""
+        result = self._run(instance_id, "shell", "dumpsys", "activity", "activities")
+        if not isinstance(result, str):
+            return False
+        resumed = [line for line in result.splitlines()
+                   if re.search(r"\b(?:mResumedActivity|topResumedActivity)\s*[:=]", line)]
+        return bool(resumed) and all(
+            re.search(r"\bcom\.global\.antgame/", line) is not None
+            for line in resumed
+        )
