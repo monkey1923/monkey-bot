@@ -81,7 +81,7 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             adapter.start("nest-1")
             popen.assert_not_called()
 
-    def test_is_booted_performs_single_nonblocking_probe(self):
+    def test_is_booted_checks_boot_and_package_service(self):
         adb = Path(self.tempdir.name) / "adb"
         adb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         adapter = AndroidEmulatorAdapter(
@@ -90,9 +90,12 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             serial_for_instance=lambda instance_id: "emulator-5554",
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            run.side_effect = lambda command, **kwargs: MagicMock(
+                stdout="Service package: found\n" if command[-2:] == ["check", "package"] else "1\n",
+                returncode=0,
+            )
             self.assertTrue(adapter.is_booted("nest-1"))
-            run.assert_called_once()
+            self.assertEqual(run.call_count, 2)
             self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
     def test_wait_until_booted_checks_sys_boot_completed(self):
@@ -106,9 +109,12 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             serial_for_instance=lambda instance_id: "emulator-5554",
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            run.side_effect = lambda command, **kwargs: MagicMock(
+                stdout="Service package: found\n" if command[-2:] == ["check", "package"] else "1\n",
+                returncode=0,
+            )
             self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
-            self.assertEqual(run.call_args.args[0], [
+            self.assertEqual(run.call_args_list[0].args[0], [
                 str(adb), "-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"
             ])
 
@@ -122,7 +128,10 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             port_for_instance=lambda instance_id: 5570,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            run.side_effect = lambda command, **kwargs: MagicMock(
+                stdout="Service package: found\n" if command[-2:] == ["check", "package"] else "1\n",
+                returncode=0,
+            )
             self.assertTrue(adapter.is_booted("nest-1"))
             self.assertEqual(run.call_args.args[0][2], "emulator-5570")
 
@@ -135,7 +144,10 @@ class AndroidEmulatorAdapterTests(unittest.TestCase):
             port_for_instance=lambda instance_id: 5570,
         )
         with patch("app.android_emulator_adapter.subprocess.run") as run:
-            run.return_value = MagicMock(stdout="1\n", returncode=0)
+            run.side_effect = lambda command, **kwargs: MagicMock(
+                stdout="Service package: found\n" if command[-2:] == ["check", "package"] else "1\n",
+                returncode=0,
+            )
             self.assertTrue(adapter.wait_until_booted("nest-1", timeout=1))
             self.assertEqual(run.call_args.args[0][2], "emulator-5570")
 
