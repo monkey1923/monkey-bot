@@ -173,6 +173,19 @@ class AndroidEmulatorAdapter:
                 except ProcessLookupError:
                     pass
         self._processes.pop(instance_id, None)
+    def restart_stalled(self, instance_id: str) -> str:
+        """Restart an owned guest without wiping data; caller must hold its lease.
+
+        Caller must serialize lifecycle operations and enforce retry budgets.
+        """
+        if self.is_process_running(instance_id) and self.is_booted(instance_id):
+            return "already_booted"
+        self.stop(instance_id)
+        if self.is_process_running(instance_id):
+            return "shutdown_unconfirmed"
+        self.start(instance_id)
+        return "restart_requested"
+
     def is_booted(self, instance_id: str) -> bool:
         """Perform one non-blocking boot-complete probe for the worker loop."""
         if not self.adb_path or not Path(self.adb_path).is_file():
