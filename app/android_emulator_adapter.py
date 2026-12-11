@@ -37,6 +37,7 @@ class AndroidEmulatorAdapter:
         self.serial_for_instance = serial_for_instance
         self.port_for_instance = port_for_instance
         self._processes: dict[str, subprocess.Popen] = {}
+        self.log_home = self.avd_home / "monkey-runtime-logs"
 
     def check(self) -> dict[str, object]:
         """Report whether the emulator binary and at least one AVD are present."""
@@ -123,9 +124,15 @@ class AndroidEmulatorAdapter:
                 raise ValueError("Emulator console port must be an even integer from 5554 to 65534")
             command.extend(["-port", str(port)])
         command.extend(self.extra_args)
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, start_new_session=True,
-                                   env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
+        if Path(avd_name).name != avd_name or avd_name in {".", ".."}:
+            raise ValueError("Invalid AVD name")
+        self.log_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        log_path = self.log_home / f"{avd_name}.log"
+        # Keep the latest launch diagnostics without unbounded append growth.
+        with log_path.open("wb") as log:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
+                                       stderr=subprocess.STDOUT, start_new_session=True,
+                                       env={**os.environ, "ANDROID_AVD_HOME": str(self.avd_home)})
         self._processes[instance_id] = process
 
     def is_process_running(self, instance_id: str) -> bool:
