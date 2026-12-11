@@ -1,0 +1,354 @@
+import base64
+import os
+import tempfile
+import unittest
+import json
+from datetime import datetime, timezone
+from unittest.mock import patch
+from pathlib import Path
+from fastapi.testclient import TestClient
+from app.main import app
+from app.runtime_worker import enqueue_due_tasks
+from app.database import connect
+from app.automation import CATALOG, safe_options
+
+class AutomationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.old={k:os.environ.get(k) for k in ("MONKEY_BOT_DB","MONKEY_BOT_API_TOKEN","MONKEY_BOT_AUTOMATION_SCHEDULER","DISCORD_WEBHOOK_URL")}
+        os.environ["MONKEY_BOT_DB"]=str(Path(self.tmp.name)/"automation.sqlite3")
+        os.environ["MONKEY_BOT_API_TOKEN"]="test-automation-token"
+        os.environ["MONKEY_BOT_AUTOMATION_SCHEDULER"]="0"
+        os.environ["DISCORD_WEBHOOK_URL"]=""
+        self.ctx=TestClient(app);self.client=self.ctx.__enter__()
+        self.headers={"Authorization":"Bearer test-automation-token"}
+        self.account=self.client.post("/api/accounts",headers=self.headers,json={"label":"Nest 1","account_reference":"nest-1"}).json()
+    def tearDown(self):
+        self.ctx.__exit__(None,None,None)
+        for k,v in self.old.items():
+            if v is None:os.environ.pop(k,None)
+            else:os.environ[k]=v
+        self.tmp.cleanup()
+    def online(self):
+        inst=self.client.post("/api/instances",headers=self.headers,json={"name":"emu"}).json()
+        self.client.patch("/api/instances/"+inst["id"]+"/status",headers=self.headers,json={"status":"online"})
+        self.client.post("/api/assignments",headers=self.headers,json={"account_id":self.account["id"],"instance_id":inst["id"]})
+        with connect() as db: db.execute("UPDATE android_instances SET bot_enabled=1 WHERE id=?",(inst["id"],))
+        token=self.client.post("/api/instances/"+inst["id"]+"/heartbeat-token",headers=self.headers).json()["heartbeat_token"]
+        report=self.client.post("/api/instances/"+inst["id"]+"/network-health",headers={"Authorization":"Bearer "+token},json={"connected":True})
+        self.assertEqual(report.status_code,200)
+        inst["heartbeat_token"]=token
+        return inst
+    def set_rule(self,key,opts=None,cooldown=12):
+        return self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"routines":[{"routine_key":key,"enabled":True,"cooldown_hours":cooldown,"sub_options":opts or {}}]})
+    def test_catalog_contains_all_27_safe_defaults(self):
+        result=self.client.get("/api/nests/nest-1/routines",headers=self.headers)
+        self.assertEqual(result.status_code,200);self.assertEqual(result.json()["routine_count"],27)
+        by_key={x["routine_key"]:x for x in result.json()["routines"]}
+        self.assertTrue(by_key["gather_resources"]["sub_options"]["collection_tile_guard"])
+        self.assertEqual(by_key["snail"]["group"],"Ants & Troops")
+        self.assertEqual(by_key["peanut"]["group"],"Ants & Troops")
+        self.assertEqual(by_key["pheromone"]["group"],"Ants & Troops")
+        self.assertEqual(by_key["dark_cavern"]["group"],"World Map & Combat")
+        self.assertTrue(by_key["in_game_quiz"]["sub_options"]["verified_answer_lookup_only"])
+    def test_desktop_game_specific_options_are_validated_and_100_percent_quiz_is_locked(self):
+        self.assertEqual(len(CATALOG), 27)
+        train = safe_options("train_ants", {"troop_tier": "T14", "troop_type": "Mover"})
+        self.assertEqual((train["troop_tier"], train["troop_type"]), ("T14", "Mover"))
+        hatch = safe_options("hatch_special_ants", {"hatch_tier": "Superior"})
+        self.assertEqual(hatch["hatch_tier"], "Superior")
+        daisy = safe_options("daisy", {"daisy_resource": "Fungi"})
+        self.assertEqual(daisy["daisy_resource"], "Fungi")
+        talents = safe_options("talents", {"talent_path": "Combat"})
+        self.assertEqual(talents["talent_path"], "Combat")
+        gather = safe_options("gather_resources", {"preferred_tile_level": 7})
+        self.assertEqual(gather["preferred_tile_level"], 7)
+        quiz = safe_options("in_game_quiz", {"minimum_ocr_confidence": 1.0})
+        self.assertEqual(quiz["minimum_ocr_confidence"], 1.0)
+
+        invalid = [
+            ("train_ants", {"troop_tier": "T15"}),
+            ("train_ants", {"troop_type": "Magic"}),
+            ("hatch_special_ants", {"hatch_tier": "Elite"}),
+            ("daisy", {"daisy_resource": "Gold"}),
+            ("talents", {"talent_path": "Premium"}),
+            ("gather_resources", {"preferred_tile_level": 8}),
+            ("in_game_quiz", {"minimum_ocr_confidence": 0.99}),
+        ]
+        for key, options in invalid:
+            with self.subTest(key=key, options=options):
+                with self.assertRaises(Exception) as caught:
+                    safe_options(key, options)
+                self.assertEqual(getattr(caught.exception, "status_code", None), 422)
+
+    def test_unassigned_ldplayer_can_load_and_save_its_own_27_routine_profile(self):
+        instance=self.client.post("/api/instances",headers=self.headers,json={"name":"[LD9] Ants052026"}).json()
+        with connect() as db:
+            db.execute("""UPDATE android_instances SET emulator_engine='LDPlayer',
+                emulator_index=9,emulator_state='stopped',console_path='C:/LDPlayer/ldconsole.exe'
+                WHERE id=?""",(instance["id"],))
+        url="/api/instances/"+instance["id"]+"/routines"
+        initial=self.client.get(url,headers=self.headers)
+        self.assertEqual(initial.status_code,200,initial.text)
+        self.assertEqual(initial.json()["routine_count"],27)
+        self.assertEqual(initial.json()["nest_id"],"instance:"+instance["id"])
+        with connect() as db:
+            persisted=db.execute("SELECT COUNT(*) AS total FROM nest_routine_profiles WHERE nest_id=?",
+                                  ("instance:"+instance["id"],)).fetchone()["total"]
+            rules=db.execute("SELECT COUNT(*) AS total FROM nest_execution_rules WHERE nest_id=?",
+                             ("instance:"+instance["id"],)).fetchone()["total"]
+        self.assertEqual(persisted,27)
+        self.assertEqual(rules,1)
+        saved=self.client.put(url,headers=self.headers,json={"routines":[{
+            "routine_key":"daily_login_rewards","enabled":True,"cooldown_hours":6,"sub_options":{}
+        }]})
+        self.assertEqual(saved.status_code,200,saved.text)
+        profile=self.client.get(url,headers=self.headers).json()
+        routine=next(item for item in profile["routines"] if item["routine_key"]=="daily_login_rewards")
+        self.assertTrue(routine["enabled"])
+        self.assertEqual(routine["cooldown_hours"],6)
+
+    def test_start_bot_works_without_nest_assignment_when_instance_profile_exists(self):
+        instance=self.client.post("/api/instances",headers=self.headers,json={"name":"[LD9] Standalone"}).json()
+        with connect() as db:
+            db.execute("""UPDATE android_instances SET emulator_engine='LDPlayer',
+                emulator_index=9,emulator_state='running',console_path='C:/LDPlayer/ldconsole.exe',
+                status='online',discovery_key='ldplayer-test-9' WHERE id=?""",(instance["id"],))
+            db.execute("""INSERT INTO network_guard_states(instance_id,connected,details,checked_at,updated_at)
+                VALUES(?,1,'test verified',?,?)""",(instance["id"],datetime.now(timezone.utc).isoformat(),datetime.now(timezone.utc).isoformat()))
+        saved=self.client.put("/api/instances/"+instance["id"]+"/routines",headers=self.headers,json={"routines":[{
+            "routine_key":"daily_login_rewards","enabled":True,"cooldown_hours":6,"sub_options":{}
+        }]})
+        self.assertEqual(saved.status_code,200,saved.text)
+        started=self.client.post("/api/instances/"+instance["id"]+"/start-bot",headers=self.headers)
+        self.assertEqual(started.status_code,200,started.text)
+        self.assertEqual(started.json()["profile_scope"],"instance")
+        self.assertEqual(started.json()["nest_id"],"instance:"+instance["id"])
+        self.assertEqual(started.json()["queued_count"],1)
+        task=self.client.get("/api/tasks?status=queued",headers=self.headers).json()[0]
+        self.assertEqual(task["nest_id"],"instance:"+instance["id"])
+
+    def test_due_task_scheduler_queues_standalone_ldplayer_profiles(self):
+        instance=self.client.post("/api/instances",headers=self.headers,json={"name":"[LD9] Queue Profile"}).json()
+        now=datetime.now(timezone.utc).isoformat()
+        with connect() as db:
+            db.execute("""UPDATE android_instances SET emulator_engine='LDPlayer',emulator_index=9,
+                status='online',emulator_state='running',bot_enabled=1,discovery_key='ldplayer-test-queue',
+                console_path='C:/LDPlayer/ldconsole.exe' WHERE id=?""",(instance["id"],))
+            db.execute("""INSERT INTO network_guard_states(instance_id,connected,details,checked_at,updated_at)
+                VALUES(?,1,'test verified',?,?)""",(instance["id"],now,now))
+        saved=self.client.put("/api/instances/"+instance["id"]+"/routines",headers=self.headers,json={"routines":[{
+            "routine_key":"daily_login_rewards","enabled":True,"cooldown_hours":6,"sub_options":{}
+        }]})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(enqueue_due_tasks(),1)
+        tasks=self.client.get("/api/tasks?status=queued",headers=self.headers).json()
+        self.assertEqual(len(tasks),1)
+        self.assertEqual(tasks[0]["instance_id"],instance["id"])
+        self.assertEqual(tasks[0]["nest_id"],"instance:"+instance["id"])
+
+    def test_execution_rules_are_returned_with_safe_defaults(self):
+        result=self.client.get("/api/nests/nest-1/routines",headers=self.headers)
+        self.assertEqual(result.status_code,200)
+        rules=result.json()["execution_rules"]
+        self.assertTrue(rules["always_wake_for_shield"])
+        self.assertTrue(rules["block_all_diamond_confirmation_prompts"])
+        self.assertTrue(rules["strict_occupied_tile_guard"])
+        self.assertEqual(rules["action_pacing"],{"min_seconds":0.5,"max_seconds":1.5})
+
+    def test_execution_rules_save_and_round_trip_through_routines_endpoint(self):
+        rules={
+            "daily_sleep_window":{"enabled":True,"start_time":"22:30","end_time":"07:15"},
+            "periodic_rest_break":{"enabled":True,"rest_minutes":20,"every_hours":3},
+            "always_wake_for_shield":True,
+            "action_pacing":{"min_seconds":0.8,"max_seconds":2.4},
+            "auto_dismiss_popups_and_reconnect":True,
+            "block_all_diamond_confirmation_prompts":True,
+            "strict_occupied_tile_guard":True
+        }
+        saved=self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"execution_rules":rules})
+        self.assertEqual(saved.status_code,200)
+        self.assertEqual(saved.json()["execution_rules"],rules)
+        fetched=self.client.get("/api/nests/nest-1/routines",headers=self.headers).json()
+        self.assertEqual(fetched["execution_rules"],rules)
+
+    def test_execution_rules_cannot_disable_hard_safety_locks(self):
+        for key in ("block_all_diamond_confirmation_prompts","strict_occupied_tile_guard"):
+            result=self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={
+                "execution_rules":{key:False}
+            })
+            self.assertEqual(result.status_code,422,key)
+
+    def test_execution_rules_reject_invalid_sleep_times_and_pacing(self):
+        invalid=[
+            {"daily_sleep_window":{"start_time":"25:90"}},
+            {"action_pacing":{"min_seconds":3.0,"max_seconds":1.0}},
+            {"periodic_rest_break":{"rest_minutes":2}},
+            {"action_pacing":{"max_seconds":12.0}}
+        ]
+        for rules in invalid:
+            result=self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"execution_rules":rules})
+            self.assertEqual(result.status_code,422,rules)
+
+    def test_new_routine_guardrails_cannot_be_disabled(self):
+        for key,opts in (("snail",{"avoid_premium_purchases":False}),("peanut",{"block_paid_actions":False}),("pheromone",{"respect_daily_cap":False}),("dark_cavern",{"require_confirmation":False}),("in_game_quiz",{"require_human_confirmation":False})):
+            result=self.set_rule(key,opts)
+            self.assertEqual(result.status_code,422,key)
+    def test_tile_guard_cannot_be_disabled(self):
+        result=self.set_rule("gather_resources",{"collection_tile_guard":False})
+        self.assertEqual(result.status_code,422)
+    def test_enabled_routine_enqueues_for_assigned_online_instance(self):
+        inst=self.online();self.set_rule("daily_login_rewards")
+        self.assertEqual(enqueue_due_tasks(),1)
+        tasks=self.client.get("/api/tasks",headers=self.headers).json()
+        self.assertEqual(tasks[0]["instance_id"],inst["id"])
+    def test_occupied_tile_is_persistently_blocked(self):
+        inst=self.online();self.set_rule("gather_resources");enqueue_due_tasks()
+        task=self.client.get("/api/tasks",headers=self.headers).json()[0]
+        result=self.client.post("/api/tasks/"+task["id"]+"/claim",headers=self.headers,json={
+            "agent_id":"agent-1","instance_id":inst["id"],"target_tile_id":"tile-1","target_tile_occupied":True})
+        self.assertEqual(result.status_code,409)
+        self.assertEqual(self.client.get("/api/tasks?status=blocked",headers=self.headers).json()[0]["status"],"blocked")
+    def test_showdown_requires_ocr_preflight(self):
+        inst=self.online();self.set_rule("showdown_sweep");enqueue_due_tasks()
+        task=self.client.get("/api/tasks",headers=self.headers).json()[0]
+        result=self.client.post("/api/tasks/"+task["id"]+"/claim",headers=self.headers,json={"agent_id":"agent-1","instance_id":inst["id"]})
+        self.assertEqual(result.status_code,409)
+    def test_completion_sets_last_run_and_cooldown(self):
+        inst=self.online();self.set_rule("daily_login_rewards");enqueue_due_tasks()
+        task=self.client.get("/api/tasks",headers=self.headers).json()[0]
+        claim=self.client.post("/api/tasks/"+task["id"]+"/claim",headers=self.headers,json={"agent_id":"agent-1","instance_id":inst["id"]})
+        self.assertEqual(claim.status_code,200)
+        done=self.client.post("/api/tasks/"+task["id"]+"/complete",headers=self.headers,json={"agent_id":"agent-1","result":{"verified":True}})
+        self.assertEqual(done.status_code,200)
+        profile=self.client.get("/api/nests/nest-1/routines",headers=self.headers).json()
+        item=next(x for x in profile["routines"] if x["routine_key"]=="daily_login_rewards")
+        self.assertEqual(item["cooldown_state"],"Cooldown")
+    def test_quiz_lookup_does_not_guess_when_question_is_not_in_verified_bank(self):
+        result=self.client.post("/api/quiz/lookup",headers=self.headers,json={"question":"Which ant species is known for cutting leaves?"})
+        self.assertEqual(result.status_code,200)
+        self.assertFalse(result.json()["matched"])
+        self.assertEqual(result.json()["status"],"no_match")
+        self.assertIsNone(result.json()["answer"])
+    def test_quiz_lookup_only_returns_exact_verified_entry(self):
+        bank=Path(self.tmp.name)/"quiz_answers.json"
+        bank.write_text(json.dumps({"bank_status":"verified","entries":[{"question":"Which ant is known for cutting leaves?","answer":"Leafcutter ant","verified":True,"source":"Ant META Knowledge Arena"}]}),encoding="utf-8")
+        with patch("app.automation.QUIZ_ANSWER_BANK",bank):
+            result=self.client.post("/api/quiz/lookup",headers=self.headers,json={"question":"WHICH ANT is known for cutting leaves??"})
+        self.assertEqual(result.status_code,200)
+        self.assertTrue(result.json()["matched"])
+        self.assertEqual(result.json()["answer"],"Leafcutter ant")
+        self.assertTrue(result.json()["require_human_confirmation"])
+    def test_network_guard_pauses_slot_and_scheduler(self):
+        inst=self.online();self.set_rule("daily_login_rewards")
+        token=inst["heartbeat_token"]
+        result=self.client.post("/api/instances/"+inst["id"]+"/network-health",headers={"Authorization":"Bearer "+token},json={"connected":False,"details":"test outage"})
+        self.assertEqual(result.status_code,200);self.assertTrue(result.json()["task_execution_paused"])
+        self.assertEqual(enqueue_due_tasks(),0)
+        status=self.client.get("/api/network/status",headers=self.headers).json()
+        self.assertEqual(status["summary"]["paused"],1)
+        self.assertTrue(status["slots"][0]["task_execution_paused"])
+    def test_network_drop_blocks_claimed_task_and_revokes_lease(self):
+        inst=self.online();self.set_rule("daily_login_rewards");enqueue_due_tasks()
+        task=self.client.get("/api/tasks",headers=self.headers).json()[0]
+        claim=self.client.post("/api/tasks/"+task["id"]+"/claim",headers=self.headers,json={"agent_id":"agent-1","instance_id":inst["id"]})
+        self.assertEqual(claim.status_code,200)
+        down=self.client.post("/api/instances/"+inst["id"]+"/network-health",headers={"Authorization":"Bearer "+inst["heartbeat_token"]},json={"connected":False,"details":"link down"})
+        self.assertEqual(down.status_code,200)
+        blocked=self.client.get("/api/tasks?status=blocked",headers=self.headers).json()
+        self.assertEqual(blocked[0]["id"],task["id"])
+        heartbeat=self.client.post("/api/tasks/"+task["id"]+"/heartbeat",headers=self.headers,json={"agent_id":"agent-1"})
+        self.assertEqual(heartbeat.status_code,409)
+    def test_scheduler_skips_slots_without_network_verification(self):
+        inst=self.client.post("/api/instances",headers=self.headers,json={"name":"unverified"}).json()
+        self.client.patch("/api/instances/"+inst["id"]+"/status",headers=self.headers,json={"status":"online"})
+        self.client.post("/api/assignments",headers=self.headers,json={"account_id":self.account["id"],"instance_id":inst["id"]})
+        self.set_rule("daily_login_rewards")
+        self.assertEqual(enqueue_due_tasks(),0)
+    def test_stale_network_report_is_shown_as_unverified_and_not_scheduled(self):
+        inst=self.client.post("/api/instances",headers=self.headers,json={"name":"stale"}).json()
+        self.client.patch("/api/instances/"+inst["id"]+"/status",headers=self.headers,json={"status":"online"})
+        self.client.post("/api/assignments",headers=self.headers,json={"account_id":self.account["id"],"instance_id":inst["id"]})
+        token=self.client.post("/api/instances/"+inst["id"]+"/heartbeat-token",headers=self.headers).json()["heartbeat_token"]
+        self.client.post("/api/instances/"+inst["id"]+"/network-health",headers={"Authorization":"Bearer "+token},json={"connected":True})
+        with connect() as db:
+            db.execute("UPDATE network_guard_states SET checked_at=? WHERE instance_id=?",("2000-01-01T00:00:00+00:00",inst["id"]))
+        self.set_rule("daily_login_rewards")
+        self.assertEqual(enqueue_due_tasks(),0)
+        status=self.client.get("/api/network/status",headers=self.headers).json()
+        self.assertEqual(status["slots"][0]["guard_status"],"unknown")
+        self.assertTrue(status["slots"][0]["task_execution_paused"])
+    def test_discord_test_endpoint_is_nonfatal_when_not_configured(self):
+        result=self.client.post("/api/alerts/test",headers=self.headers)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()["delivery"]["reason"],"not_configured")
+    def test_metrics_use_host_specific_token(self):
+        host=self.client.post("/api/hosts",headers=self.headers,json={"name":"host-1"}).json()
+        token=self.client.post("/api/hosts/"+host["id"]+"/heartbeat-token",headers=self.headers).json()["heartbeat_token"]
+        report=self.client.post("/api/hosts/"+host["id"]+"/metrics",headers={"Authorization":"Bearer "+token},
+            json={"cpu_percent":35.0,"ram_total_mb":8000,"ram_used_mb":4000,"active_ldplayer_slots":1,"max_ldplayer_slots":2})
+        self.assertEqual(report.status_code,200)
+        capacity=self.client.get("/api/host/capacity",headers=self.headers).json()
+        self.assertEqual(capacity["summary"]["cpu_percent_avg"],35.0)
+    def test_screen_frame_requires_instance_token_and_round_trips(self):
+        inst=self.client.post("/api/instances",headers=self.headers,json={"name":"screen"}).json()
+        token=self.client.post("/api/instances/"+inst["id"]+"/heartbeat-token",headers=self.headers).json()["heartbeat_token"]
+        frame=base64.b64encode(b"\xff\xd8\xff\x00\xff\xd9").decode()
+        result=self.client.post("/api/instances/"+inst["id"]+"/screen",headers={"Authorization":"Bearer "+token},
+            json={"frame_base64":frame,"mime_type":"image/jpeg","screen_state":"world_map"})
+        self.assertEqual(result.status_code,200)
+        fetched=self.client.get("/api/instances/"+inst["id"]+"/screen",headers=self.headers)
+        self.assertEqual(fetched.json()["frame_base64"],frame)
+    def test_routine_routes_require_admin_token(self):
+        self.assertEqual(self.client.get("/api/nests/nest-1/routines").status_code,401)
+    def test_start_claim_and_complete_routine_are_logged(self):
+        inst=self.online()
+        self.set_rule("daily_login_rewards")
+        started=self.client.post("/api/instances/"+inst["id"]+"/start-bot",headers=self.headers)
+        self.assertEqual(started.status_code,200,started.text)
+        task=self.client.get("/api/tasks?status=queued",headers=self.headers).json()[0]
+        claimed=self.client.post("/api/tasks/"+task["id"]+"/claim",headers=self.headers,json={
+            "agent_id":"test-agent","instance_id":inst["id"]
+        })
+        self.assertEqual(claimed.status_code,200,claimed.text)
+        completed=self.client.post("/api/tasks/"+task["id"]+"/complete",headers=self.headers,json={
+            "agent_id":"test-agent","result":{"steps":["rewards checked"]}
+        })
+        self.assertEqual(completed.status_code,200,completed.text)
+        logs_response=self.client.get("/api/logs?instance_id="+inst["id"],headers=self.headers)
+        self.assertEqual(logs_response.status_code,200,logs_response.text)
+        logs=logs_response.json()
+        self.assertIsInstance(logs,list,logs)
+        self.assertTrue(any(row["routine"]=="Bot Control" and row["level"]=="SUCCESS" for row in logs))
+        self.assertTrue(any(row["routine"]=="Daily Login Rewards" and row["level"]=="INFO" for row in logs))
+        self.assertTrue(any(row["routine"]=="Daily Login Rewards" and row["level"]=="SUCCESS" for row in logs))
+
+    def test_start_bot_queues_enabled_routines_and_stop_cancels_them(self):
+        inst=self.online()
+        self.set_rule("daily_login_rewards")
+        started=self.client.post("/api/instances/"+inst["id"]+"/start-bot",headers=self.headers)
+        self.assertEqual(started.status_code,200,started.text)
+        self.assertEqual(started.json()["queued_count"],1)
+        self.assertFalse(started.json()["execution_started"])
+        slot=self.client.get("/api/instances",headers=self.headers).json()[0]
+        self.assertTrue(slot["bot_enabled"])
+        task=self.client.get("/api/tasks",headers=self.headers).json()[0]
+        self.assertEqual(task["status"],"queued")
+        stopped=self.client.post("/api/instances/"+inst["id"]+"/stop-bot",headers=self.headers)
+        self.assertEqual(stopped.status_code,200,stopped.text)
+        self.assertEqual(stopped.json()["cancelled_queued"],1)
+        slot=self.client.get("/api/instances",headers=self.headers).json()[0]
+        self.assertFalse(slot["bot_enabled"])
+        task=self.client.get("/api/tasks?status=cancelled",headers=self.headers).json()[0]
+        self.assertEqual(task["status"],"cancelled")
+        self.assertEqual(enqueue_due_tasks(),0)
+        self.assertEqual(self.client.get("/api/tasks?status=queued",headers=self.headers).json(),[])
+
+    def test_new_emulator_bot_defaults_to_stopped(self):
+        inst=self.client.post("/api/instances",headers=self.headers,json={"name":"Fresh slot"}).json()
+        listed=self.client.get("/api/instances",headers=self.headers).json()
+        slot=next(row for row in listed if row["id"]==inst["id"])
+        self.assertFalse(slot["bot_enabled"])
+
+
+if __name__=="__main__":unittest.main()

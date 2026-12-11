@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 DEFAULT_DB_PATH = Path('./data/monkey-bot.sqlite3')
 
@@ -21,7 +23,10 @@ CREATE TABLE IF NOT EXISTS android_instances (
  status TEXT NOT NULL DEFAULT 'planned'
  CHECK(status IN ('planned','provisioning','online','offline','error')),
  endpoint TEXT, host_id TEXT REFERENCES compute_hosts(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT
+ last_seen_at TEXT, heartbeat_token_hash TEXT, runtime_seen_at TEXT,
+ discovery_key TEXT, emulator_engine TEXT, emulator_index INTEGER,
+ adb_port INTEGER, emulator_state TEXT, console_path TEXT,
+ bot_enabled INTEGER NOT NULL DEFAULT 0 CHECK(bot_enabled IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS compute_hosts (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT, architecture TEXT,
@@ -54,18 +59,100 @@ CREATE TABLE IF NOT EXISTS account_activity (
 );
 CREATE INDEX IF NOT EXISTS account_activity_recent
  ON account_activity(account_id, occurred_at DESC);
-"""
 
+CREATE TABLE IF NOT EXISTS nest_routine_profiles (
+ nest_id TEXT NOT NULL, routine_key TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+ sub_options_json TEXT NOT NULL DEFAULT '{}',
+ cooldown_hours INTEGER NOT NULL DEFAULT 24 CHECK(cooldown_hours BETWEEN 0 AND 720),
+ last_run_at TEXT, last_status TEXT, updated_at TEXT NOT NULL,
+ PRIMARY KEY(nest_id,routine_key)
+);
+CREATE TABLE IF NOT EXISTS nest_execution_rules (
+ nest_id TEXT PRIMARY KEY,
+ execution_rules_json TEXT NOT NULL DEFAULT '{}',
+ updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nest_execution_rules (
+ nest_id TEXT PRIMARY KEY,
+ execution_rules_json TEXT NOT NULL DEFAULT '{}',
+ updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS automation_tasks (
+ id TEXT PRIMARY KEY, nest_id TEXT NOT NULL, routine_key TEXT NOT NULL,
+ instance_id TEXT REFERENCES android_instances(id) ON DELETE SET NULL,
+ status TEXT NOT NULL DEFAULT 'queued'
+ CHECK(status IN ('queued','claimed','running','completed','failed','blocked','cancelled')),
+ payload_json TEXT NOT NULL DEFAULT '{}',
+ attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+ max_attempts INTEGER NOT NULL DEFAULT 3 CHECK(max_attempts BETWEEN 1 AND 10),
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, available_at TEXT NOT NULL,
+ claimed_by TEXT, claimed_at TEXT, lease_expires_at TEXT, completed_at TEXT, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS automation_tasks_queue ON automation_tasks(status,available_at,created_at);
+CREATE INDEX IF NOT EXISTS automation_tasks_nest ON automation_tasks(nest_id,routine_key,created_at DESC);
+CREATE TABLE IF NOT EXISTS host_metrics (
+ host_id TEXT PRIMARY KEY REFERENCES compute_hosts(id) ON DELETE CASCADE,
+ cpu_percent REAL CHECK(cpu_percent IS NULL OR (cpu_percent >= 0 AND cpu_percent <= 100)),
+ ram_total_mb INTEGER CHECK(ram_total_mb IS NULL OR ram_total_mb >= 0),
+ ram_used_mb INTEGER CHECK(ram_used_mb IS NULL OR ram_used_mb >= 0),
+ active_ldplayer_slots INTEGER NOT NULL DEFAULT 0 CHECK(active_ldplayer_slots >= 0),
+ max_ldplayer_slots INTEGER NOT NULL DEFAULT 0 CHECK(max_ldplayer_slots >= 0),
+ active_avd_slots INTEGER NOT NULL DEFAULT 0 CHECK(active_avd_slots >= 0),
+ max_avd_slots INTEGER NOT NULL DEFAULT 0 CHECK(max_avd_slots >= 0),
+ recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS instance_screen_frames (
+ instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
+ frame BLOB NOT NULL,
+ mime_type TEXT NOT NULL CHECK(mime_type IN ('image/jpeg','image/webp')),
+ screen_state TEXT NOT NULL, width INTEGER, height INTEGER,
+ captured_at TEXT NOT NULL, recognized_at TEXT
+);
+CREATE TABLE IF NOT EXISTS network_guard_states (
+ instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
+ connected INTEGER NOT NULL CHECK(connected IN (0,1)),
+ details TEXT,
+ checked_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS network_guard_recent ON network_guard_states(connected,checked_at DESC);
+CREATE TABLE IF NOT EXISTS execution_logs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ timestamp TEXT NOT NULL,
+ instance_id TEXT,
+ instance_name TEXT,
+ routine TEXT NOT NULL,
+ level TEXT NOT NULL CHECK(level IN ('INFO','SUCCESS','WARN','ERROR')),
+ message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS execution_logs_recent ON execution_logs(id DESC);
+CREATE INDEX IF NOT EXISTS execution_logs_instance_level ON execution_logs(instance_id,level,id DESC);
+"""
 def database_path() -> Path:
     return Path(os.environ.get('MONKEY_BOT_DB', str(DEFAULT_DB_PATH))).expanduser()
 
-def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
+@contextmanager
+def connect(db_path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Yield a configured connection and always close its file handle.
+
+    sqlite3.Connection's native context manager commits or rolls back, but does
+    not close the connection. Explicit closure is important on Windows, where
+    an open SQLite handle prevents TemporaryDirectory cleanup and file rotation.
+    """
     path = Path(db_path) if db_path is not None else database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA foreign_keys = ON')
-    return connection
+    try:
+        yield connection
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 def initialize_database(db_path: str | Path | None = None) -> None:
     with connect(db_path) as connection:
@@ -80,3 +167,20 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             connection.execute('ALTER TABLE android_instances ADD COLUMN runtime_seen_at TEXT')
         if 'host_id' not in columns:
             connection.execute('ALTER TABLE android_instances ADD COLUMN host_id TEXT REFERENCES compute_hosts(id)')
+        # Additive metadata fields for host-local emulator discovery. console_path
+        # remains private to the host and is never returned by API list routes.
+        for column, sql_type in (
+            ('discovery_key', 'TEXT'),
+            ('emulator_engine', 'TEXT'),
+            ('emulator_index', 'INTEGER'),
+            ('adb_port', 'INTEGER'),
+            ('emulator_state', 'TEXT'),
+            ('console_path', 'TEXT'),
+            ('adb_status', 'TEXT'),
+            ('adb_message', 'TEXT'),
+            ('bot_enabled', 'INTEGER NOT NULL DEFAULT 0'),
+        ):
+            if column not in columns:
+                connection.execute(f'ALTER TABLE android_instances ADD COLUMN {column} {sql_type}')
+        connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS ix_android_instances_discovery_key
+            ON android_instances(discovery_key) WHERE discovery_key IS NOT NULL''')

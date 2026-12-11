@@ -1,0 +1,1344 @@
+"""Windows host discovery for Android emulator instances.
+
+The scanner is strictly read-only with respect to emulator configuration files.
+It discovers LDPlayer, BlueStacks 5, MEmu, Nox, and generic ADB devices; launching
+is an explicit API action routed through each supported provider's native manager.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .process_utils import popen_hidden, run_hidden
+
+WINDOWS_ONLY = os.name == "nt"
+_VALID_PORT = re.compile(r"^\d{1,5}$")
+
+
+def _quiet_flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _run_with_status(argv: list[str], timeout: int = 12) -> tuple[str, bool]:
+    """Run a host command and preserve whether it completed successfully."""
+    try:
+        result = run_hidden(
+            argv, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "", False
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    return output, result.returncode == 0
+
+
+def _run(argv: list[str], timeout: int = 12) -> str:
+    return _run_with_status(argv, timeout)[0]
+
+
+def parse_ldconsole_list2(output: str, console_path: str) -> list[dict[str, Any]]:
+    """Parse LDPlayer list2 rows: index,title,window handles,started,pids,..."""
+    records = []
+    for line in (output or "").splitlines():
+        fields = [part.strip() for part in line.split(",")]
+        if len(fields) < 5 or not fields[0].isdigit() or fields[4] not in {"0", "1"}:
+            continue
+        index = int(fields[0])
+        title = fields[1].strip()
+        # list2 is authoritative: an empty title is not a real named instance.
+        if not title:
+            continue
+        records.append({
+            "discovery_key": f"ldplayer:{str(Path(console_path)).lower()}:{index}",
+            "name": title,
+            "provider": "LDPlayer",
+            "emulator_engine": "LDPlayer",
+            "emulator_index": index,
+            "adb_port": None,
+            "emulator_state": "running" if fields[4] == "1" else "stopped",
+            "status": "online" if fields[4] == "1" else "offline",
+            "endpoint": None,
+            "console_path": str(Path(console_path)),
+        })
+    return records
+
+
+def parse_adb_devices(output: str, adb_path: str) -> list[dict[str, Any]]:
+    """Parse adb devices -l, retaining only device serials and reported state."""
+    engine = "ADB"
+    lower_path = str(adb_path).lower()
+    if "bluestacks" in lower_path:
+        engine = "BlueStacks"
+    elif "memu" in lower_path or "microvirt" in lower_path:
+        engine = "MEmu"
+    elif "nox" in lower_path:
+        engine = "Nox"
+    elif "ldplayer" in lower_path or "ldconsole" in lower_path:
+        engine = "LDPlayer"
+    records = []
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith(("list of devices", "* daemon")):
+            continue
+        parts = line.split()
+        if len(parts) < 2 or parts[1] not in {"device", "offline", "unauthorized", "no permissions"}:
+            continue
+        serial, adb_state = parts[0], parts[1]
+        port = None
+        tcp_match = re.search(r":(\d+)$", serial)
+        emulator_match = re.fullmatch(r"emulator-(\d+)", serial)
+        if tcp_match and _VALID_PORT.fullmatch(tcp_match.group(1)):
+            candidate = int(tcp_match.group(1))
+            if 1 <= candidate <= 65535:
+                port = candidate
+        elif emulator_match:
+            # Android emulator serial uses console port; ADB listens on the next port.
+            candidate = int(emulator_match.group(1)) + 1
+            if 1 <= candidate <= 65535:
+                port = candidate
+        model = next((part.split(":", 1)[1] for part in parts[2:] if part.startswith("model:")), "")
+        running = adb_state == "device"
+        records.append({
+            "discovery_key": f"adb:{engine.lower()}:{serial.lower()}",
+            "name": model.replace("_", " ") or serial,
+            "provider": engine,
+            "emulator_engine": engine,
+            "emulator_index": None,
+            "adb_port": port,
+            "emulator_state": "running" if running else "stopped",
+            "status": "online" if running else "offline",
+            "endpoint": serial,
+            "adb_serial": serial,
+            "adb_state": adb_state,
+            "console_path": None,
+        })
+    return records
+
+
+def _registry_install_roots() -> list[Path]:
+    """Read emulator installation directories from Windows registry (never write registry)."""
+    if not WINDOWS_ONLY:
+        return []
+    roots: list[Path] = []
+    try:
+        import winreg
+    except ImportError:
+        return roots
+
+    keys = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BlueStacks_nxt"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\BlueStacks_nxt"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Nox"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microvirt"),
+    ]
+    for hive, key_path in keys:
+        try:
+            with winreg.OpenKey(hive, key_path) as key:
+                values = {}
+                for value_name in ("InstallDir", "InstallLocation", "InstallPath"):
+                    try:
+                        value = winreg.QueryValueEx(key, value_name)[0]
+                        if value:
+                            values[value_name] = str(value)
+                    except OSError:
+                        pass
+                if values:
+                    roots.extend(Path(value) for value in values.values())
+                count = winreg.QueryInfoKey(key)[0]
+                for i in range(count):
+                    try:
+                        sub_name = winreg.EnumKey(key, i)
+                        with winreg.OpenKey(key, sub_name) as sub:
+                            display = str(
+                                winreg.QueryValueEx(sub, "DisplayName")[0]
+                            ).casefold()
+                            if not any(
+                                term in display for term in
+                                ("ldplayer", "bluestacks", "memu", "nox")
+                            ):
+                                continue
+                            for value_name in ("InstallDir", "InstallLocation", "InstallPath"):
+                                try:
+                                    value = winreg.QueryValueEx(sub, value_name)[0]
+                                    if value:
+                                        roots.append(Path(str(value)))
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return roots
+
+def _known_roots() -> list[Path]:
+    """Return likely emulator directories using environment, defaults, and registry hints."""
+    env_names = (
+        "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "ProgramData",
+        "USERPROFILE",
+    )
+    roots = [Path(os.environ[name]) for name in env_names if os.environ.get(name)]
+    roots.append(Path(os.environ.get("SystemDrive", "C:") + "\\"))
+    for name in (
+        "LDPLAYER_HOME", "LDPLAYER9_HOME", "LDPLAYER4_HOME", "MEMU_HOME",
+        "BLUESTACKS_HOME", "BLUESTACKS_DATA_DIR", "NOX_HOME",
+    ):
+        if os.environ.get(name):
+            roots.append(Path(os.environ[name]))
+    roots += _registry_install_roots()
+
+    expanded = list(roots)
+    for root in roots:
+        expanded.extend([
+            root / "LDPlayer", root / "LDPlayer" / "LDPlayer9",
+            root / "LDPlayer" / "LDPlayer14", root / "LDPlayer" / "LDPlayer4",
+            root / "LDPlayer9", root / "LDPlayer14", root / "LDPlayer4",
+            root / "BlueStacks_nxt", root / "BlueStacks_nxt" / "Engine",
+            root / "BlueStacks", root / "Microvirt" / "MEmu",
+            root / "Microvirt" / "MEmuHyperv", root / "MEmu",
+            root / "MEmuHyperv", root / "Nox", root / "Nox" / "bin",
+            root / "NoxPlayer" / "bin", root / "Program Files" / "Nox" / "bin",
+            root / "Program Files (x86)" / "Nox" / "bin",
+            root / "Android" / "Sdk" / "platform-tools",
+        ])
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in expanded:
+        key = str(root).casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
+
+
+def _find_executables(names: tuple[str, ...]) -> list[Path]:
+    """Find known executable names in likely roots without recursively walking user data."""
+    found: dict[str, Path] = {}
+    for name in names:
+        path = shutil.which(name)
+        if path:
+            candidate = Path(path)
+            found[str(candidate.resolve()).casefold()] = candidate
+
+    for root in _known_roots():
+        for candidate in (
+            root / name for name in names
+        ):
+            if candidate.is_file():
+                found[str(candidate.resolve()).casefold()] = candidate
+        # Provider launchers and ADB tools are often one directory below InstallDir.
+        for folder in ("bin", "Engine", "HD-Player", "Nox", "MEmu"):
+            for name in names:
+                candidate = root / folder / name
+                if candidate.is_file():
+                    found[str(candidate.resolve()).casefold()] = candidate
+    return list(found.values())
+
+def _ldplayer_adb_port(console: Path, index: int) -> int | None:
+    output = _run([
+        str(console), "adb", "--index", str(index),
+        "--command", "shell getprop service.adb.tcp.port",
+    ])
+    candidates = re.findall(r"(?<!\d)(\d{1,5})(?!\d)", output)
+    for raw in reversed(candidates):
+        port = int(raw)
+        if 1 <= port <= 65535:
+            return port
+    return None
+
+
+def _drive_roots() -> list[Path]:
+    """Return mounted drive roots on Windows (including secondary data drives)."""
+    roots = []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        candidate = Path(f"{letter}:\\")
+        try:
+            if candidate.is_dir():
+                roots.append(candidate)
+        except OSError:
+            continue
+    return roots
+
+
+def _scan_ldplayer_filesystem() -> tuple[list[Path], dict[str, list[Path]]]:
+    """Find LDPlayer console executables using filesystem paths only (read-only)."""
+    consoles: dict[str, Path] = {}
+    search_roots: dict[str, Path] = {}
+    for drive in _drive_roots():
+        ldplayer_root = drive / "LDPlayer"
+        if ldplayer_root.is_dir():
+            search_roots[str(ldplayer_root.resolve()).casefold()] = ldplayer_root
+
+    for root in _known_roots():
+        candidate = root if root.name.casefold().startswith("ldplayer") else root / "LDPlayer"
+        try:
+            if candidate.is_dir():
+                search_roots[str(candidate.resolve()).casefold()] = candidate
+            if root.name.casefold().startswith("ldplayer") and root.is_dir():
+                search_roots[str(root.resolve()).casefold()] = root
+        except OSError:
+            continue
+
+    for root in search_roots.values():
+        try:
+            children = list(root.iterdir())
+        except OSError:
+            continue
+        candidates = [root, *[child for child in children if child.is_dir()]]
+        for install_root in candidates:
+            try:
+                for current, dirs, files in os.walk(
+                    str(install_root), topdown=True, onerror=lambda _error: None
+                ):
+                    dirs[:] = [
+                        name for name in dirs
+                        if name.casefold() not in {
+                            "$recycle.bin", "system volume information", "windows",
+                            "winsxs", "windowsapps", "node_modules", ".git",
+                            "__pycache__", ".venv", "venv",
+                        }
+                    ]
+                    lowered = {name.casefold(): name for name in files}
+                    for executable in ("ldconsole.exe", "dnconsole.exe"):
+                        actual = lowered.get(executable)
+                        if actual:
+                            path = Path(current) / actual
+                            consoles[str(path.resolve()).casefold()] = path
+            except OSError:
+                continue
+    return list(consoles.values()), {}
+
+def _config_instance_name(path: Path) -> str:
+    """Extract a useful VM title from common LDPlayer config key/value formats."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            content = handle.read()
+    except OSError:
+        return f"LDPlayer-{_config_instance_index(path)}"
+    for pattern in (
+        r'(?im)^\s*(?:vm_name|name|title|computer_name)\s*=\s*["\']?([^\r\n"\']+)',
+        r'(?im)^\s*(?:vm_name|name|title)\s*:\s*["\']?([^\r\n"\']+)',
+    ):
+        match = re.search(pattern, content)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return f"LDPlayer-{_config_instance_index(path)}"
+
+
+def _config_instance_index(path: Path) -> int | None:
+    match = re.fullmatch(r"leidian(\d+)\.config", path.name, flags=re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def ldplayer_config_path(console_path: str | Path, index: int) -> Path:
+    """Return the existing LDPlayer per-instance config path; the caller opens it read-only."""
+    return Path(console_path).parent / "vms" / "config" / f"leidian{int(index)}.config"
+
+
+def read_ldplayer_adb_status(config_path: str | Path) -> tuple[str, str]:
+    """Inspect LDPlayer's local-ADB flag in read-only mode; never alter the file."""
+    path = Path(config_path)
+    if not path.is_file():
+        return (
+            "unknown",
+            "LDPlayer config was not found; verify 'Open local connection' in emulator settings.",
+        )
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            content = handle.read()
+    except OSError as exc:
+        return ("unknown", f"Could not read LDPlayer ADB settings: {exc}")
+
+    patterns = (
+        r'["\']?basicSettings\.adbDebug["\']?\s*[:=]\s*["\']?([01])',
+        r'["\']?basicSettings["\']?\s*:\s*\{[^}]*?["\']?adbDebug["\']?\s*:\s*["\']?([01])',
+    )
+    value = None
+    for pattern in patterns:
+        match = re.search(pattern, content, flags=re.IGNORECASE | re.DOTALL)
+        if match:
+            value = match.group(1)
+            break
+    if value == "1":
+        return ("enabled", "LDPlayer local ADB connection is enabled.")
+    if value == "0":
+        return (
+            "disabled",
+            "ADB debugging is disabled. Enable 'Open local connection' in LDPlayer settings; MonkeyBot will not edit emulator configs.",
+        )
+    return (
+        "unknown",
+        "LDPlayer ADB setting could not be identified. Verify 'Open local connection' in emulator settings.",
+    )
+
+
+def _read_bluestacks_conf(path: Path) -> tuple[dict[str, str], str | None]:
+    """Read BlueStacks settings as key/value text; no config writes are permitted."""
+    if not path.is_file():
+        return {}, f"BlueStacks config not found: {path}"
+    values: dict[str, str] = {}
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                stripped = line.strip()
+                if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+                    continue
+                key, value = stripped.split("=", 1)
+                values[key.strip()] = value.strip().strip('"').strip("'")
+    except OSError as exc:
+        return {}, f"Could not read BlueStacks settings: {exc}"
+    return values, None
+
+
+def _find_bluestacks_conf() -> Path | None:
+    candidates: list[Path] = []
+    data_dir = os.environ.get("ProgramData", r"C:\ProgramData")
+    candidates.append(Path(data_dir) / "BlueStacks_nxt" / "bluestacks.conf")
+    if os.environ.get("BLUESTACKS_DATA_DIR"):
+        candidates.append(Path(os.environ["BLUESTACKS_DATA_DIR"]) / "bluestacks.conf")
+    for root in _known_roots():
+        candidates.append(root / "bluestacks.conf")
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def parse_bluestacks_conf(
+    content: str, launcher_path: str, adb_path: str | None = None,
+    adb_devices_output: str = "", conf_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Parse named BlueStacks 5 instances from a read-only bluestacks.conf snapshot."""
+    values: dict[str, str] = {}
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+
+    instance_ids = sorted({
+        match.group(1)
+        for key in values
+        if (match := re.fullmatch(
+            r"bst\.instance\.([^.]+)\.display_name", key, flags=re.IGNORECASE
+        ))
+    })
+    global_adb = values.get("bst.enable_adb_access", "1").casefold() not in {
+        "0", "false", "no", "disabled",
+    }
+    attached = {
+        row["endpoint"]: row for row in parse_adb_devices(adb_devices_output, adb_path or "HD-Adb.exe")
+    }
+    records: list[dict[str, Any]] = []
+    for order, instance_id in enumerate(instance_ids):
+        display_name = values.get(f"bst.instance.{instance_id}.display_name", "").strip()
+        if not display_name:
+            continue
+        raw_port = (
+            values.get(f"bst.instance.{instance_id}.adb_port")
+            or values.get(f"bst.instance.{instance_id}.status.adb_port")
+            or ""
+        )
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= port <= 65535:
+            continue
+        serial = f"127.0.0.1:{port}"
+        device = attached.get(serial)
+        instance_adb = values.get(f"bst.instance.{instance_id}.enable_adb_access")
+        enabled = global_adb and instance_adb.casefold() not in {
+            "0", "false", "no", "disabled",
+        } if instance_adb is not None else global_adb
+        if not enabled:
+            adb_status = "disabled"
+            adb_message = (
+                "BlueStacks ADB access is disabled in its settings. Enable ADB in BlueStacks settings; "
+                "MonkeyBot will not edit bluestacks.conf."
+            )
+        elif device and device.get("adb_state") == "device":
+            adb_status = "connected"
+            adb_message = "BlueStacks ADB device is attached."
+        else:
+            adb_status = "waiting"
+            adb_message = "BlueStacks ADB is configured; the device will be connected when Ant Legion launches."
+
+        records.append({
+            "discovery_key": f"bluestacks5:{instance_id}",
+            "name": f"[BS5] {display_name}",
+            "provider": "BlueStacks",
+            "emulator_engine": "BlueStacks",
+            "emulator_index": order,
+            "adb_port": port,
+            "adb_serial": serial if device and device.get("adb_state") == "device" else None,
+            "emulator_state": "running" if device and device.get("adb_state") == "device" else "stopped",
+            "status": "online" if device and device.get("adb_state") == "device" else "offline",
+            "endpoint": serial if device and device.get("adb_state") == "device" else None,
+            "console_path": str(Path(launcher_path)),
+            "adb_status": adb_status,
+            "adb_message": adb_message,
+            "provider_badge": "BS5",
+            "provider_instance_id": instance_id,
+            "config_path": conf_path,
+        })
+    return records
+
+
+def parse_memu_listvms(output: str, memuc_path: str) -> list[dict[str, Any]]:
+    """Parse MEMUC listvms rows (index,title,window handle,status,pid,...)."""
+    records: list[dict[str, Any]] = []
+    for line in (output or "").splitlines():
+        fields = [part.strip().strip('"') for part in line.split(",")]
+        if len(fields) < 2 or not fields[0].isdigit() or not fields[1]:
+            continue
+        index = int(fields[0])
+        raw_state = fields[3].casefold() if len(fields) > 3 else ""
+        running = raw_state in {"1", "running", "started", "true", "online"}
+        name = fields[1]
+        records.append({
+            "discovery_key": f"memu:{index}",
+            "name": f"[MEmu] {name}",
+            "provider": "MEmu",
+            "emulator_engine": "MEmu",
+            "emulator_index": index,
+            "adb_port": None,
+            "adb_serial": None,
+            "emulator_state": "running" if running else "stopped",
+            "status": "online" if running else "offline",
+            "endpoint": None,
+            "console_path": str(Path(memuc_path)),
+            "adb_status": "native",
+            "adb_message": "MEmu native launcher is available; ADB is not required to open Ant Legion.",
+            "provider_badge": "MEmu",
+        })
+    return records
+
+
+def parse_nox_list(output: str, nox_console_path: str) -> list[dict[str, Any]]:
+    """Parse NoxConsole list rows: internal instance id, display name, handles, PID."""
+    records: list[dict[str, Any]] = []
+    for line in (output or "").splitlines():
+        fields = [part.strip().strip('"') for part in line.split(",")]
+        if len(fields) < 2 or not fields[0] or not fields[1]:
+            continue
+        internal_id, name = fields[0], fields[1]
+        if internal_id.casefold() in {"id", "name", "index"}:
+            continue
+        if internal_id.isdigit():
+            index = int(internal_id)
+        elif internal_id.casefold() == "nox":
+            index = 0
+        else:
+            numbered = re.fullmatch(r"(?i)nox[_-]?(\d+)", internal_id)
+            index = max(0, int(numbered.group(1)) - 1) if numbered else len(records)
+        last = fields[-1]
+        running = last.isdigit() and int(last) > 0
+        records.append({
+            "discovery_key": f"nox:{internal_id}",
+            "name": f"[Nox] {name}",
+            "provider": "Nox",
+            "emulator_engine": "Nox",
+            "emulator_index": index,
+            "adb_port": None,
+            "adb_serial": None,
+            "emulator_state": "running" if running else "stopped",
+            "status": "online" if running else "offline",
+            "endpoint": None,
+            "console_path": str(Path(nox_console_path)),
+            "adb_status": "native",
+            "adb_message": "Nox native launcher is available; ADB is not required to open Ant Legion.",
+            "provider_badge": "Nox",
+            "provider_instance_id": internal_id,
+        })
+    return records
+
+
+def _adb_port_from_serial(serial: str | None) -> int | None:
+    """Extract the host-side port represented by a confirmed ADB serial."""
+    if not serial:
+        return None
+    tcp = re.fullmatch(r"127\.0\.0\.1:(\d{1,5})", str(serial))
+    emulator = re.fullmatch(r"emulator-(\d{1,5})", str(serial))
+    raw = tcp.group(1) if tcp else (
+        str(int(emulator.group(1)) + 1) if emulator else None
+    )
+    if not raw:
+        return None
+    port = int(raw)
+    return port if 1 <= port <= 65535 else None
+
+def ldplayer_expected_adb_serials(index: int) -> tuple[str, str]:
+    """Return supported serial candidates; callers must verify one through adb devices."""
+    slot = int(index)
+    if slot < 0:
+        raise ValueError("LDPlayer index must be zero or greater.")
+    return (
+        f"emulator-{5554 + slot * 2}",
+        f"127.0.0.1:{5555 + slot * 2}",
+    )
+
+
+def _matching_ldplayer_adb_serial(
+    adb_records: list[dict[str, Any]], index: int, known_serial: str | None = None
+) -> str | None:
+    by_serial = {str(row.get("endpoint")): row for row in adb_records}
+    candidates = list(ldplayer_expected_adb_serials(index))
+    if known_serial in candidates:
+        candidates.remove(known_serial)
+        candidates.insert(0, known_serial)
+    for candidate in candidates:
+        row = by_serial.get(candidate)
+        if row and row.get("adb_state") == "device":
+            return candidate
+    return None
+
+
+def resolve_ldplayer_adb_serial(
+    console_path: str,
+    index: int,
+    adb_path: str | None = None,
+    known_serial: str | None = None,
+    timeout: int = 30,
+) -> str:
+    """Resolve a running slot to its real, attached serial using its bundled ADB."""
+    adb = Path(adb_path) if adb_path else Path(find_adb_for_console(console_path))
+    if adb.name.lower() not in {"adb.exe", "adb", "hd-adb.exe", "nox_adb.exe"} or not adb.is_file():
+        raise FileNotFoundError(
+            "A verified ADB executable is required for this LDPlayer installation."
+        )
+
+    candidates = ldplayer_expected_adb_serials(index)
+    deadline = time.monotonic() + max(0, min(int(timeout), 240))
+    connect_attempted = False
+    while True:
+        output = _run([str(adb), "devices", "-l"], timeout=5)
+        records = parse_adb_devices(output, str(adb))
+        serial = _matching_ldplayer_adb_serial(records, int(index), known_serial)
+        if serial:
+            return serial
+
+        # A TCP ADB listener may not appear until explicitly connected. The
+        # candidate is still accepted only after it reappears as "device".
+        tcp_candidate = candidates[1]
+        if not connect_attempted:
+            connect_attempted = True
+            try:
+                run_hidden(
+                    [str(adb), "connect", tcp_candidate],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=5, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            continue
+
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(1)
+
+    raise RuntimeError(
+        f"LDPlayer index {int(index)} has no attached ADB device. "
+        f"Expected one of: {', '.join(candidates)}."
+    )
+
+
+def _ldplayer_installation_records_with_status(
+    consoles: list[Path],
+) -> tuple[list[dict[str, Any]], set[int], set[str]]:
+    """Use list2 plus VM directory checks; read configs only to report ADB state."""
+    by_install: dict[str, dict[str, Any]] = {}
+    for console in consoles:
+        root = console.parent
+        root_key = str(root.resolve()).casefold()
+        entry = by_install.setdefault(root_key, {"root": root, "consoles": []})
+        entry["consoles"].append(console)
+
+    records: list[dict[str, Any]] = []
+    ports: set[int] = set()
+    scanned_console_paths: set[str] = set()
+    ordered = sorted(by_install.items(), key=lambda item: item[0])
+    for install_number, (_key, install) in enumerate(ordered, start=1):
+        candidates = sorted(
+            install.get("consoles", []),
+            key=lambda path: (path.name.casefold() != "ldconsole.exe", str(path).casefold()),
+        )
+        console = candidates[0] if candidates else None
+        if console is None:
+            continue
+
+        output, command_succeeded = _run_with_status([str(console), "list2"])
+        if command_succeeded:
+            scanned_console_paths.add(str(console.resolve()).casefold())
+
+        listed: dict[int, dict[str, Any]] = {}
+        adb_path = console.parent / "adb.exe"
+        for record in parse_ldconsole_list2(output, str(console)):
+            index = int(record["emulator_index"])
+            vm_directory = console.parent / "vms" / f"leidian{index}"
+            if not vm_directory.is_dir():
+                continue
+
+            config_path = ldplayer_config_path(console, index)
+            adb_status, adb_message = read_ldplayer_adb_status(config_path)
+            serial = None
+            if record.get("emulator_state") == "running" and adb_path.is_file() and adb_status != "disabled":
+                try:
+                    serial = resolve_ldplayer_adb_serial(
+                        str(console), index, adb_path=str(adb_path), timeout=0
+                    )
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    serial = None
+            if adb_status == "enabled" and record.get("emulator_state") == "running" and not serial:
+                adb_status = "not_attached"
+                adb_message = (
+                    "LDPlayer reports local ADB enabled, but its serial is not attached in adb devices. "
+                    "Check that the instance is fully booted."
+                )
+            port = _adb_port_from_serial(serial)
+            record["adb_port"] = port
+            record["adb_serial"] = serial
+            record["endpoint"] = serial
+            record["console_path"] = str(console)
+            record["adb_status"] = adb_status
+            record["adb_message"] = adb_message
+            record["provider_badge"] = "LD" + (re.search(
+                r"ldplayer(\d+)", str(install["root"]), flags=re.IGNORECASE
+            ).group(1) if re.search(r"ldplayer(\d+)", str(install["root"]), flags=re.IGNORECASE) else "")
+            listed[index] = record
+            if port:
+                ports.add(port)
+
+        version_match = re.search(
+            r"ldplayer(\d+)", str(install["root"]), flags=re.IGNORECASE
+        )
+        install_label = (
+            f"ldplayer{version_match.group(1)}"
+            if version_match else f"ldplayer-install{install_number}"
+        )
+        version_badge = f"LD{version_match.group(1)}" if version_match else f"LD{install_number}"
+        for index, record in sorted(listed.items()):
+            record["name"] = f"[{version_badge}] {record['name']}"
+            record["provider_badge"] = version_badge
+            record["discovery_key"] = f"{install_label}-{index}"
+            record["ldconsole_path"] = str(console)
+            records.append(record)
+    return records, ports, scanned_console_paths
+
+
+def _ldplayer_installation_records(
+    consoles: list[Path], config_groups: dict[str, list[Path]] | None = None
+) -> tuple[list[dict[str, Any]], set[int]]:
+    """Compatibility wrapper; config files are read-only and never create instance rows."""
+    records, ports, _scanned = _ldplayer_installation_records_with_status(consoles)
+    return records, ports
+
+
+def _find_provider_executable(name: str, preferred_terms: tuple[str, ...] = ()) -> Path | None:
+    candidates = _find_executables((name,))
+    if preferred_terms:
+        preferred = [
+            path for path in candidates
+            if all(term.casefold() in str(path).casefold() for term in preferred_terms)
+        ]
+        if preferred:
+            candidates = preferred
+    return sorted(candidates, key=lambda path: str(path).casefold())[0] if candidates else None
+
+
+def _provider_managed_records() -> tuple[list[dict[str, Any]], set[int], set[str]]:
+    """Discover BlueStacks 5, MEmu, and Nox instances using their read-only CLI/config APIs."""
+    records: list[dict[str, Any]] = []
+    managed_ports: set[int] = set()
+    scanned_paths: set[str] = set()
+
+    # BlueStacks: read the shared config and match the exact installed launcher.
+    conf_path = _find_bluestacks_conf()
+    hd_player = _find_provider_executable("HD-Player.exe", ("BlueStacks",))
+    hd_adb = _find_provider_executable("HD-Adb.exe", ("BlueStacks",))
+    if conf_path and hd_player:
+        raw_adb = _run([str(hd_adb), "devices", "-l"]) if hd_adb else ""
+        try:
+            with conf_path.open("r", encoding="utf-8", errors="replace") as handle:
+                conf_text = handle.read()
+        except OSError:
+            conf_text = ""
+        bs_records = parse_bluestacks_conf(
+            conf_text, str(hd_player), str(hd_adb) if hd_adb else None,
+            raw_adb, str(conf_path),
+        )
+        records.extend(bs_records)
+        managed_ports.update(
+            int(row["adb_port"]) for row in bs_records if row.get("adb_port")
+        )
+        scanned_paths.add(str(hd_player.resolve()).casefold())
+
+    # MEmu: MEMUC listvms is the source of truth for slot names and indexes.
+    memuc = _find_provider_executable("memuc.exe", ("memu",))
+    if memuc:
+        output, succeeded = _run_with_status([str(memuc), "listvms"], timeout=25)
+        if succeeded:
+            scanned_paths.add(str(memuc.resolve()).casefold())
+            records.extend(parse_memu_listvms(output, str(memuc)))
+
+    # Nox: list returns an internal key and a display name per VM.
+    nox_console = _find_provider_executable("NoxConsole.exe", ("nox",))
+    if nox_console:
+        output, succeeded = _run_with_status([str(nox_console), "list"], timeout=25)
+        if succeeded:
+            scanned_paths.add(str(nox_console.resolve()).casefold())
+            records.extend(parse_nox_list(output, str(nox_console)))
+
+    return records, managed_ports, scanned_paths
+
+
+def scan_host_emulators_with_status() -> tuple[list[dict[str, Any]], set[str]]:
+    """Discover LDPlayer, BlueStacks 5, MEmu, Nox, plus otherwise-unmanaged ADB devices."""
+    if not WINDOWS_ONLY:
+        return [], set()
+
+    filesystem_consoles, _unused_config_groups = _scan_ldplayer_filesystem()
+    console_map = {
+        str(path.resolve()).casefold(): path for path in
+        [*_find_executables(("ldconsole.exe", "dnconsole.exe")), *filesystem_consoles]
+    }
+    ldplayer_records, ld_ports, scanned_console_paths = (
+        _ldplayer_installation_records_with_status(list(console_map.values()))
+    )
+    provider_records, provider_ports, provider_scanned = _provider_managed_records()
+    discovered: list[dict[str, Any]] = [*ldplayer_records, *provider_records]
+    managed_ports = set(ld_ports) | set(provider_ports)
+    managed_serials = {
+        str(record.get("endpoint")) for record in discovered if record.get("endpoint")
+    }
+
+    # Generic ADB entries remain discoverable, but do not duplicate manager-owned slots.
+    adb_paths = _find_executables(("adb.exe", "HD-Adb.exe", "nox_adb.exe"))
+    for adb in adb_paths:
+        for adb_record in parse_adb_devices(_run([str(adb), "devices", "-l"]), str(adb)):
+            if adb_record.get("endpoint") in managed_serials or adb_record.get("adb_port") in managed_ports:
+                continue
+            # Normalize unmatched Android transports into one provider-neutral row.
+            # Key by serial so the same device reported by several ADB binaries appears once.
+            serial = str(adb_record.get("endpoint") or "")
+            if not serial:
+                continue
+            record = dict(adb_record)
+            record.update({
+                "discovery_key": f"adb:{serial.casefold()}",
+                "name": f"[ADB] {adb_record['name']}",
+                "provider": "ADB",
+                "emulator_engine": "ADB",
+                "emulator_index": None,
+                "console_path": None,
+                "provider_badge": "ADB",
+                "adb_status": adb_record.get("adb_state", "unknown"),
+                "adb_message": (
+                    "ADB device is attached, but no supported emulator manager was matched. "
+                    "It can be monitored, but MonkeyBot cannot power it on."
+                ),
+            })
+            discovered.append(record)
+
+    unique: dict[str, dict[str, Any]] = {}
+    for record in discovered:
+        unique[record["discovery_key"]] = record
+    return list(unique.values()), scanned_console_paths | provider_scanned
+
+
+def scan_host_emulators() -> list[dict[str, Any]]:
+    """Backward-compatible scanner entry point returning validated device rows only."""
+    return scan_host_emulators_with_status()[0]
+
+def launch_ldplayer_instance(console_path: str, index: int) -> None:
+    """Launch an existing LDPlayer slot without reading or changing its config."""
+    console = Path(console_path)
+    if console.name.casefold() not in {"ldconsole.exe", "dnconsole.exe"}:
+        raise ValueError("The selected executable is not an LDPlayer console.")
+    if not console.is_file():
+        raise FileNotFoundError("The discovered LDPlayer console executable is no longer available.")
+    popen_hidden(
+        [str(console), "launch", "--index", str(int(index))],
+        cwd=str(console.parent), shell=False, close_fds=True,
+    )
+
+def launch_ant_legion(
+    adb_path: str,
+    adb_serial: str | int,
+    timeout: int = 120,
+    log_event: Callable[[str, str], None] | None = None,
+    console_path: str | None = None,
+    emulator_index: int | None = None,
+) -> dict[str, Any]:
+    """Wait for a confirmed ADB serial, stabilize Android, then open Ant Legion."""
+    def emit(level: str, message: str) -> None:
+        if log_event:
+            try:
+                log_event(level, message)
+            except Exception:
+                pass
+
+    # Integer input remains supported for older callers; new paths pass a
+    # serial that was explicitly verified in the owning install's adb devices.
+    if isinstance(adb_serial, int):
+        serial = f"127.0.0.1:{int(adb_serial)}"
+    else:
+        serial = str(adb_serial).strip()
+    if not (
+        re.fullmatch(r"emulator-\d{4,5}", serial)
+        or re.fullmatch(r"127\.0\.0\.1:\d{1,5}", serial)
+    ):
+        emit("ERROR", "Invalid or unverified ADB serial; Ant Legion startup was stopped.")
+        raise ValueError("A verified LDPlayer ADB serial is required.")
+
+    adb = Path(adb_path)
+    if adb.name.lower() not in {"adb.exe", "adb", "hd-adb.exe", "nox_adb.exe"} or not adb.is_file():
+        emit("ERROR", "A verified ADB executable was not found for this LDPlayer installation.")
+        raise FileNotFoundError("A verified ADB executable is required.")
+
+    def run(*args: str, command_timeout: int = 8) -> str:
+        result = run_hidden(
+            [str(adb), "-s", serial, *args], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=command_timeout, check=False,
+        )
+        return (result.stdout or "") + "\n" + (result.stderr or "")
+
+    deadline = time.monotonic() + max(15, min(int(timeout), 240))
+    ready = False
+    while time.monotonic() < deadline:
+        try:
+            ready = run("get-state", command_timeout=4).strip().lower() == "device"
+        except (OSError, subprocess.TimeoutExpired):
+            ready = False
+        if ready:
+            emit("SUCCESS", f"ADB device {serial} is online.")
+            break
+        time.sleep(1)
+    if not ready:
+        emit("ERROR", "LDPlayer started, but its ADB device did not become ready before the timeout.")
+        raise TimeoutError("LDPlayer started, but its ADB device did not become ready in time.")
+
+    emit("INFO", "ADB is ready; waiting for Android boot_completed.")
+    booted = False
+    while time.monotonic() < deadline:
+        try:
+            booted = run("shell", "getprop", "sys.boot_completed").strip().splitlines()[0:1] == ["1"]
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            booted = False
+        if booted:
+            emit("SUCCESS", "Android reports sys.boot_completed=1.")
+            break
+        time.sleep(1)
+    if not booted:
+        emit("ERROR", "Android did not report boot completion before the timeout.")
+        raise TimeoutError("ADB connected, but Android did not report boot completion.")
+
+    emit("INFO", "Android boot complete; starting the required 5-second stabilization cooldown.")
+    time.sleep(5)
+    emit("SUCCESS", "5-second Android stabilization cooldown complete.")
+
+    # Prefer LDPlayer's native runapp, then fall back to an ADB package launch.
+    if console_path and emulator_index is not None:
+        try:
+            native = run_hidden(
+                [str(Path(console_path)), "runapp", "--index", str(int(emulator_index)),
+                 "--packagename", "com.global.antgame"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20, check=False,
+            )
+            native_output = (native.stdout or "") + "\n" + (native.stderr or "")
+            failed = re.search(
+                r"\b(fail(?:ed|ure)?|error|not found)\b", native_output, re.IGNORECASE
+            )
+            if native.returncode == 0 and not failed:
+                emit("SUCCESS", "Ant Legion opened through LDPlayer's native runapp command.")
+                return {
+                    "serial": serial, "package": "com.global.antgame",
+                    "launched": True, "launcher": "ldconsole",
+                }
+            emit(
+                "WARN",
+                "LDPlayer native runapp did not succeed; using ADB fallback: "
+                + native_output.strip()[:250],
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            emit("WARN", f"LDPlayer native runapp unavailable; using ADB fallback: {exc}")
+
+    emit("INFO", "Scanning installed Android packages for Ant Legion.")
+    package_output = run("shell", "pm", "list", "packages", command_timeout=15)
+    packages = sorted({
+        line.strip().split(":", 1)[1]
+        for line in package_output.splitlines()
+        if line.strip().startswith("package:") and ":" in line
+    })
+    candidates = [name for name in packages if "ant" in name.lower()]
+    preferred = "com.global.antgame"
+    package = preferred if preferred in packages else next(
+        (name for name in candidates if "game" in name.lower() or "antlegion" in name.lower()),
+        candidates[0] if len(candidates) == 1 else None,
+    )
+    if not package:
+        emit("ERROR", "Ant Legion package was not identified unambiguously; no app was opened.")
+        raise RuntimeError("Ant Legion package was not identified unambiguously on this emulator.")
+    emit("SUCCESS", f"Ant Legion package identified: {package}.")
+    emit("INFO", "Opening Ant Legion launcher activity through ADB.")
+    launched = run(
+        "shell", "monkey", "-p", package, "-c",
+        "android.intent.category.LAUNCHER", "1", command_timeout=20,
+    )
+    if "No activities found" in launched or "monkey aborted" in launched.lower():
+        emit("ERROR", f"Android could not launch {package}: {launched.strip()[:400]}")
+        raise RuntimeError("Android did not find a launchable Ant Legion activity.")
+    emit("SUCCESS", f"Ant Legion launch command accepted for {package}.")
+    return {"serial": serial, "package": package, "launched": True, "launcher": "adb"}
+
+
+def find_adb_for_bluestacks(player_path: str) -> str:
+    """Find BlueStacks' own HD-Adb.exe beside the player or in its Engine folder."""
+    player = Path(player_path)
+    candidates = [
+        player.parent / "HD-Adb.exe",
+        player.parent / "Engine" / "HD-Adb.exe",
+        player.parent.parent / "HD-Adb.exe",
+        player.parent.parent / "Engine" / "HD-Adb.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
+    found = _find_provider_executable("HD-Adb.exe", ("BlueStacks",))
+    if found:
+        return str(found.resolve())
+    raise FileNotFoundError("BlueStacks HD-Adb.exe was not found in the detected installation.")
+
+
+def resolve_tcp_adb_serial(
+    adb_path: str, port: int, timeout: int = 120
+) -> str:
+    """Connect to a configured localhost ADB port, then verify it in adb devices."""
+    adb = Path(adb_path)
+    if adb.name.casefold() not in {"adb.exe", "adb", "hd-adb.exe", "nox_adb.exe"} or not adb.is_file():
+        raise FileNotFoundError("The emulator's bundled ADB executable was not found.")
+    if not 1 <= int(port) <= 65535:
+        raise ValueError("A valid emulator ADB TCP port is required.")
+    serial = f"127.0.0.1:{int(port)}"
+    try:
+        run_hidden(
+            [str(adb), "connect", serial],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=8, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not connect to emulator ADB at {serial}: {exc}") from exc
+
+    deadline = time.monotonic() + max(1, min(int(timeout), 240))
+    while True:
+        output = _run([str(adb), "devices", "-l"], timeout=5)
+        records = parse_adb_devices(output, str(adb))
+        match = next(
+            (row for row in records
+             if row.get("endpoint") == serial and row.get("adb_state") == "device"),
+            None,
+        )
+        if match:
+            return serial
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Emulator ADB at {serial} did not appear as a ready device."
+            )
+        time.sleep(1)
+
+
+def _native_command(
+    argv: list[str], label: str, timeout: int = 30
+) -> subprocess.CompletedProcess:
+    try:
+        result = run_hidden(
+            argv, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"{label} timed out.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"{label} could not be started: {exc}") from exc
+    output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+    if result.returncode != 0 or re.search(
+        r"\b(fail(?:ed|ure)?|error|not found|invalid command)\b",
+        output, flags=re.IGNORECASE,
+    ):
+        raise RuntimeError(output[:350] or f"{label} returned exit code {result.returncode}.")
+    return result
+
+
+def launch_emulator_instance(
+    provider: str,
+    launcher_path: str,
+    emulator_index: int | None,
+    discovery_key: str,
+) -> None:
+    """Start one manager-owned emulator instance using that provider's native CLI."""
+    launcher = Path(launcher_path)
+    if not launcher.is_file():
+        raise FileNotFoundError(f"The {provider} launcher is missing: {launcher}")
+
+    normalized = str(provider or "").casefold()
+    if normalized == "ldplayer":
+        if launcher.name.casefold() not in {"ldconsole.exe", "dnconsole.exe"}:
+            raise ValueError("The selected executable is not an LDPlayer console.")
+        _native_command(
+            [str(launcher), "launch", "--index", str(int(emulator_index))],
+            "LDPlayer launch", timeout=60,
+        )
+        return
+
+    if normalized == "bluestacks":
+        instance_id = str(discovery_key).split(":", 1)[-1]
+        if not instance_id or instance_id == discovery_key:
+            raise ValueError("BlueStacks instance identity is missing from its discovery record.")
+        # HD-Player is a GUI process; Popen uses the same CREATE_NO_WINDOW +
+        # STARTF_USESHOWWINDOW/SW_HIDE helper to keep it from flashing a console.
+        popen_hidden(
+            [str(launcher), "--instance", instance_id],
+            cwd=str(launcher.parent), shell=False, close_fds=True,
+        )
+        return
+
+    if normalized == "memu":
+        if emulator_index is None:
+            raise ValueError("MEmu instance index is missing.")
+        _native_command(
+            [str(launcher), "start", "-i", str(int(emulator_index))],
+            "MEmu start", timeout=120,
+        )
+        return
+
+    if normalized == "nox":
+        if emulator_index is None:
+            raise ValueError("Nox instance index is missing.")
+        _native_command(
+            [str(launcher), "launch", f"-index:{int(emulator_index)}"],
+            "Nox launch", timeout=60,
+        )
+        return
+
+    raise ValueError(f"Unsupported emulator provider: {provider or 'unknown'}.")
+
+
+def _emit_event(log_event: Callable[[str, str], None] | None, level: str, message: str) -> None:
+    if log_event:
+        try:
+            log_event(level, message)
+        except Exception:
+            pass
+
+
+def launch_ant_legion_for_emulator(
+    provider: str,
+    launcher_path: str,
+    emulator_index: int | None,
+    discovery_key: str,
+    adb_status: str | None = None,
+    adb_port: int | None = None,
+    known_serial: str | None = None,
+    log_event: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Use the native app launcher for each managed provider and ADB for BlueStacks."""
+    normalized = str(provider or "").casefold()
+    launcher = Path(launcher_path)
+
+    if normalized == "ldplayer":
+        if adb_status == "disabled":
+            message = (
+                "ADB debugging is disabled. MonkeyBot is leaving the LDPlayer config untouched "
+                "and will try LDPlayer's native runapp command."
+            )
+            _emit_event(log_event, "WARN", message)
+            time.sleep(5)
+            result = _native_command(
+                [str(launcher), "runapp", "--index", str(int(emulator_index)),
+                 "--packagename", "com.global.antgame"],
+                "LDPlayer Ant Legion runapp", timeout=30,
+            )
+            _emit_event(log_event, "SUCCESS", "Ant Legion opened through LDPlayer native runapp.")
+            return {
+                "package": "com.global.antgame", "launched": True,
+                "launcher": "ldconsole", "adb_status": "disabled",
+            }
+
+        try:
+            adb_path = find_adb_for_console(str(launcher))
+            serial = resolve_ldplayer_adb_serial(
+                str(launcher), int(emulator_index), adb_path=adb_path,
+                known_serial=known_serial, timeout=30,
+            )
+            result = launch_ant_legion(
+                adb_path, serial, log_event=log_event,
+                console_path=str(launcher), emulator_index=int(emulator_index),
+            )
+            result["adb_status"] = "connected"
+            return result
+        except (FileNotFoundError, RuntimeError, TimeoutError, OSError, subprocess.TimeoutExpired) as exc:
+            message = (
+                "LDPlayer ADB is unavailable or not attached. MonkeyBot did not change the emulator config; "
+                "attempting the native Ant Legion launcher instead."
+            )
+            _emit_event(log_event, "WARN", f"{message} Detail: {str(exc)[:180]}")
+            time.sleep(5)
+            _native_command(
+                [str(launcher), "runapp", "--index", str(int(emulator_index)),
+                 "--packagename", "com.global.antgame"],
+                "LDPlayer Ant Legion native fallback", timeout=30,
+            )
+            _emit_event(log_event, "SUCCESS", "Ant Legion opened through LDPlayer native runapp fallback.")
+            return {
+                "package": "com.global.antgame", "launched": True,
+                "launcher": "ldconsole", "adb_status": "not_attached",
+            }
+
+    if normalized == "bluestacks":
+        if adb_status == "disabled":
+            note = (
+                "BlueStacks ADB access is disabled. Enable ADB in BlueStacks settings; "
+                "MonkeyBot did not edit bluestacks.conf."
+            )
+            _emit_event(log_event, "WARN", note)
+            raise RuntimeError(note)
+        if not adb_port:
+            raise RuntimeError(
+                "BlueStacks ADB port was not present in bluestacks.conf. "
+                "MonkeyBot did not change the file."
+            )
+        adb_path = find_adb_for_bluestacks(str(launcher))
+        serial = resolve_tcp_adb_serial(adb_path, int(adb_port), timeout=120)
+        _emit_event(log_event, "INFO", f"BlueStacks ADB connected on verified serial {serial}.")
+        result = launch_ant_legion(adb_path, serial, log_event=log_event)
+        result["adb_status"] = "connected"
+        return result
+
+    if normalized == "memu":
+        if emulator_index is None:
+            raise ValueError("MEmu instance index is missing.")
+        time.sleep(5)
+        _native_command(
+            [str(launcher), "-i", str(int(emulator_index)),
+             "startapp", "com.global.antgame"],
+            "MEmu Ant Legion startapp", timeout=40,
+        )
+        _emit_event(log_event, "SUCCESS", "Ant Legion opened through MEmu native startapp.")
+        return {
+            "package": "com.global.antgame", "launched": True, "launcher": "memuc",
+        }
+
+    if normalized == "nox":
+        if emulator_index is None:
+            raise ValueError("Nox instance index is missing.")
+        time.sleep(5)
+        _native_command(
+            [str(launcher), "runapp", f"-index:{int(emulator_index)}",
+             "-packagename:com.global.antgame"],
+            "Nox Ant Legion runapp", timeout=40,
+        )
+        _emit_event(log_event, "SUCCESS", "Ant Legion opened through Nox native runapp.")
+        return {
+            "package": "com.global.antgame", "launched": True, "launcher": "NoxConsole",
+        }
+
+    raise ValueError(f"Ant Legion auto-launch is not supported for provider {provider or 'unknown'}.")
+
+
+def find_adb_for_console(console_path: str) -> str:
+    """Find ADB bundled with the owning LDPlayer install before considering PATH."""
+    console = Path(console_path)
+    candidates = [
+        console.parent / "adb.exe",
+        console.parent / "adb" / "adb.exe",
+        console.parent.parent / "adb.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
+    path_adb = shutil.which("adb.exe") or shutil.which("adb")
+    if path_adb:
+        return str(Path(path_adb).resolve())
+    for candidate in _find_executables(("adb.exe",)):
+        if "ldplayer" in str(candidate).lower():
+            return str(candidate.resolve())
+    raise FileNotFoundError("ADB executable for this LDPlayer installation was not found.")
+
+
+def resolve_ldplayer_adb_port(
+    console_path: str, index: int, known_port: int | None = None
+) -> int:
+    """Compatibility wrapper returning the TCP port represented by a confirmed ADB serial."""
+    serial = resolve_ldplayer_adb_serial(console_path, index)
+    port = _adb_port_from_serial(serial)
+    if not port:
+        raise RuntimeError("The resolved LDPlayer ADB serial did not contain a valid port.")
+    return port
+
+
+def capture_ldplayer_screen(
+    adb_path: str, adb_serial: str | int, max_width: int = 480, timeout: int = 15
+) -> tuple[bytes, int, int]:
+    """Capture a PNG frame with the exact serial and return a width-limited JPEG."""
+    if isinstance(adb_serial, int):
+        serial = f"127.0.0.1:{int(adb_serial)}"
+    else:
+        serial = str(adb_serial).strip()
+    if not (
+        re.fullmatch(r"emulator-\d{4,5}", serial)
+        or re.fullmatch(r"127\.0\.0\.1:\d{1,5}", serial)
+    ):
+        raise ValueError("A verified ADB serial is required for screen capture.")
+
+    adb = Path(adb_path)
+    if adb.name.lower() not in {"adb.exe", "adb"} or not adb.is_file():
+        raise FileNotFoundError("A verified ADB executable is required for screen capture.")
+
+    try:
+        result = run_hidden(
+            [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("ADB screen capture timed out.") from exc
+    except OSError as exc:
+        raise RuntimeError("ADB could not execute the screen capture command.") from exc
+
+    png_bytes = result.stdout or b""
+    if result.returncode != 0 or not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raw_error = result.stderr or b""
+        detail = (
+            raw_error.decode("utf-8", errors="replace")
+            if isinstance(raw_error, bytes) else str(raw_error)
+        ).strip()
+        raise RuntimeError(detail[:300] or "ADB did not return a valid PNG screen frame.")
+
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(png_bytes)) as source:
+            source.load()
+            image = source.copy()
+        if image.width > max_width:
+            height = max(1, round(image.height * max_width / image.width))
+            image = image.resize((max_width, height), Image.Resampling.LANCZOS)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=78, optimize=True, progressive=True)
+        return output.getvalue(), image.width, image.height
+    except Exception as exc:
+        raise RuntimeError("ADB returned an unreadable screen image.") from exc

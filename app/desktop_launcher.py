@@ -1,0 +1,396 @@
+"""Native Windows desktop launcher for MonkeyBot Desktop."""
+from __future__ import annotations
+
+# pythonw.exe starts without console streams. Restore missing streams before
+# importing logging or Uvicorn so their default handlers can be initialized.
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _preferred_pythonw(root: Path) -> Path | None:
+    """Return the repository's preferred windowless venv interpreter."""
+    candidates = (
+        root / ".venv" / "Scripts" / "pythonw.exe",
+        root / "venv" / "Scripts" / "pythonw.exe",
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def _relaunch_with_preferred_pythonw(root: Path) -> bool:
+    """Re-exec through the local pythonw so imports always use the installed venv."""
+    if os.name != "nt":
+        return False
+    interpreter = _preferred_pythonw(root)
+    if interpreter is None:
+        return False
+    current = os.path.normcase(os.path.abspath(sys.executable))
+    preferred = os.path.normcase(str(interpreter.resolve()))
+    if current == preferred:
+        return False
+    subprocess.Popen(
+        [str(interpreter), "-m", "app.desktop_launcher"],
+        cwd=str(root),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        close_fds=True,
+    )
+    return True
+
+_LOG_DIR = Path(
+    os.environ.get("LOCALAPPDATA") or str(Path(__file__).resolve().parents[1])
+) / "MonkeyBot"
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
+_LOG_PATH = _LOG_DIR / "desktop-launcher.log"
+_WINDOWLESS_STDIO_LOG = None
+
+
+def _redirect_windowless_stdio(log_path: Path = _LOG_PATH) -> None:
+    """Send any missing windowless stdio streams to the desktop log."""
+    global _WINDOWLESS_STDIO_LOG
+    if sys.stdout is None or sys.stderr is None:
+        _WINDOWLESS_STDIO_LOG = open(
+            log_path, "a", encoding="utf-8", buffering=1
+        )
+        if sys.stdout is None:
+            sys.stdout = _WINDOWLESS_STDIO_LOG
+        if sys.stderr is None:
+            sys.stderr = _WINDOWLESS_STDIO_LOG
+
+
+_redirect_windowless_stdio(_LOG_PATH)
+
+import logging
+import secrets
+import shutil
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import quote
+
+from .process_utils import popen_hidden, run_hidden
+
+HOST = "127.0.0.1"
+PORT = 8000
+BASE_URL = f"http://{HOST}:{PORT}"
+_WINDOW_ICON_HANDLE = None
+
+
+def _quiet_flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _git_command(root: Path, *args: str, timeout: float) -> subprocess.CompletedProcess:
+    return run_hidden(
+        ["git", *args], cwd=str(root), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout, check=False,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        creationflags=_quiet_flags(),
+    )
+
+
+def _auto_update_repository(root: Path, timeout_seconds: float = 5.0) -> tuple[str, str]:
+    """Fast-forward from origin/main, falling back to the installed checkout offline."""
+    commit_hash = "unknown"
+    try:
+        current = _git_command(root, "rev-parse", "--short", "HEAD", timeout=0.75)
+        if current.returncode == 0 and current.stdout.strip():
+            commit_hash = current.stdout.strip()[:12]
+    except (OSError, subprocess.TimeoutExpired):
+        return commit_hash, "Offline · Cached"
+    try:
+        pull = _git_command(root, "pull", "--ff-only", "origin", "main", timeout=timeout_seconds)
+    except (OSError, subprocess.TimeoutExpired):
+        return commit_hash, "Offline · Cached"
+    if pull.returncode != 0:
+        return commit_hash, "Update Skipped · Cached"
+    try:
+        updated = _git_command(root, "rev-parse", "--short", "HEAD", timeout=0.75)
+        if updated.returncode == 0 and updated.stdout.strip():
+            commit_hash = updated.stdout.strip()[:12]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return commit_hash, "Up to Date"
+
+
+def _apply_windows_window_icon(icon_path: Path) -> None:
+    """Apply the .ico to both Win32 window icon slots after pywebview shows."""
+    global _WINDOW_ICON_HANDLE
+    if os.name != "nt" or not icon_path.is_file():
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        icon_handle = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x00000010 | 0x00000040)
+        if not icon_handle:
+            return
+        _WINDOW_ICON_HANDLE = icon_handle
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        current_pid = os.getpid()
+        def apply_to_window(hwnd, _lparam):
+            process_id = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+            if process_id.value == current_pid:
+                user32.SendMessageW(hwnd, 0x0080, 1, icon_handle)
+                user32.SendMessageW(hwnd, 0x0080, 0, icon_handle)
+                return False
+            return True
+        callback = enum_proc(apply_to_window)
+        user32.EnumWindows(callback, 0)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not apply the MonkeyBot Desktop window icon.")
+
+
+def repository_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def desktop_url(token: str) -> str:
+    """Keep the one-session bearer token in the URL fragment, never in HTTP requests."""
+    return f"{BASE_URL}/#monkey-bot-token={quote(token, safe='')}"
+
+
+def _configure_environment(root: Path) -> str:
+    data_dir = root / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["MONKEY_BOT_DB"] = os.environ.get(
+        "MONKEY_BOT_DB", str(data_dir / "monkey-bot.sqlite3")
+    )
+    os.environ["MONKEY_BOT_API_TOKEN"] = secrets.token_urlsafe(36)
+    os.environ["MONKEY_BOT_DESKTOP"] = "1"
+    os.environ["MONKEY_BOT_DIRECT_RUNTIME"] = "1"
+    os.environ.setdefault("MONKEY_BOT_AUTOMATION_SCHEDULER", "1")
+    return os.environ["MONKEY_BOT_API_TOKEN"]
+
+
+def _port_is_open() -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+        connection.settimeout(0.35)
+        return connection.connect_ex((HOST, PORT)) == 0
+
+
+def _wait_for_api(timeout_seconds: float = 25.0) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    health_url = f"{BASE_URL}/health"
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(health_url, timeout=1.5) as response:
+                if response.status == 200:
+                    return
+        except (OSError, urllib.error.URLError) as exc:
+            last_error = exc
+        time.sleep(0.25)
+    raise RuntimeError(f"Monkey Bot API did not become ready: {last_error or 'startup timeout'}")
+
+
+def _browser_commands(url: str) -> list[list[str]]:
+    commands: list[list[str]] = []
+    candidates = [
+        shutil.which("msedge.exe"),
+        shutil.which("msedge"),
+        str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"),
+        str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe"),
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Edge/Application/msedge.exe"),
+        shutil.which("chrome.exe"),
+        shutil.which("chrome"),
+        str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe"),
+        str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe"),
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe"),
+    ]
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if not path.is_file():
+            continue
+        normalized = str(path.resolve()).casefold()
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        profile_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MonkeyBot" / "DesktopBrowserProfile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        commands.append([
+            str(path), f"--app={url}", "--no-first-run",
+            f"--user-data-dir={profile_dir}",
+        ])
+    return commands
+
+
+def _show_error(message: str, log_path: Path) -> None:
+    full = f"{message}\n\nDetails: {log_path}"
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, full, "MonkeyBot Desktop", 0x10)
+    except Exception:
+        print(full, file=sys.stderr)
+
+
+class DesktopWindowApi:
+    """Small pywebview bridge for a custom frameless window chrome."""
+
+    @staticmethod
+    def _window():
+        import webview
+        windows = webview.windows
+        if not windows:
+            raise RuntimeError("The MonkeyBot Desktop window is not available.")
+        return windows[0]
+
+    def minimize(self) -> None:
+        self._window().minimize()
+
+    def toggle_maximize(self) -> None:
+        window = self._window()
+        if getattr(window, "maximized", False):
+            window.restore()
+        else:
+            window.maximize()
+
+    def close(self) -> None:
+        self._window().destroy()
+
+    def move_window(self, x: int, y: int) -> None:
+        self._window().move(int(x), int(y))
+
+
+def _launch_browser_fallback(url: str, root: Path) -> None:
+    """Launch an isolated Edge/Chrome app window and wait for its lifetime."""
+    browser = None
+    for command in _browser_commands(url):
+        try:
+            browser = popen_hidden(
+                command,
+                cwd=str(root),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_quiet_flags(),
+            )
+            break
+        except OSError:
+            continue
+    if browser is None:
+        raise RuntimeError(
+            "Neither pywebview nor Microsoft Edge/Google Chrome app mode is available."
+        )
+    browser.wait()
+
+
+def run_desktop() -> int:
+    root = repository_root()
+    root.mkdir(parents=True, exist_ok=True)
+    if _relaunch_with_preferred_pythonw(root):
+        return 0
+    os.chdir(root)
+    sys.path.insert(0, str(root))
+    log_path = _LOG_PATH
+    logging.basicConfig(
+        filename=log_path,
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        message = "MonkeyBot Desktop is a Windows-only desktop launcher."
+        _show_error(message, log_path)
+        return 2
+    if _port_is_open():
+        message = "Port 8000 is already in use. Close the other local Monkey Bot server, then start Desktop again."
+        logging.error(message)
+        _show_error(message, log_path)
+        return 3
+
+    commit_hash, update_status = _auto_update_repository(root, timeout_seconds=5.0)
+    os.environ["MONKEY_BOT_DESKTOP_COMMIT"] = commit_hash
+    os.environ["MONKEY_BOT_DESKTOP_UPDATE_STATUS"] = update_status
+    logging.info("Desktop startup update: %s · commit %s", update_status, commit_hash)
+
+    from app.desktop_icon import ensure_desktop_icons
+    ensure_desktop_icons(root)
+
+    token = _configure_environment(root)
+    app_url = desktop_url(token)
+
+    try:
+        import uvicorn
+        config = uvicorn.Config(
+            "app.main:app",
+            host=HOST,
+            port=PORT,
+            log_level="warning",
+            access_log=False,
+            reload=False,
+            log_config=None,
+        )
+        server = uvicorn.Server(config)
+        server_thread = threading.Thread(
+            target=server.run, name="monkey-bot-api", daemon=True
+        )
+        server_thread.start()
+        _wait_for_api()
+        logging.info("Local Monkey Bot API is ready at %s", BASE_URL)
+
+        try:
+            import webview
+        except Exception as exc:
+            logging.info("pywebview could not be initialized (%s); trying Edge/Chrome app mode.", exc)
+            webview = None
+
+        if webview is not None:
+            try:
+                logging.info("Starting native pywebview desktop window.")
+                icon_path = root / "assets" / "monkeybot.ico"
+                window = webview.create_window(
+                    "MonkeyBot Desktop",
+                    app_url,
+                    width=1360,
+                    height=840,
+                    min_size=(960, 640),
+                    resizable=True,
+                    fullscreen=False,
+                    background_color="#07090e",
+                    text_select=True,
+                    frameless=True,
+                    easy_drag=False,
+                    js_api=DesktopWindowApi(),
+                )
+                if os.name == "nt":
+                    window.events.shown += lambda: _apply_windows_window_icon(icon_path)
+                webview.start(debug=False)
+            except Exception:
+                logging.exception("pywebview failed; falling back to Edge/Chrome app mode.")
+                _launch_browser_fallback(app_url, root)
+        else:
+            logging.info("pywebview is unavailable; trying Microsoft Edge/Chrome app mode.")
+            _launch_browser_fallback(app_url, root)
+
+        server.should_exit = True
+        server_thread.join(timeout=8)
+        logging.info("MonkeyBot Desktop closed.")
+        return 0
+    except Exception as exc:
+        logging.exception("MonkeyBot Desktop failed to start.")
+        try:
+            server.should_exit = True  # type: ignore[possibly-undefined]
+        except Exception:
+            pass
+        _show_error(str(exc), log_path)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_desktop())

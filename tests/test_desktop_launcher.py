@@ -1,0 +1,213 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from subprocess import CompletedProcess, TimeoutExpired
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DesktopLauncherTemplateTests(unittest.TestCase):
+    def test_bat_launcher_updates_or_clones_main_and_runs_powershell(self):
+        launcher = (ROOT / "Launch-Monkey-Bot.bat").read_text(encoding="utf-8")
+        self.assertIn("https://github.com/AntonioRose-design/monkey-bot.git", launcher)
+        self.assertIn("%USERPROFILE%\\monkey-bot", launcher)
+        self.assertIn('git -C "%BOT_DIR%" pull --ff-only origin main', launcher)
+        self.assertIn('git clone "%REPO_URL%" "%BOT_DIR%"', launcher)
+        self.assertIn(
+            'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%START_SCRIPT%"',
+            launcher,
+        )
+        self.assertIn("start_monkey_tunnel.ps1", launcher)
+        self.assertNotIn("monkey_token=", launcher)
+        self.assertNotIn("Bearer ", launcher)
+
+    def test_tunnel_script_bootstraps_venv_dependencies_and_cloudflared(self):
+        script = (ROOT / "scripts" / "start_monkey_tunnel.ps1").read_text(encoding="utf-8")
+        self.assertIn("requirements-dev.txt", script)
+        self.assertIn("-m venv", script)
+        self.assertIn("Python.Python.3.11", script)
+        self.assertIn("Cloudflare.cloudflared", script)
+        self.assertIn("$env:Path = @($machinePath, $userPath, $env:Path) -join ';'", script)
+        self.assertLess(script.index("$env:Path = @($machinePath, $userPath, $env:Path) -join ';'"),
+                        script.index("$cloudflaredCommand = Get-Command cloudflared"))
+        self.assertIn("-1978335189", script)
+        self.assertIn(r"\b429\b", script)
+        self.assertIn("npx.cmd", script)
+        self.assertIn("'localtunnel','--port','8000'", script)
+        self.assertIn(".loca\\.lt", script)
+        self.assertIn("ExecutionPolicy Bypass", (ROOT / "Launch-Monkey-Bot.bat").read_text(encoding="utf-8"))
+
+    def test_native_desktop_launcher_opens_local_loopback_only_and_keeps_token_in_fragment(self):
+        from app.desktop_launcher import BASE_URL, HOST, PORT, desktop_url
+
+        self.assertEqual(HOST, "127.0.0.1")
+        self.assertEqual(PORT, 8000)
+        self.assertEqual(BASE_URL, "http://127.0.0.1:8000")
+        url = desktop_url("test-token+/")
+        self.assertTrue(url.startswith(BASE_URL + "/#monkey-bot-token="))
+        self.assertNotIn("test-token", url.split("#", 1)[0])
+        self.assertIn("test-token%2B%2F", url)
+
+
+    def test_startup_auto_update_reports_new_short_commit_and_runs_ff_only_pull(self):
+        import app.desktop_launcher as launcher
+
+        completed = [
+            CompletedProcess(["git", "rev-parse", "--short", "HEAD"], 0, "abc1234", ""),
+            CompletedProcess(["git", "pull", "--ff-only", "origin", "main"], 0, "Already up to date.", ""),
+            CompletedProcess(["git", "rev-parse", "--short", "HEAD"], 0, "def5678", ""),
+        ]
+        with patch("app.desktop_launcher.run_hidden", side_effect=completed) as run:
+            commit_hash, update_status = launcher._auto_update_repository(Path("repo"))
+
+        self.assertEqual(commit_hash, "def5678")
+        self.assertEqual(update_status, "Up to Date")
+        self.assertEqual(run.call_args_list[1].args[0], ["git", "pull", "--ff-only", "origin", "main"])
+        self.assertEqual(run.call_args_list[1].kwargs["timeout"], 5)
+        self.assertIn("creationflags", run.call_args_list[1].kwargs)
+
+    def test_startup_auto_update_falls_back_to_cached_commit_when_offline(self):
+        import app.desktop_launcher as launcher
+
+        with patch("app.desktop_launcher.run_hidden", side_effect=[
+            CompletedProcess(["git", "rev-parse", "--short", "HEAD"], 0, "abc1234", ""),
+            TimeoutExpired(["git", "pull"], 5),
+        ]) as run:
+            commit_hash, update_status = launcher._auto_update_repository(Path("repo"))
+
+        self.assertEqual(commit_hash, "abc1234")
+        self.assertEqual(update_status, "Offline · Cached")
+        self.assertEqual(run.call_args_list[1].kwargs["timeout"], 5)
+
+    def test_pythonw_missing_stdio_redirects_to_line_buffered_log_before_logging(self):
+        import app.desktop_launcher as launcher
+
+        source = (ROOT / "app" / "desktop_launcher.py").read_text(encoding="utf-8")
+        self.assertLess(
+            source.index("_redirect_windowless_stdio(_LOG_PATH)"),
+            source.index("import logging"),
+        )
+        self.assertIn("log_config=None", source)
+
+        original_log_stream = launcher._WINDOWLESS_STDIO_LOG
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "desktop-launcher.log"
+            redirected_stream = None
+            try:
+                with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+                    launcher._WINDOWLESS_STDIO_LOG = None
+                    launcher._redirect_windowless_stdio(log_path)
+                    redirected_stream = launcher._WINDOWLESS_STDIO_LOG
+                    self.assertIs(sys.stdout, redirected_stream)
+                    self.assertIs(sys.stderr, redirected_stream)
+                    self.assertTrue(redirected_stream.line_buffering)
+                    sys.stdout.write("pythonw-safe startup\n")
+
+                self.assertEqual(
+                    log_path.read_text(encoding="utf-8"),
+                    "pythonw-safe startup\n",
+                )
+            finally:
+                if redirected_stream is not None:
+                    redirected_stream.close()
+                launcher._WINDOWLESS_STDIO_LOG = original_log_stream
+
+    def test_desktop_installers_and_three_column_solar_banana_ui_are_present(self):
+        desktop = (ROOT / "MonkeyBot-Desktop.bat").read_text(encoding="utf-8")
+        shortcut = (ROOT / "Create-MonkeyBot-Desktop-Shortcut.bat").read_text(encoding="utf-8")
+        shortcut_script = (ROOT / "scripts" / "create_desktop_shortcut.ps1").read_text(encoding="utf-8")
+        requirements = (ROOT / "requirements-desktop.txt").read_text(encoding="utf-8")
+        html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        launcher = (ROOT / "app" / "desktop_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("requirements-desktop.txt", desktop)
+        self.assertIn("pythonw.exe", desktop)
+        self.assertIn("create_desktop_shortcut.ps1", shortcut)
+        self.assertIn("MonkeyBot Desktop.lnk", shortcut_script)
+        self.assertIn("pywebview", requirements)
+        self.assertIn("pytesseract", requirements)
+        self.assertIn("frameless=True", launcher)
+        self.assertIn("resizable=True", launcher)
+        self.assertIn("fullscreen=False", launcher)
+        self.assertIn("width=1360", launcher)
+        self.assertIn("height=840", launcher)
+        self.assertIn("min_size=(960, 640)", launcher)
+        self.assertIn("TargetPath = $PythonwPath", shortcut_script)
+        self.assertIn("Arguments = '-m app.desktop_launcher'", shortcut_script)
+        self.assertIn(".venv\\Scripts\\pythonw.exe", shortcut_script)
+        self.assertIn("venv\\Scripts\\pythonw.exe", shortcut_script)
+        self.assertIn("PYTHONW_EXE", shortcut)
+        self.assertIn("_apply_windows_window_icon", launcher)
+        self.assertIn("monkeybot.ico", launcher)
+        self.assertIn("ensure_desktop_icons", launcher)
+        icon_generator = (ROOT / "app" / "desktop_icon.py").read_text(encoding="utf-8")
+        self.assertIn("PIL", icon_generator)
+        self.assertIn("monkeybot.ico", shortcut)
+        self.assertIn("Up to Date", html)
+        self.assertIn("/api/desktop/build", html)
+        self.assertIn("scrollHeight-logPanel.scrollTop-logPanel.clientHeight)<48", html)
+        self.assertIn("AUTO-SCROLL", html)
+        self.assertIn("/favicon.png", html)
+        self.assertIn("monkeybot.ico", shortcut_script)
+        self.assertIn("--app=", launcher)
+        self.assertIn("grid-template-columns:minmax(260px,310px) minmax(490px,1fr) minmax(330px,410px)", html)
+        self.assertIn("#facc15", html)
+        self.assertIn("#07090e", html)
+        self.assertIn("Auto-Capture & Learn Screens", html)
+        self.assertIn("Clean Duplicates / Reset Library", html)
+        self.assertIn("/api/harvest/image?path=", html)
+        self.assertIn("/api/harvester/cleanup", html)
+        self.assertIn("setInterval(function(){refreshScreen()},1500)", html)
+        self.assertIn("api('/api/logs'", html)
+        self.assertNotIn("#00ff00", html.lower())
+        self.assertNotIn("#008000", html.lower())
+
+    def test_desktop_shortcut_prefers_dot_venv_pythonw_then_falls_back_to_venv(self):
+        from app.desktop_launcher import _preferred_pythonw
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            legacy = root / "venv" / "Scripts" / "pythonw.exe"
+            preferred = root / ".venv" / "Scripts" / "pythonw.exe"
+            legacy.parent.mkdir(parents=True)
+            preferred.parent.mkdir(parents=True)
+            legacy.touch()
+            preferred.touch()
+
+            self.assertEqual(_preferred_pythonw(root), preferred)
+            preferred.unlink()
+            self.assertEqual(_preferred_pythonw(root), legacy)
+            legacy.unlink()
+            self.assertIsNone(_preferred_pythonw(root))
+
+    def test_pillow_icon_generator_creates_multisize_ico_and_page_favicon(self):
+        from app.desktop_icon import ensure_desktop_icons
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as folder:
+            ico_path, png_path, favicon_path = ensure_desktop_icons(Path(folder))
+            self.assertTrue(ico_path.is_file())
+            self.assertTrue(png_path.is_file())
+            self.assertTrue(favicon_path.is_file())
+            with Image.open(ico_path) as icon:
+                self.assertEqual(icon.format, "ICO")
+                self.assertTrue({(16, 16), (32, 32), (48, 48), (64, 64)}.issubset(icon.ico.sizes()))
+            with Image.open(png_path) as image:
+                self.assertEqual(image.size, (256, 256))
+            with Image.open(favicon_path) as image:
+                self.assertEqual(image.size, (256, 256))
+
+    def test_log_api_and_event_contract_are_documented(self):
+        docs = (ROOT / "docs" / "execution-log-events.md").read_text(encoding="utf-8")
+        self.assertIn("GET /api/logs", docs)
+        self.assertIn("DELETE /api/logs", docs)
+        self.assertIn("POST /api/logs", docs)
+        self.assertIn("Popup Dismissal", docs)
+        self.assertIn("Template Matching", docs)
+        self.assertIn("OCR Preflight", docs)
+
+
+if __name__ == "__main__":
+    unittest.main()
