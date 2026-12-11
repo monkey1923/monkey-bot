@@ -105,3 +105,23 @@ class AndroidDeviceController:
             re.search(r"\bcom\.global\.antgame/", line) is not None
             for line in resumed
         )
+
+    def ant_legion_process_running(self, instance_id: str) -> bool:
+        """Check the main game process; absence alone does not prove a crash."""
+        result = self._run(instance_id, "shell", "ps", "-A")
+        if not isinstance(result, str) or not result.strip():
+            raise RuntimeError("Android process listing unavailable")
+        lines = result.splitlines()
+        if not lines or "PID" not in lines[0].split():
+            raise RuntimeError("Unrecognized Android process listing")
+        return any(line.split()[-1:] == ["com.global.antgame"]
+                   for line in lines[1:])
+
+    def recover_ant_legion(self, instance_id: str) -> str:
+        """Request recovery only if the game process is absent; never wipe data."""
+        if not self.ant_legion_installed(instance_id):
+            return "game_missing"
+        if self.ant_legion_process_running(instance_id):
+            return "process_running"
+        self.launch_ant_legion(instance_id)
+        return "recovery_requested"
