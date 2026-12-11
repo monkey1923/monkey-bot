@@ -6,6 +6,7 @@ It deliberately contains no game-specific coordinates or quest logic.
 from __future__ import annotations
 
 import struct
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
@@ -127,3 +128,10 @@ class AndroidAutomationSession:
                    round(y1 * (capture.height - 1)),
                    round(x2 * (capture.width - 1)),
                    round(y2 * (capture.height - 1)), duration_ms)
+
+    def capture_if_changed(self, instance_id: str,
+                           previous_digest: str | None = None) -> tuple[str, ScreenCapture | None]:
+        """Return a frame only when its PNG content differs from the client's last frame."""
+        capture = self.capture(instance_id)
+        digest = hashlib.sha256(capture.png).hexdigest()
+        return digest, None if digest == previous_digest else capture
