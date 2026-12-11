@@ -104,3 +104,17 @@ class AvdRegistry:
                 "SELECT instance_id,avd_name,assigned_at FROM instance_avd_assignments ORDER BY instance_id"
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def require_assignment(self, instance_id: str, avd_name: str) -> None:
+        """Fail closed if a requested guest does not belong to this instance."""
+        if not instance_id.strip() or not avd_name.strip():
+            raise ValueError("Instance and AVD identifiers are required")
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT a.avd_name FROM instance_avd_assignments a "
+                "LEFT JOIN retired_avds r ON a.avd_name=r.avd_name "
+                "WHERE a.instance_id=? AND r.avd_name IS NULL",
+                (instance_id,),
+            ).fetchone()
+            if row is None or row["avd_name"] != avd_name:
+                raise RuntimeError("Android profile ownership could not be verified")
