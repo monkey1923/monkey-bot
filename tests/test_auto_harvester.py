@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 import tempfile
 import unittest
 from io import BytesIO
@@ -9,8 +11,8 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from app.auto_harvester import (
-    AutoHarvester, _Worker, _fingerprint, _hamming_distance,
-    canonical_button_label,
+    AutoHarvester, SCREEN_DEDUP_HAMMING_DISTANCE, OCR_TRIGGER_HAMMING_DISTANCE, SCREEN_DEDUP_OCR_WINDOW_SECONDS,
+    _Worker, _fingerprint, _hamming_distance, canonical_button_label,
 )
 
 
@@ -32,6 +34,31 @@ def patterned_png(reverse=False):
 
 
 class AutoHarvesterTests(unittest.TestCase):
+    def test_harvester_imports_the_global_process_hook_after_future_annotations(self):
+        source = (Path(__file__).resolve().parents[1] / "app" / "auto_harvester.py").read_text(encoding="utf-8")
+        self.assertLess(source.index("from __future__ import annotations"), source.index("import app.process_utils"))
+
+    def test_colony_screen_deduplication_uses_requested_thresholds(self):
+        self.assertEqual(SCREEN_DEDUP_HAMMING_DISTANCE, 24)
+        self.assertEqual(SCREEN_DEDUP_OCR_WINDOW_SECONDS, 20.0)
+
+    def test_ocr_is_only_retriggered_for_hash_shift_over_12_or_forced_active_work(self):
+        self.assertEqual(OCR_TRIGGER_HAMMING_DISTANCE,12)
+        with tempfile.TemporaryDirectory() as folder:
+            harvester=AutoHarvester(Path(folder))
+            worker=_Worker("instance-active","adb.exe",5555,2.0)
+            harvester._workers[worker.instance_id]=worker
+            labels=["Claim"]
+            def regions(_image):
+                return ([{"label":labels[0],"left":300,"top":180,"width":70,"height":30,"confidence":95.0}],"available")
+            harvester._ocr_regions=regions
+            first=harvester._process_frame(worker.instance_id,png_bytes(),force_ocr=True)
+            self.assertIsNotNone(first)
+            labels[0]="Close X"
+            second=harvester._process_frame(worker.instance_id,png_bytes(),force_ocr=True)
+            self.assertIsNotNone(second)
+            self.assertEqual(second["buttons"][0]["label"],"Close X")
+
     def test_canonical_button_labels_match_only_supported_game_actions(self):
         expected = {
             "Free": "Free",
@@ -50,7 +77,50 @@ class AutoHarvesterTests(unittest.TestCase):
         for raw, label in expected.items():
             with self.subTest(raw=raw):
                 self.assertEqual(canonical_button_label(raw), label)
-        self.assertIsNone(canonical_button_label("Building"))
+        self.assertEqual(canonical_button_label("Building"), "Building")
+        self.assertEqual(canonical_button_label("Go"), "Go")
+
+    def test_ocr_allowlist_contains_exact_hud_monetization_alliance_and_event_labels(self):
+        expected = (
+            "Specialized Ant", "Quests", "More", "Build (0/1)", "Research (0/1)",
+            "Mantis Cave", "Repel Invaders", "Daily Quest", "Alliance Territory",
+            "Gift Level", "Alliance War", "Alliance Tech", "Alliance Treasury",
+            "Alliance Member", "Alliance Shop", "Alliance Mail", "Alliance Help",
+            "Weekly Discount", "Speed ↑", "Stock", "Rank Reward",
+            "Daily Challenge", "Daily Reward", "Regular Events", "Holiday Events",
+            "Upcoming Events", "Event Center", "Specialized Ant Operation",
+            "Global Ace Ant", "Elite Tournament", "Break Through", "Garden Mayhem",
+            "Jester's Showtime", "Advent Calendar Gift Box", "Lucky Carnival",
+            "Aggression", "Gala Shop", "Hostile", "Irrelevant", "Symbiotic", "OK",
+        )
+        for label in expected:
+            with self.subTest(label=label):
+                self.assertEqual(canonical_button_label(label), label)
+        for label in ("First Top-up", "Timed Top-Up", "1st Top-up Rebate", "Gene Weekly Pass", "$4.99"):
+            with self.subTest(blocked=label):
+                self.assertEqual(canonical_button_label(label), "Spend Block")
+        self.assertEqual(canonical_button_label("Buy box x1"), "Buy Box")
+
+    def test_ocr_allowlist_contains_exact_alliance_coin_items_and_prices(self):
+        self.assertEqual(canonical_button_label("T1 Gear Upgrade Material"), "T1 Gear Upgrade Material")
+        self.assertEqual(canonical_button_label("5-min Speed ↑"), "5-min Speed ↑")
+        self.assertEqual(canonical_button_label("1,000"), "1,000")
+        self.assertEqual(canonical_button_label("2,400"), "2,400")
+
+    def test_ocr_allowlist_contains_all_nest_buildings_arena_modes_and_daily_quest_rows(self):
+        from app.auto_explorer import BUILDING_EXPLORATION_TARGETS, DAILY_QUEST_TASKS, ARENA_MODES
+
+        for label in BUILDING_EXPLORATION_TARGETS:
+            with self.subTest(building=label):
+                self.assertEqual(canonical_button_label(label), label)
+        for label in (*ARENA_MODES, "Exchange Shop", "Daily Quest"):
+            with self.subTest(label=label):
+                self.assertEqual(canonical_button_label(label), label)
+        for task in DAILY_QUEST_TASKS:
+            with self.subTest(task=task["label"]):
+                self.assertEqual(canonical_button_label(task["label"]), task["label"])
+        self.assertEqual(canonical_button_label("30"), "Milestone 30")
+        self.assertEqual(canonical_button_label("Buy box x1"), "Buy Box")
 
     def test_changed_screen_is_saved_and_ocr_button_is_cropped_once(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -132,6 +202,100 @@ class AutoHarvesterTests(unittest.TestCase):
             self.assertIsNone(duplicate)
             self.assertEqual(len(list(restarted_harvester.screens_dir.glob("*.png"))), 1)
 
+    def test_fingerprint_ignores_animated_particles_and_event_timer_borders(self):
+        base = Image.new("RGB", (960, 540), (25, 32, 40))
+        ImageDraw.Draw(base).rectangle((260, 170, 700, 380), fill=(130, 145, 155))
+        changed = base.copy()
+        draw = ImageDraw.Draw(changed)
+        draw.rectangle((0, 0, 140, 90), fill=(250, 210, 30))
+        draw.rectangle((820, 0, 959, 110), fill=(240, 50, 50))
+        draw.ellipse((420, 240, 454, 274), fill=(255, 255, 255))
+        self.assertLessEqual(
+            _hamming_distance(_fingerprint(base), _fingerprint(changed)), 24,
+        )
+
+    def test_runtime_dedup_uses_twenty_four_bit_hamming_tolerance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            harvester = AutoHarvester(Path(folder))
+            with patch("app.auto_harvester._fingerprint", side_effect=[
+                "0000000000000000", "00000000000fffff",
+            ]), patch.object(harvester, "_ocr_regions", return_value=([], "available")):
+                first = harvester._process_frame("slot", png_bytes())
+                second = harvester._process_frame("slot", png_bytes(color=(40, 50, 60)))
+            self.assertIsNotNone(first)
+            self.assertIsNone(second)
+            self.assertEqual(harvester.gallery()["screen_count"], 1)
+
+    def test_identical_ocr_label_sets_deduplicate_frames_within_twenty_seconds(self):
+        region = {
+            "label": "Food", "left": 100, "top": 80,
+            "width": 48, "height": 24, "confidence": 95.0,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            harvester = AutoHarvester(Path(folder))
+            with patch("app.auto_harvester._fingerprint", side_effect=[
+                "0000000000000000", "ffffffffffffffff",
+            ]), patch.object(harvester, "_ocr_regions",
+                             return_value=([region], "available")), patch(
+                "app.auto_harvester.time.time", side_effect=[100.0, 119.9],
+            ):
+                first = harvester._process_frame("slot", png_bytes())
+                second = harvester._process_frame("slot", png_bytes(color=(70, 80, 90)))
+            self.assertIsNotNone(first)
+            self.assertIsNone(second)
+            self.assertEqual(harvester.gallery()["screen_count"], 1)
+
+    def test_identical_ocr_label_sets_are_allowed_after_twenty_seconds(self):
+        region = {
+            "label": "Food", "left": 100, "top": 80,
+            "width": 48, "height": 24, "confidence": 95.0,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            harvester = AutoHarvester(Path(folder))
+            with patch("app.auto_harvester._fingerprint", side_effect=[
+                "0000000000000000", "ffffffffffffffff",
+            ]), patch.object(harvester, "_ocr_regions",
+                             return_value=([region], "available")), patch(
+                "app.auto_harvester.time.time", side_effect=[100.0, 120.1],
+            ):
+                first = harvester._process_frame("slot", png_bytes())
+                second = harvester._process_frame("slot", png_bytes(color=(70, 80, 90)))
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            self.assertEqual(harvester.gallery()["screen_count"], 2)
+
+    def test_startup_cleanup_deduplicates_same_ocr_labels_within_twenty_seconds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            screens = root / "screens"
+            buttons = root / "buttons"
+            screens.mkdir(parents=True)
+            buttons.mkdir(parents=True)
+            first_bytes = patterned_png()
+            second_bytes = patterned_png(reverse=True)
+            with Image.open(BytesIO(first_bytes)) as image:
+                first_hash = _fingerprint(image)
+            with Image.open(BytesIO(second_bytes)) as image:
+                second_hash = _fingerprint(image)
+            self.assertGreater(_hamming_distance(first_hash, second_hash), 24)
+
+            for name, data, captured in (
+                ("older", first_bytes, "2026-12-11T10:00:00+00:00"),
+                ("newer", second_bytes, "2026-12-11T10:00:19+00:00"),
+            ):
+                (screens / (name + ".png")).write_bytes(data)
+                (screens / (name + ".json")).write_text(json.dumps({
+                    "instance_id": name,
+                    "captured_at": captured,
+                    "screen_file": name + ".png",
+                    "ocr_label_set": ["food", "help"],
+                    "buttons": [],
+                }), encoding="utf-8")
+
+            harvester = AutoHarvester(root)
+            self.assertEqual([path.name for path in screens.glob("*.png")], ["newer.png"])
+            self.assertEqual(harvester.gallery()["screen_count"], 1)
+
     def test_button_templates_are_unique_by_normalized_label_and_screen_bucket(self):
         with tempfile.TemporaryDirectory() as folder:
             harvester = AutoHarvester(Path(folder))
@@ -167,6 +331,63 @@ class AutoHarvesterTests(unittest.TestCase):
             self.assertFalse(tapped)
             run.assert_not_called()
 
+    def test_exploration_can_tap_safe_target_despite_remote_hud_diamond_and_event_badges(self):
+        with tempfile.TemporaryDirectory() as folder:
+            harvester = AutoHarvester(Path(folder))
+            image = Image.new("RGB", (960, 540), (20, 20, 20))
+            regions = [
+                {"label": "Snail", "left": 100, "top": 220, "width": 60, "height": 30, "confidence": 95.0},
+                {"label": "Go", "left": 700, "top": 220, "width": 60, "height": 30, "confidence": 95.0},
+                {"label": "Diamond", "left": 820, "top": 12, "width": 62, "height": 22, "confidence": 98.0},
+                {"label": "Top-up", "left": 870, "top": 120, "width": 65, "height": 24, "confidence": 95.0},
+            ]
+            completed = CompletedProcess(["adb"], 0, stdout="", stderr="")
+            with patch("app.auto_harvester.random.randint", return_value=0), patch(
+                "app.auto_harvester.run_hidden", return_value=completed,
+            ) as run:
+                tapped = harvester._tap_explore_target(
+                    "adb.exe", "127.0.0.1:5555", image, regions, "Snail",
+                )
+            self.assertTrue(tapped)
+            run.assert_called_once()
+
+    def test_ocr_scan_upscales_grayscales_autocontrasts_sharpens_and_restores_coordinates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            harvester = AutoHarvester(Path(folder))
+            image = Image.new("RGB", (200, 100), (90, 100, 110))
+            fake = type(sys)("pytesseract")
+            fake.pytesseract = type("TesseractConfig", (), {"tesseract_cmd": None})()
+            fake.Output = type("Output", (), {"DICT": "dict"})()
+            observed = {}
+
+            def image_to_data(processed, **kwargs):
+                observed["mode"] = processed.mode
+                observed["size"] = processed.size
+                observed["config"] = kwargs.get("config")
+                return {
+                    "text": ["Alliance"],
+                    "conf": ["96"],
+                    "left": [100], "top": [80], "width": [50], "height": [36],
+                    "block_num": [1], "par_num": [1], "line_num": [1],
+                }
+
+            fake.image_to_data = image_to_data
+            with patch.dict(sys.modules, {"pytesseract": fake}), patch.object(
+                harvester, "_tesseract_command", return_value="tesseract",
+            ):
+                regions, full_text, status = harvester._ocr_scan(image)
+
+            self.assertEqual(status, "available")
+            self.assertEqual(full_text, "Alliance")
+            self.assertEqual(observed, {
+                "mode": "L", "size": (400, 200), "config": "--psm 11",
+            })
+            self.assertEqual(
+                regions,
+                [{"label": "Alliance", "left": 50, "top": 40,
+                  "width": 25, "height": 18, "confidence": 96.0}],
+            )
+
     def test_exploration_skips_low_confidence_ocr_targets(self):
         with tempfile.TemporaryDirectory() as folder:
             harvester = AutoHarvester(Path(folder))
@@ -187,6 +408,7 @@ class AutoHarvesterTests(unittest.TestCase):
             image = Image.new("RGB", (960, 540), (20, 20, 20))
             regions = [
                 {"label": "Snail", "left": 400, "top": 220, "width": 60, "height": 30, "confidence": 95.0},
+                {"label": "Go", "left": 700, "top": 220, "width": 60, "height": 30, "confidence": 95.0},
                 {"label": "Diamond", "left": 820, "top": 20, "width": 60, "height": 24, "confidence": 98.0},
             ]
             completed = CompletedProcess(["adb"], 0, stdout="", stderr="")
@@ -204,7 +426,7 @@ class AutoHarvesterTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertEqual(
                 run.call_args.args[0],
-                ["adb.exe", "-s", "127.0.0.1:5555", "shell", "input", "tap", "434", "239"],
+                ["adb.exe", "-s", "127.0.0.1:5555", "shell", "input", "tap", "734", "239"],
             )
 
     def test_exploration_swipe_refuses_a_paid_action_corridor(self):
@@ -291,6 +513,11 @@ class AutoHarvesterTests(unittest.TestCase):
             (screens / "second.png").write_bytes(second_bytes)
             (buttons / "food.png").write_bytes(png_bytes(size=(40, 20)))
             (buttons / "snail.png").write_bytes(png_bytes(size=(40, 20), color=(90, 80, 70)))
+            # Ensure the newest layout is deterministic on Windows filesystems, where
+            # adjacent writes may receive identical timestamp resolution.
+            os.utime(screens / "first.png", (100, 100))
+            os.utime(screens / "second.png", (200, 200))
+
             (screens / "second.json").write_text(json.dumps({
                 "instance_id": "second", "captured_at": "2026-12-11T10:00:00+00:00",
                 "screen_file": "second.png",

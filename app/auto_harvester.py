@@ -1,6 +1,8 @@
 """Automatic ADB screen harvesting and optional OCR button-template extraction."""
 from __future__ import annotations
 
+import app.process_utils  # noqa: F401  # Install the Windows-wide silent Popen hook before Tesseract imports.
+
 import hashlib
 import json
 import os
@@ -15,13 +17,42 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 from .database import database_path
 from .emulator_scanner import (
     _adb_port_from_serial, find_adb_for_console, resolve_ldplayer_adb_serial,
 )
 from .execution_logs import record_execution_log
+from .auto_explorer import (
+    ALLIANCE_HUB_TARGETS,
+    ALLIANCE_SHOP_TABS,
+    ARENA_EXCHANGE_SHOP,
+    ARENA_MODES,
+    ARENA_RANK_TABS,
+    BUILDING_EXPLORATION_TARGETS,
+    COLONY_DRAWER_TARGETS,
+    DAILY_QUEST_MILESTONES,
+    DAILY_QUEST_TASKS,
+    DRAWER_OPENERS,
+    EVENT_CENTER_NAMES,
+    EVENT_CENTER_TABS,
+    EXPLORE_TARGETS,
+    EXPLORATION_PATHS,
+    RETURN_LABELS,
+    SAFE_NEST_HUD_TARGETS,
+    UNSAFE_EXPLORATION_LABELS,
+    anchor_to_pixel,
+    building_drawer_visible,
+    building_go_region,
+    has_centered_monetization_modal,
+    has_local_spend_hazard,
+    has_red_notification_badge,
+    is_monetization_blocked,
+    normalize_label,
+    normalized_anchor,
+    safe_ocr_region,
+)
 from .process_utils import run_hidden
 
 CLICKABLE_LABELS = {
@@ -48,8 +79,12 @@ CLICKABLE_LABELS = {
     "worldmap": "World Map",
     "queen": "Queen",
     "hatchery": "Hatchery",
+    "go": "Go",
+    "building": "Building",
+    "construction": "Construction",
+    "queue": "Queue",
+    "evolutioncave": "Evolution Cave",
     "healingpool": "Healing Pool",
-    "barracks": "Barracks",
     "daisy": "Daisy",
     "food": "Food",
     "leaf": "Leaf",
@@ -83,26 +118,128 @@ CLICKABLE_LABELS = {
 }
 CLICKABLE_LABELS.update({f"t{level}": f"T{level}" for level in range(1, 15)})
 
+# Exact controls from the user-supplied live-game map.
+EXACT_UI_LABELS = (
+    *SAFE_NEST_HUD_TARGETS,
+    *COLONY_DRAWER_TARGETS,
+    *ALLIANCE_HUB_TARGETS,
+    *ALLIANCE_SHOP_TABS,
+    *ARENA_RANK_TABS,
+    *EVENT_CENTER_TABS,
+    *EVENT_CENTER_NAMES,
+    "Event Center", "Quiz", "Hostile", "Irrelevant", "Symbiotic",
+    "OK", "Checkbox", "Daily Reward", "Daily Challenge",
+    "T1 Gear Upgrade Material", "5-min Speed ↑",
+)
+for _label in EXACT_UI_LABELS:
+    CLICKABLE_LABELS[normalize_label(_label)] = _label
+CLICKABLE_LABELS.update({
+    "specializedant": "Specialized Ant",
+    "quests": "Quests",
+    "build01": "Build (0/1)",
+    "research01": "Research (0/1)",
+    "speed": "Speed ↑",
+    "speedup": "Speed ↑",
+    "rankreward": "Rank Reward",
+    "dailychallenge": "Daily Challenge",
+    "dailyreward": "Daily Reward",
+    "firsttopup": "Spend Block",
+    "timedtopup": "Spend Block",
+    "1sttopuprebate": "Spend Block",
+    "genepass": "Spend Block",
+    "buyboxx1": "Spend Block",
+    "499": "Spend Block",
+    "1000": "1,000",
+    "2400": "2,400",
+})
+
+
+# Canonical OCR names are sourced from the shared game-structure catalog.
+for _building_name in BUILDING_EXPLORATION_TARGETS:
+    CLICKABLE_LABELS[normalize_label(_building_name)] = _building_name
+
+for _arena_label in (*ARENA_MODES, ARENA_EXCHANGE_SHOP):
+    CLICKABLE_LABELS[normalize_label(_arena_label)] = _arena_label
+
+for _task in DAILY_QUEST_TASKS:
+    for _task_alias in _task["aliases"]:
+        CLICKABLE_LABELS[normalize_label(_task_alias)] = _task["label"]
+
+CLICKABLE_LABELS.update({
+    "dailyquest": "Daily Quest",
+    "buybox": "Buy Box",
+    "buyboxx1": "Buy Box",
+    "challenge": "Challenge",
+    "challenge1x": "Challenge 1x",
+    "challenge2x": "Challenge 2x",
+    "challenge4x": "Challenge 4x",
+    "challenge6x": "Challenge 6x",
+    "challenge8x": "Challenge 8x",
+    "ok": "OK",
+    "checkbox": "Checkbox",
+    "participantreward": "Participant Reward",
+    "winnerreward": "Winner Reward",
+    "dailycheckin": "Daily Check-In",
+    "checkin": "Check-In",
+    "signindaily": "Daily Sign-In",
+    "signin": "Sign-In",
+    "helpall": "Help All",
+    "fight": "Fight",
+    "battle": "Battle",
+    "start": "Start",
+    "exchange": "Exchange",
+    "redeem": "Redeem",
+    "get": "Get",
+    "token": "Token",
+    "tokens": "Tokens",
+    "coin": "Coin",
+    "coins": "Coins",
+})
+for _milestone in DAILY_QUEST_MILESTONES:
+    CLICKABLE_LABELS[str(_milestone)] = f"Milestone {_milestone}"
+    CLICKABLE_LABELS[f"{_milestone}pts"] = f"Milestone {_milestone}"
+    CLICKABLE_LABELS[f"{_milestone}points"] = f"Milestone {_milestone}"
+
+
+
 
 def canonical_button_label(value: str) -> str | None:
-    normalized = re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+    raw = str(value or "").strip()
+    normalized = re.sub(r"[^a-z0-9]", "", raw.casefold())
+    if normalized in {"buybox", "buyboxx1"}:
+        return "Buy Box"
+    if is_monetization_blocked(raw):
+        return "Spend Block"
+    # Preserve exact UI names even when a Daily Quest alias shares the same
+    # normalized spelling (for example "Alliance Shop").
+    for exact_label in EXACT_UI_LABELS:
+        if raw.casefold() == exact_label.casefold():
+            return exact_label
     return CLICKABLE_LABELS.get(normalized)
 
 
-HUD_EXPLORATION_TARGETS = ("Ants", "Alliance", "Mail", "Bag", "Quest", "Events", "World Map")
-BUILDING_EXPLORATION_TARGETS = ("Queen", "Hatchery", "Daisy", "Snail", "Peanut", "Healing Pool", "Barracks")
-EXPLORE_TARGETS = HUD_EXPLORATION_TARGETS + BUILDING_EXPLORATION_TARGETS
-UNSAFE_EXPLORATION_LABELS = frozenset({"Diamond", "Purchase", "Spend", "Confirm"})
 
 # Hard limits keep the local Harvest Library bounded across long-running sessions.
 MAX_SCREEN_LAYOUTS = 500
 MAX_BUTTON_TEMPLATES = 1500
 MAX_HARVEST_LIBRARY_BYTES = 256 * 1024 * 1024
+SCREEN_DEDUP_HAMMING_DISTANCE = 24
+OCR_TRIGGER_HAMMING_DISTANCE = 12
+SCREEN_DEDUP_OCR_WINDOW_SECONDS = 20.0
 
 
 def _fingerprint(image: Image.Image) -> str:
-    """Return a 64-bit difference hash (dHash) that tolerates small visual changes."""
-    sample = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    """Return a dHash for the blurred center 70% of a game screen."""
+    width, height = image.size
+    left = int(width * 0.15)
+    top = int(height * 0.15)
+    right = max(left + 1, int(width * 0.85))
+    bottom = max(top + 1, int(height * 0.85))
+    center = image.crop((left, top, min(width, right), min(height, bottom))).convert("L")
+    blur_radius = max(1.0, min(center.size) * 0.01)
+    sample = center.filter(ImageFilter.GaussianBlur(radius=blur_radius)).resize(
+        (9, 8), Image.Resampling.LANCZOS,
+    )
     pixels = list(sample.getdata())
     bits = 0
     for y in range(8):
@@ -149,6 +286,8 @@ class _ExplorationWorker:
     last_error: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
+    last_node: str | None = None
+    last_action: str | None = None
 
 
 @dataclass
@@ -164,6 +303,7 @@ class _Worker:
     buttons_harvested: int = 0
     last_capture_at: str | None = None
     last_fingerprint: str | None = None
+    last_seen_fingerprint: str | None = None
     last_error: str | None = None
     ocr_status: str = "not_checked"
     adb_serial: str | None = None
@@ -187,6 +327,7 @@ class AutoHarvester:
         self._workers: dict[str, _Worker] = {}
         self._explorers: dict[str, _ExplorationWorker] = {}
         self._known_screen_hashes: set[str] = set()
+        self._known_ocr_label_sets: dict[tuple[str, ...], float] = {}
         self._screen_buckets_by_file: dict[str, str] = {}
         self._button_keys: set[tuple[str, str]] = set()
         self._library_bytes = 0
@@ -228,6 +369,7 @@ class AutoHarvester:
 
         with self._lock:
             self._known_screen_hashes.clear()
+            self._known_ocr_label_sets.clear()
             self._screen_buckets_by_file.clear()
             self._button_keys.clear()
             all_files = list(self.screens_dir.glob("*")) + list(self.buttons_dir.glob("*"))
@@ -290,9 +432,42 @@ class AutoHarvester:
                     metadata.get("captured_at")
                     or datetime.fromtimestamp(file_mtime, timezone.utc).isoformat()
                 )
+                try:
+                    captured_dt = datetime.fromisoformat(
+                        metadata["captured_at"].replace("Z", "+00:00")
+                    )
+                    if captured_dt.tzinfo is None:
+                        captured_dt = captured_dt.replace(tzinfo=timezone.utc)
+                    captured_epoch = captured_dt.timestamp()
+                except (TypeError, ValueError, OverflowError):
+                    captured_epoch = file_mtime
+
+                raw_ocr_labels = metadata.get("ocr_label_set")
+                if not isinstance(raw_ocr_labels, list):
+                    raw_ocr_labels = [
+                        button.get("label", "")
+                        for button in metadata.get("buttons", [])
+                        if isinstance(button, dict)
+                    ]
+                ocr_label_set = tuple(sorted({
+                    normalized for normalized in (
+                        _normalized_button_label(label) for label in raw_ocr_labels
+                    ) if normalized
+                }))
+                metadata["ocr_label_set"] = list(ocr_label_set)
 
                 group = next(
-                    (item for item in groups if _hamming_distance(fingerprint, item["fingerprint"]) <= 10),
+                    (
+                        item for item in groups
+                        if _hamming_distance(fingerprint, item["fingerprint"])
+                        <= SCREEN_DEDUP_HAMMING_DISTANCE
+                        or (
+                            ocr_label_set
+                            and item["ocr_label_set"] == ocr_label_set
+                            and abs(captured_epoch - item["captured_epoch"])
+                            <= SCREEN_DEDUP_OCR_WINDOW_SECONDS
+                        )
+                    ),
                     None,
                 )
                 if group is None:
@@ -303,6 +478,8 @@ class AutoHarvester:
                         "width": width,
                         "height": height,
                         "mtime_ns": screen_path.stat().st_mtime_ns,
+                        "ocr_label_set": ocr_label_set,
+                        "captured_epoch": captured_epoch,
                         "buttons": {},
                     }
                     groups.append(group)
@@ -433,6 +610,12 @@ class AutoHarvester:
                 kept_groups.append(group)
                 used_bytes += screen_size + selected_button_bytes + safe_file_size(sidecar)
                 self._known_screen_hashes.add(group["fingerprint"])
+                if group["ocr_label_set"]:
+                    previous_epoch = self._known_ocr_label_sets.get(group["ocr_label_set"])
+                    self._known_ocr_label_sets[group["ocr_label_set"]] = max(
+                        group["captured_epoch"],
+                        previous_epoch if previous_epoch is not None else group["captured_epoch"],
+                    )
                 self._screen_buckets_by_file[screen_file] = group["fingerprint"]
                 for button in selected_buttons:
                     normalized = _normalized_button_label(button.get("label", ""))
@@ -536,8 +719,17 @@ class AutoHarvester:
             return [], "", "tesseract_executable_not_found"
 
         try:
+            # Ant Legion's stylized labels are small and low-contrast. OCR at 2x
+            # on a grayscale, contrast-normalized, sharpened copy, then map every
+            # returned box back to the original screenshot coordinate space.
+            ocr_scale = 2
+            ocr_image = image.convert("L").resize(
+                (max(1, image.width * ocr_scale), max(1, image.height * ocr_scale)),
+                Image.Resampling.LANCZOS,
+            )
+            ocr_image = ImageOps.autocontrast(ocr_image).filter(ImageFilter.SHARPEN)
             data = pytesseract.image_to_data(
-                image,
+                ocr_image,
                 lang="eng",
                 config="--psm 11",
                 output_type=Output.DICT,
@@ -553,10 +745,10 @@ class AutoHarvester:
                 continue
             try:
                 confidence = float(data.get("conf", [])[index])
-                left = int(data.get("left", [])[index])
-                top = int(data.get("top", [])[index])
-                width = int(data.get("width", [])[index])
-                height = int(data.get("height", [])[index])
+                left = round(int(data.get("left", [])[index]) / ocr_scale)
+                top = round(int(data.get("top", [])[index]) / ocr_scale)
+                width = max(1, round(int(data.get("width", [])[index]) / ocr_scale))
+                height = max(1, round(int(data.get("height", [])[index]) / ocr_scale))
             except (ValueError, TypeError, IndexError):
                 continue
             if confidence < 0 or width < 2 or height < 2:
@@ -673,6 +865,7 @@ class AutoHarvester:
         png_bytes: bytes,
         regions_override: list[dict[str, Any]] | None = None,
         ocr_status_override: str | None = None,
+        force_ocr: bool = False,
     ) -> dict[str, Any] | None:
         from io import BytesIO
 
@@ -685,10 +878,46 @@ class AutoHarvester:
 
         fingerprint = _fingerprint(image)
         with self._lock:
-            if any(_hamming_distance(fingerprint, known) <= 10
-                   for known in self._known_screen_hashes):
+            if not force_ocr and any(
+                _hamming_distance(fingerprint, known) <= SCREEN_DEDUP_HAMMING_DISTANCE
+                for known in self._known_screen_hashes
+            ):
+                return None
+
+        if regions_override is None:
+            regions, ocr_status = self._ocr_regions(image)
+        else:
+            regions = regions_override
+            ocr_status = ocr_status_override or "available"
+        ocr_label_set = tuple(sorted({
+            normalized for normalized in (
+                _normalized_button_label(region.get("label", ""))
+                for region in regions
+            ) if normalized
+        }))
+        captured_epoch = time.time()
+        with self._lock:
+            expired_labels = [
+                labels for labels, previous_epoch in self._known_ocr_label_sets.items()
+                if captured_epoch < previous_epoch
+                or captured_epoch - previous_epoch > SCREEN_DEDUP_OCR_WINDOW_SECONDS
+            ]
+            for labels in expired_labels:
+                self._known_ocr_label_sets.pop(labels, None)
+            if not force_ocr and any(
+                _hamming_distance(fingerprint, known) <= SCREEN_DEDUP_HAMMING_DISTANCE
+                for known in self._known_screen_hashes
+            ):
+                return None
+            previous_epoch = self._known_ocr_label_sets.get(ocr_label_set) if ocr_label_set else None
+            if (
+                previous_epoch is not None
+                and 0 <= captured_epoch - previous_epoch <= SCREEN_DEDUP_OCR_WINDOW_SECONDS
+            ):
                 return None
             self._known_screen_hashes.add(fingerprint)
+            if ocr_label_set:
+                self._known_ocr_label_sets[ocr_label_set] = captured_epoch
 
         captured_at = datetime.now(timezone.utc).isoformat()
         stamp = _stamp()
@@ -701,13 +930,10 @@ class AutoHarvester:
         except Exception:
             with self._lock:
                 self._known_screen_hashes.discard(fingerprint)
+                if ocr_label_set and self._known_ocr_label_sets.get(ocr_label_set) == captured_epoch:
+                    self._known_ocr_label_sets.pop(ocr_label_set, None)
             raise
 
-        if regions_override is None:
-            regions, ocr_status = self._ocr_regions(image)
-        else:
-            regions = regions_override
-            ocr_status = ocr_status_override or "available"
         button_records: list[dict[str, Any]] = []
         button_bytes_added = 0
         for region in regions:
@@ -758,6 +984,7 @@ class AutoHarvester:
             "fingerprint": fingerprint,
             "screen_bucket": fingerprint,
             "screen_file": screen_name,
+            "ocr_label_set": list(ocr_label_set),
             "width": image.width,
             "height": image.height,
             "ocr_status": ocr_status,
@@ -815,7 +1042,24 @@ class AutoHarvester:
                     )
                 try:
                     png = self._capture_png(worker.adb_path, serial)
-                    result = self._process_frame(worker.instance_id, png)
+                    from io import BytesIO
+                    with Image.open(BytesIO(png)) as opened:
+                        opened.load()
+                        live_image=opened.convert("RGB")
+                    fingerprint=_fingerprint(live_image)
+                    previous=worker.last_seen_fingerprint
+                    shifted=(previous is None or _hamming_distance(fingerprint,previous)>OCR_TRIGGER_HAMMING_DISTANCE)
+                    active_task=False
+                    try:
+                        from .database import connect
+                        with connect() as db:
+                            active_task=bool(db.execute("SELECT id FROM automation_tasks WHERE instance_id=? AND status IN ('claimed','running') LIMIT 1",(worker.instance_id,)).fetchone())
+                    except Exception:
+                        active_task=False
+                    explorer=self._explorers.get(worker.instance_id)
+                    active_explore=bool(explorer and explorer.thread and explorer.thread.is_alive())
+                    worker.last_seen_fingerprint=fingerprint
+                    result=self._process_frame(worker.instance_id,png,force_ocr=True) if (shifted or active_task or active_explore) else None
                     if result:
                         record_execution_log(
                             worker.instance_id,
@@ -921,60 +1165,149 @@ class AutoHarvester:
             raise RuntimeError(detail or "ADB rejected a menu exploration input command.")
 
     @staticmethod
-    def _safe_target_region(
-        image: Image.Image,
-        regions: list[dict[str, Any]],
-        target: str,
-    ) -> dict[str, Any] | None:
-        if target not in EXPLORE_TARGETS:
-            return None
-        hazards = [
-            item for item in regions
-            if str(item.get("label") or "") in UNSAFE_EXPLORATION_LABELS
-        ]
-        candidates = sorted(
-            (item for item in regions if str(item.get("label") or "") == target),
-            key=lambda item: float(item.get("confidence", 0)),
-            reverse=True,
-        )
-        for candidate in candidates:
-            left = int(candidate.get("left", 0))
-            top = int(candidate.get("top", 0))
-            width = int(candidate.get("width", 0))
-            height = int(candidate.get("height", 0))
-            confidence = float(candidate.get("confidence", 0))
-            if confidence < 70 or width < 4 or height < 4 or width > image.width * 0.45 or height > image.height * 0.25:
-                continue
-            # Never tap an OCR target if its box or an 8px safety margin overlaps
-            # an explicit Diamond, Purchase, Spend, or Confirm control.
-            overlaps_hazard = False
-            for hazard in hazards:
-                h_left = int(hazard.get("left", 0)) - 8
-                h_top = int(hazard.get("top", 0)) - 8
-                h_right = int(hazard.get("left", 0)) + int(hazard.get("width", 0)) + 8
-                h_bottom = int(hazard.get("top", 0)) + int(hazard.get("height", 0)) + 8
-                if left < h_right and left + width > h_left and top < h_bottom and top + height > h_top:
-                    overlaps_hazard = True
-                    break
-            if not overlaps_hazard:
-                return candidate
-        return None
+    def _safe_target_region(image: Image.Image, regions: list[dict[str, Any]], target: str) -> dict[str, Any] | None:
+        if target not in EXPLORE_TARGETS and target not in COLONY_DRAWER_TARGETS:return None
+        return safe_ocr_region(image.width,image.height,regions,(target,))
 
-    def _tap_explore_target(
+    def _tap_explore_target(self,adb_path:str,serial:str,image:Image.Image,regions:list[dict[str,Any]],target:str)->bool:
+        region=building_go_region(image.width,image.height,regions,target) if target in BUILDING_EXPLORATION_TARGETS else self._safe_target_region(image,regions,target)
+        if region is None or has_local_spend_hazard(image.width,image.height,regions,region):return False
+        anchor=normalized_anchor(region,image.width,image.height)
+        if anchor is None:return False
+        x,y=anchor_to_pixel(anchor,image.width,image.height)
+        x=max(0,min(image.width-1,x+random.randint(-4,4)))
+        y=max(0,min(image.height-1,y+random.randint(-4,4)))
+        self._send_adb_input(adb_path,serial,"tap",str(x),str(y));return True
+
+    def _tap_exploration_region(
         self,
-        adb_path: str,
-        serial: str,
+        worker: _ExplorationWorker,
         image: Image.Image,
         regions: list[dict[str, Any]],
+        label: str,
+        *,
+        require_red_dot: bool = False,
+        require_transition: bool = True,
+    ) -> bool:
+        if is_monetization_blocked(label):
+            return False
+        if label in BUILDING_EXPLORATION_TARGETS:
+            region = building_go_region(image.width, image.height, regions, label)
+        else:
+            region = self._safe_target_region(image, regions, label)
+        if region is None or has_local_spend_hazard(
+            image.width, image.height, regions, region,
+        ):
+            return False
+        if require_red_dot and not has_red_notification_badge(image, region):
+            return False
+        anchor = normalized_anchor(region, image.width, image.height)
+        if anchor is None:
+            return False
+        before = _fingerprint(image)
+        x, y = anchor_to_pixel(anchor, image.width, image.height)
+        self._send_adb_input(
+            worker.adb_path, worker.adb_serial, "tap", str(x), str(y),
+        )
+        time.sleep(.7)
+        after_image, after_regions, _saved = self._capture_exploration_frame(worker)
+        changed = _fingerprint(after_image) != before
+        return (changed or not require_transition) and not has_centered_monetization_modal(
+            after_image.width, after_image.height, after_regions,
+        )
+
+    def _navigate_exploration_path(
+        self,
+        worker: _ExplorationWorker,
         target: str,
     ) -> bool:
-        region = self._safe_target_region(image, regions, target)
-        if region is None:
+        path = EXPLORATION_PATHS.get(target, (target,))
+        if target in EVENT_CENTER_NAMES:
+            for label in ("More", "Event Center"):
+                image, regions, _saved = self._capture_exploration_frame(worker)
+                if not self._tap_exploration_region(worker, image, regions, label):
+                    return False
+            for tab in EVENT_CENTER_TABS:
+                image, regions, _saved = self._capture_exploration_frame(worker)
+                tab_region = self._safe_target_region(image, regions, tab)
+                if tab_region is None or not has_red_notification_badge(image, tab_region):
+                    continue
+                if not self._tap_exploration_region(
+                    worker, image, regions, tab, require_red_dot=True,
+                    require_transition=False,
+                ):
+                    continue
+                image, regions, _saved = self._capture_exploration_frame(worker)
+                event_region = self._safe_target_region(image, regions, target)
+                if event_region is not None and self._tap_exploration_region(
+                    worker, image, regions, target,
+                ):
+                    self._capture_exploration_frame(worker)
+                    return True
             return False
-        x = max(0, min(image.width - 1, int(region["left"]) + int(region["width"]) // 2 + random.randint(-4, 4)))
-        y = max(0, min(image.height - 1, int(region["top"]) + int(region["height"]) // 2 + random.randint(-4, 4)))
-        self._send_adb_input(adb_path, serial, "tap", str(x), str(y))
+        if not path:
+            return False
+        for label in path:
+            image, regions, _saved = self._capture_exploration_frame(worker)
+            if has_centered_monetization_modal(image.width, image.height, regions):
+                return False
+            if label in BUILDING_EXPLORATION_TARGETS:
+                if not building_drawer_visible(image.width, image.height, regions):
+                    if not self._open_building_drawer(worker):
+                        return False
+                    image, regions, _saved = self._capture_exploration_frame(worker)
+                if not self._tap_exploration_region(worker, image, regions, label):
+                    return False
+                continue
+            gated = (
+                label in EVENT_CENTER_TABS
+                or label in EVENT_CENTER_NAMES
+                or label == "Gift Level"
+            )
+            if not self._tap_exploration_region(
+                worker, image, regions, label, require_red_dot=gated,
+            ):
+                return False
+        self._capture_exploration_frame(worker)
         return True
+
+    def _open_building_drawer(self,worker:_ExplorationWorker)->bool:
+        image,regions,_saved=self._capture_exploration_frame(worker)
+        if building_drawer_visible(image.width,image.height,regions):return True
+        opener=safe_ocr_region(image.width,image.height,regions,DRAWER_OPENERS)
+        if opener is None:opener=building_go_region(image.width,image.height,regions,"Queen")
+        if opener is None:return False
+        anchor=normalized_anchor(opener,image.width,image.height)
+        if anchor is None:return False
+        x,y=anchor_to_pixel(anchor,image.width,image.height)
+        self._send_adb_input(worker.adb_path,worker.adb_serial,"tap",str(x),str(y));time.sleep(.7)
+        image,regions,_saved=self._capture_exploration_frame(worker)
+        return building_drawer_visible(image.width,image.height,regions)
+
+    def _return_to_colony(self, worker: _ExplorationWorker) -> bool:
+        for _ in range(5):
+            image, regions, _saved = self._capture_exploration_frame(worker)
+            if has_centered_monetization_modal(image.width, image.height, regions):
+                return False
+            if (
+                any(str(item.get("label") or "") in {"Specialized Ant", "Quests", "More"}
+                    for item in regions)
+                and not any(str(item.get("label") or "") in ALLIANCE_HUB_TARGETS
+                            for item in regions)
+                and not any(str(item.get("label") or "") in EVENT_CENTER_TABS
+                            for item in regions)
+            ):
+                return True
+            region = safe_ocr_region(image.width, image.height, regions, RETURN_LABELS)
+            if region is None:
+                return False
+            anchor = normalized_anchor(region, image.width, image.height)
+            if anchor is None:
+                return False
+            x, y = anchor_to_pixel(anchor, image.width, image.height)
+            self._send_adb_input(worker.adb_path, worker.adb_serial, "tap", str(x), str(y))
+            time.sleep(.45)
+        return False
 
     def _safe_exploration_swipe(
         self,
@@ -1021,6 +1354,30 @@ class AutoHarvester:
             worker.instance_id, png, regions_override=regions,
             ocr_status_override=ocr_status,
         )
+        # Import lazily: ui_brain uses AutoHarvester's OCR command resolver.
+        from .ui_brain import brain, NODE_NAMES
+        identified = brain.classify(image, regions)
+        current_node = identified["node_id"]
+        if (
+            worker.last_node in NODE_NAMES
+            and current_node in NODE_NAMES
+            and worker.last_action
+            and worker.last_node != current_node
+        ):
+            matching = next(
+                (item for item in regions
+                 if str(item.get("label", "")).strip().casefold() == worker.last_action.casefold()),
+                None,
+            )
+            nx = ny = None
+            if matching:
+                nx = (matching["left"] + matching["width"] / 2) / max(1, image.width)
+                ny = (matching["top"] + matching["height"] / 2) / max(1, image.height)
+            brain.record_transition(
+                worker.last_node, current_node, worker.last_action, nx, ny, success=True,
+            )
+        worker.last_node = current_node if current_node in NODE_NAMES else worker.last_node
+        worker.last_action = None
         if saved:
             worker.screens_saved += 1
             worker.buttons_saved += int(saved.get("button_count", 0))
@@ -1031,38 +1388,57 @@ class AutoHarvester:
         worker.started_at = datetime.now(timezone.utc).isoformat()
         record_execution_log(
             worker.instance_id, "Auto-Explore Menus & Buildings", "INFO",
-            "OCR-guided exploration started. Only allowlisted menu/building labels can be tapped; Diamond and purchase controls are excluded.",
+            "OCR-guided exploration started. Nest, Alliance, Arena and Event Center destinations require exact visible labels; event destinations additionally require a red notification dot.",
         )
         try:
             self._capture_exploration_frame(worker)
             for target in EXPLORE_TARGETS:
                 worker.current_target = target
-                attempts = 3 if target in BUILDING_EXPLORATION_TARGETS else 1
                 visited = False
+                attempts = 3 if target in BUILDING_EXPLORATION_TARGETS else 1
                 for attempt in range(attempts):
                     image, regions, _saved = self._capture_exploration_frame(worker)
-                    if self._tap_explore_target(
-                        worker.adb_path, worker.adb_serial, image, regions, target,
-                    ):
+                    if has_centered_monetization_modal(image.width, image.height, regions):
+                        record_execution_log(
+                            worker.instance_id, "Auto-Explore Menus & Buildings", "WARN",
+                            f"Skipped {target}: centered purchase/top-up dialog detected; no control was tapped.",
+                        )
+                        break
+                    if target in BUILDING_EXPLORATION_TARGETS:
+                        worker.last_action = target
+                        if not building_drawer_visible(image.width, image.height, regions):
+                            if not self._open_building_drawer(worker):
+                                break
+                            image, regions, _saved = self._capture_exploration_frame(worker)
+                        if self._tap_explore_target(
+                            worker.adb_path, worker.adb_serial, image, regions, target,
+                        ):
+                            visited = True
+                    else:
+                        worker.last_action = target
+                        visited = self._navigate_exploration_path(worker, target)
+                    if visited:
                         worker.targets_visited += 1
-                        visited = True
-                        time.sleep(0.95)
+                        time.sleep(.5)
                         self._capture_exploration_frame(worker)
-                        self._send_adb_input(worker.adb_path, worker.adb_serial, "keyevent", "4")
-                        time.sleep(0.4)
-                        self._capture_exploration_frame(worker)
+                        worker.last_action = "Back"
+                        if not self._return_to_colony(worker):
+                            record_execution_log(
+                                worker.instance_id, "Auto-Explore Menus & Buildings", "WARN",
+                                f"Visited {target}, but an OCR-confirmed Back / Close X chain did not return to the nest.",
+                            )
                         break
                     if attempt < attempts - 1:
                         if not self._safe_exploration_swipe(
                             worker.adb_path, worker.adb_serial, image, regions,
                         ):
                             break
-                        time.sleep(0.45)
+                        time.sleep(.45)
                 if not visited:
                     worker.targets_skipped += 1
                     record_execution_log(
                         worker.instance_id, "Auto-Explore Menus & Buildings", "INFO",
-                        f"Skipped {target}: no safe OCR target was visible; no guessed coordinate was tapped.",
+                        f"Skipped {target}: the exact OCR label/path or required red-dot evidence was not safely visible.",
                     )
             worker.state = "completed"
             record_execution_log(

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 # pythonw.exe starts without console streams. Restore missing streams before
 # importing logging or Uvicorn so their default handlers can be initialized.
+import json
 import os
+import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -16,6 +19,49 @@ def _preferred_pythonw(root: Path) -> Path | None:
         root / "venv" / "Scripts" / "pythonw.exe",
     )
     return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def _ensure_desktop_shortcut(root: Path) -> bool:
+    """Repair the per-user Desktop shortcut so it launches pythonw directly."""
+    pythonw = _preferred_pythonw(root)
+    script = root / "scripts" / "create_desktop_shortcut.ps1"
+    icon = root / "assets" / "monkeybot.ico"
+    if pythonw is None or not script.is_file() or not icon.is_file():
+        logging.getLogger(__name__).warning(
+            "Desktop shortcut repair skipped: pythonw, shortcut script, or icon is missing."
+        )
+        return False
+
+    command = [
+        "powershell.exe", "-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+        "-File", str(script),
+        "-IconPath", str(icon),
+        "-PythonwPath", str(pythonw),
+    ]
+    try:
+        result = run_hidden(
+            command,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=12,
+            check=False,
+            creationflags=_quiet_flags(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logging.getLogger(__name__).warning("Desktop shortcut repair failed: %s", exc)
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        logging.getLogger(__name__).warning(
+            "Desktop shortcut repair returned %s: %s", result.returncode, detail[:500]
+        )
+        return False
+    logging.getLogger(__name__).info("Desktop shortcut repaired to launch %s directly.", pythonw)
+    return True
 
 
 def _relaunch_with_preferred_pythonw(root: Path) -> bool:
@@ -71,13 +117,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from .process_utils import popen_hidden, run_hidden
+from .beta_auth import DEFAULT_BETA_ACCESS_KEY
 
-HOST = "127.0.0.1"
+HOST = "localhost"
 PORT = 8000
 BASE_URL = f"http://{HOST}:{PORT}"
+DEFAULT_DISCORD_REDIRECT_URI = "http://localhost:8000/api/auth/discord/callback"
+DISCORD_CALLBACK_PATH = "/api/auth/discord/callback"
 _WINDOW_ICON_HANDLE = None
 
 
@@ -102,13 +151,13 @@ def _auto_update_repository(root: Path, timeout_seconds: float = 5.0) -> tuple[s
         if current.returncode == 0 and current.stdout.strip():
             commit_hash = current.stdout.strip()[:12]
     except (OSError, subprocess.TimeoutExpired):
-        return commit_hash, "Offline · Cached"
+        return commit_hash, "Offline • Cached"
     try:
         pull = _git_command(root, "pull", "--ff-only", "origin", "main", timeout=timeout_seconds)
     except (OSError, subprocess.TimeoutExpired):
-        return commit_hash, "Offline · Cached"
+        return commit_hash, "Offline • Cached"
     if pull.returncode != 0:
-        return commit_hash, "Update Skipped · Cached"
+        return commit_hash, "Update Skipped • Cached"
     try:
         updated = _git_command(root, "rev-parse", "--short", "HEAD", timeout=0.75)
         if updated.returncode == 0 and updated.stdout.strip():
@@ -158,17 +207,108 @@ def repository_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def desktop_url(token: str) -> str:
-    """Keep the one-session bearer token in the URL fragment, never in HTTP requests."""
-    return f"{BASE_URL}/#monkey-bot-token={quote(token, safe='')}"
+def desktop_url(token: str = "") -> str:
+    """Open the desktop at the beta sign-in gate; never disclose the API token to the page."""
+    return f"{BASE_URL}/"
+
+
+def _load_dotenv_environment(root: Path) -> None:
+    """Load .env values without overriding variables supplied by the process."""
+    env_path = root / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Could not read desktop .env file: %s", exc)
+        return
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].lstrip()
+        key, separator, raw_value = stripped.partition("=")
+        key = key.strip()
+        if not separator or not key or not (key[0].isalpha() or key[0] == "_"):
+            continue
+        if not all(char.isalnum() or char == "_" for char in key):
+            continue
+        if os.environ.get(key, "").strip():
+            continue
+        try:
+            parts = shlex.split(raw_value.strip(), comments=True, posix=True)
+            value = " ".join(parts)
+        except ValueError:
+            value = raw_value.strip().strip("\\\"'")
+        if value:
+            os.environ[key] = value
+
+
+def _ensure_local_desktop_auth(root: Path) -> dict[str, str]:
+    """Load or create stable local signing and beta-key credentials."""
+    data_dir = root / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    auth_path = data_dir / "desktop_auth.json"
+    stored: dict[str, object] = {}
+    try:
+        loaded = json.loads(auth_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            stored = loaded
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("Local desktop auth file could not be read; regenerating local credentials: %s", exc)
+
+    credentials: dict[str, str] = {}
+    for name in ("MONKEY_BOT_SESSION_SECRET", "MONKEY_BOT_BETA_ACCESS_KEY"):
+        value = os.environ.get(name, "").strip()
+        if not value:
+            value = str(stored.get(name, "") or "").strip()
+        if not value:
+            value = (
+                DEFAULT_BETA_ACCESS_KEY
+                if name == "MONKEY_BOT_BETA_ACCESS_KEY"
+                else secrets.token_urlsafe(48)
+            )
+        os.environ[name] = value
+        credentials[name] = value
+
+    persisted = {"version": 1, **credentials}
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=data_dir,
+            prefix=".desktop-auth-", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            json.dump(persisted, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, auth_path)
+        try:
+            os.chmod(auth_path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise RuntimeError(f"Could not persist local desktop authentication in {auth_path}: {exc}") from exc
+    return credentials
 
 
 def _configure_environment(root: Path) -> str:
+    _load_dotenv_environment(root)
+    if not os.environ.get("DISCORD_REDIRECT_URI", "").strip():
+        os.environ["DISCORD_REDIRECT_URI"] = DEFAULT_DISCORD_REDIRECT_URI
     data_dir = root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["MONKEY_BOT_DB"] = os.environ.get(
-        "MONKEY_BOT_DB", str(data_dir / "monkey-bot.sqlite3")
-    )
+    os.environ["MONKEY_BOT_DB"] = os.environ.get("MONKEY_BOT_DB", "").strip() or str(data_dir / "monkey-bot.sqlite3")
+    _ensure_local_desktop_auth(root)
     os.environ["MONKEY_BOT_API_TOKEN"] = secrets.token_urlsafe(36)
     os.environ["MONKEY_BOT_DESKTOP"] = "1"
     os.environ["MONKEY_BOT_DIRECT_RUNTIME"] = "1"
@@ -176,10 +316,41 @@ def _configure_environment(root: Path) -> str:
     return os.environ["MONKEY_BOT_API_TOKEN"]
 
 
-def _port_is_open() -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-        connection.settimeout(0.35)
-        return connection.connect_ex((HOST, PORT)) == 0
+def _desktop_discord_callback_port(redirect_uri: str) -> int | None:
+    """Return the exact local callback port, or None for an externally hosted HTTPS callback."""
+    parsed = urlparse(str(redirect_uri or "").strip())
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+        return None
+    if parsed.path != DISCORD_CALLBACK_PATH:
+        raise ValueError("A localhost DISCORD_REDIRECT_URI must end with " + DISCORD_CALLBACK_PATH)
+    try:
+        port = parsed.port or 80
+    except ValueError as exc:
+        raise ValueError("DISCORD_REDIRECT_URI contains an invalid port.") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError("DISCORD_REDIRECT_URI must use a valid TCP port.")
+    return port
+
+
+def _bind_available_local_port(start_port: int = 8000, end_port: int = 8010) -> tuple[int, socket.socket]:
+    """Claim the first free loopback port in the requested range."""
+    last_error: OSError | None = None
+    for candidate in range(start_port, end_port + 1):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            # Keep the socket open and pass it directly to Uvicorn, eliminating
+            # the race between checking a free port and starting the API server.
+            listener.bind((HOST, candidate))
+            listener.listen(128)
+            listener.setblocking(False)
+            return candidate, listener
+        except OSError as exc:
+            last_error = exc
+            listener.close()
+    raise RuntimeError(
+        f"No available local MonkeyBot port in range {start_port}-{end_port}: "
+        f"{last_error or 'no ports available'}"
+    )
 
 
 def _wait_for_api(timeout_seconds: float = 25.0) -> None:
@@ -222,10 +393,12 @@ def _browser_commands(url: str) -> list[list[str]]:
         if normalized in seen:
             continue
         seen.add(normalized)
-        profile_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MonkeyBot" / "DesktopBrowserProfile"
+        profile_dir = Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "monkeybot" / "app_profile"
         profile_dir.mkdir(parents=True, exist_ok=True)
         commands.append([
             str(path), f"--app={url}", "--no-first-run",
+            "--window-size=1360,840",
+            "--window-position=100,60",
             f"--user-data-dir={profile_dir}",
         ])
     return commands
@@ -239,33 +412,6 @@ def _show_error(message: str, log_path: Path) -> None:
     except Exception:
         print(full, file=sys.stderr)
 
-
-class DesktopWindowApi:
-    """Small pywebview bridge for a custom frameless window chrome."""
-
-    @staticmethod
-    def _window():
-        import webview
-        windows = webview.windows
-        if not windows:
-            raise RuntimeError("The MonkeyBot Desktop window is not available.")
-        return windows[0]
-
-    def minimize(self) -> None:
-        self._window().minimize()
-
-    def toggle_maximize(self) -> None:
-        window = self._window()
-        if getattr(window, "maximized", False):
-            window.restore()
-        else:
-            window.maximize()
-
-    def close(self) -> None:
-        self._window().destroy()
-
-    def move_window(self, x: int, y: int) -> None:
-        self._window().move(int(x), int(y))
 
 
 def _launch_browser_fallback(url: str, root: Path) -> None:
@@ -291,6 +437,7 @@ def _launch_browser_fallback(url: str, root: Path) -> None:
 
 
 def run_desktop() -> int:
+    global PORT, BASE_URL
     root = repository_root()
     root.mkdir(parents=True, exist_ok=True)
     if _relaunch_with_preferred_pythonw(root):
@@ -308,25 +455,37 @@ def run_desktop() -> int:
         message = "MonkeyBot Desktop is a Windows-only desktop launcher."
         _show_error(message, log_path)
         return 2
-    if _port_is_open():
-        message = "Port 8000 is already in use. Close the other local Monkey Bot server, then start Desktop again."
-        logging.error(message)
-        _show_error(message, log_path)
-        return 3
-
     commit_hash, update_status = _auto_update_repository(root, timeout_seconds=5.0)
     os.environ["MONKEY_BOT_DESKTOP_COMMIT"] = commit_hash
     os.environ["MONKEY_BOT_DESKTOP_UPDATE_STATUS"] = update_status
-    logging.info("Desktop startup update: %s · commit %s", update_status, commit_hash)
+    logging.info("Desktop startup update: %s • commit %s", update_status, commit_hash)
 
     from app.desktop_icon import ensure_desktop_icons
     ensure_desktop_icons(root)
+    _ensure_desktop_shortcut(root)
 
     token = _configure_environment(root)
-    app_url = desktop_url(token)
+    listener: socket.socket | None = None
+    server = None
+    server_thread: threading.Thread | None = None
 
     try:
         import uvicorn
+
+        configured_redirect_uri = os.environ.get("DISCORD_REDIRECT_URI", "").strip() or DEFAULT_DISCORD_REDIRECT_URI
+        callback_port = _desktop_discord_callback_port(configured_redirect_uri)
+        if callback_port is None:
+            PORT, listener = _bind_available_local_port(8000, 8010)
+        else:
+            # Discord validates redirect_uri byte-for-byte; fail rather than moving
+            # the local callback to a port that was never registered.
+            PORT, listener = _bind_available_local_port(callback_port, callback_port)
+        BASE_URL = f"http://{HOST}:{PORT}"
+        os.environ["MONKEY_BOT_PORT"] = str(PORT)
+        os.environ["DISCORD_REDIRECT_URI"] = configured_redirect_uri
+        app_url = desktop_url(token)
+        logging.info("Local MonkeyBot API selected port %s", PORT)
+
         config = uvicorn.Config(
             "app.main:app",
             host=HOST,
@@ -338,7 +497,10 @@ def run_desktop() -> int:
         )
         server = uvicorn.Server(config)
         server_thread = threading.Thread(
-            target=server.run, name="monkey-bot-api", daemon=True
+            target=server.run,
+            kwargs={"sockets": [listener]},
+            name="monkey-bot-api",
+            daemon=True,
         )
         server_thread.start()
         _wait_for_api()
@@ -360,13 +522,12 @@ def run_desktop() -> int:
                     width=1360,
                     height=840,
                     min_size=(960, 640),
+                    maximized=False,
                     resizable=True,
                     fullscreen=False,
                     background_color="#07090e",
                     text_select=True,
-                    frameless=True,
-                    easy_drag=False,
-                    js_api=DesktopWindowApi(),
+                    frameless=False,
                 )
                 if os.name == "nt":
                     window.events.shown += lambda: _apply_windows_window_icon(icon_path)
@@ -384,12 +545,15 @@ def run_desktop() -> int:
         return 0
     except Exception as exc:
         logging.exception("MonkeyBot Desktop failed to start.")
-        try:
-            server.should_exit = True  # type: ignore[possibly-undefined]
-        except Exception:
-            pass
         _show_error(str(exc), log_path)
         return 1
+    finally:
+        if server is not None:
+            server.should_exit = True
+        if server_thread is not None and server_thread.is_alive():
+            server_thread.join(timeout=8)
+        if listener is not None:
+            listener.close()
 
 
 if __name__ == "__main__":

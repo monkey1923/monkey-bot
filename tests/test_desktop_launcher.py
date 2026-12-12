@@ -1,3 +1,6 @@
+import json
+import os
+import socket
 from pathlib import Path
 import sys
 import tempfile
@@ -40,17 +43,120 @@ class DesktopLauncherTemplateTests(unittest.TestCase):
         self.assertIn(".loca\\.lt", script)
         self.assertIn("ExecutionPolicy Bypass", (ROOT / "Launch-Monkey-Bot.bat").read_text(encoding="utf-8"))
 
-    def test_native_desktop_launcher_opens_local_loopback_only_and_keeps_token_in_fragment(self):
+    def test_native_desktop_launcher_opens_local_loopback_and_requires_beta_sign_in(self):
         from app.desktop_launcher import BASE_URL, HOST, PORT, desktop_url
 
-        self.assertEqual(HOST, "127.0.0.1")
+        self.assertEqual(HOST, "localhost")
         self.assertEqual(PORT, 8000)
-        self.assertEqual(BASE_URL, "http://127.0.0.1:8000")
+        self.assertEqual(BASE_URL, "http://localhost:8000")
         url = desktop_url("test-token+/")
-        self.assertTrue(url.startswith(BASE_URL + "/#monkey-bot-token="))
-        self.assertNotIn("test-token", url.split("#", 1)[0])
-        self.assertIn("test-token%2B%2F", url)
+        self.assertEqual(url, BASE_URL + "/")
+        self.assertNotIn("test-token", url)
 
+
+    def test_launcher_port_binder_skips_occupied_ports_without_reusing_them(self):
+        import app.desktop_launcher as launcher
+
+        attempts = []
+
+        class FakeSocket:
+            def __init__(self, should_bind):
+                self.should_bind = should_bind
+                self.closed = False
+                self.listen_called = False
+                self.blocking = None
+
+            def bind(self, address):
+                attempts.append(address[1])
+                if not self.should_bind:
+                    raise OSError("address already in use")
+
+            def listen(self, backlog):
+                self.listen_called = backlog == 128
+
+            def setblocking(self, value):
+                self.blocking = value
+
+            def close(self):
+                self.closed = True
+
+        candidates = [FakeSocket(False), FakeSocket(False), FakeSocket(True)]
+        with patch("app.desktop_launcher.socket.socket", side_effect=candidates):
+            port, listener = launcher._bind_available_local_port(8000, 8002)
+
+        self.assertEqual(attempts, [8000, 8001, 8002])
+        self.assertEqual(port, 8002)
+        self.assertTrue(listener.listen_called)
+        self.assertFalse(listener.blocking)
+        self.assertFalse(listener.closed)
+        listener.close()
+        self.assertTrue(listener.closed)
+
+    def test_login_hero_is_crisp_and_login_card_is_opaque_with_no_background_blur(self):
+        html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<img src="/static/login-hero.png?v=99"', html)
+        self.assertNotIn("login-hero.avif", html)
+        self.assertIn('class="login-gate login-card"', html)
+        self.assertIn(
+            "width:100%;height:100%;object-fit:contain;background:#07090e;image-rendering:auto;"
+            "filter:none;",
+            html,
+        )
+        hero_rule = html.split(".login-hero-media img{", 1)[1].split("}", 1)[0]
+        topbar_rule = html.split("body.login-mode .topbar{", 1)[1].split("}", 1)[0]
+        card_rule = html.split("body.login-mode .login-card{", 1)[1].split("}", 1)[0]
+        self.assertIn("object-fit:contain", hero_rule)
+        self.assertIn("background:#07090e", hero_rule)
+        self.assertIn("image-rendering:auto", hero_rule)
+        self.assertIn("filter:none", hero_rule)
+        self.assertNotIn("contrast(", hero_rule)
+        self.assertNotIn("saturate(", hero_rule)
+        self.assertNotIn("blur(", hero_rule)
+        self.assertIn("backdrop-filter: none", topbar_rule)
+        self.assertIn("right:1.5%", card_rule)
+        self.assertIn("bottom:3.5%", card_rule)
+        self.assertIn("width:28%", card_rule)
+        self.assertIn("min-width:380px", card_rule)
+        self.assertIn("min-height:415px", card_rule)
+        self.assertIn("background:#0a0e17", card_rule)
+        self.assertIn("border:1px solid rgba(245,197,66,.35)", card_rule)
+        self.assertIn("box-shadow:0 24px 60px rgba(0,0,0,.85)", card_rule)
+        self.assertIn("backdrop-filter:none", card_rule)
+        self.assertIn("-webkit-backdrop-filter:none", card_rule)
+        self.assertNotIn("blur(", card_rule)
+
+    def test_whats_new_modal_text_is_clean_utf8_with_unicode_punctuation(self):
+        raw = (ROOT / "app" / "static" / "index.html").read_bytes()
+        html = raw.decode("utf-8")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        for character in ("What’s New", "•", "—", "→", "✕"):
+            self.assertIn(character, html)
+        for mojibake in ("â€™", "â€¢", "â€”", "â†’", "âœ•", "Ã¢", "ï¿½"):
+            self.assertNotIn(mojibake, html)
+
+    def test_topbar_whats_new_modal_lists_all_recent_gameplay_releases(self):
+        html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="whatsNewButton"', html)
+        self.assertIn('id="whatsNewModal"', html)
+        self.assertIn("function openWhatsNew()", html)
+        self.assertIn("function closeWhatsNew()", html)
+        for phrase in (
+            "33-Building Interactive Priority Grid",
+            "Four Barracks • T1–T14",
+            "Manage Char. Multi-Nest Switcher",
+            "More → Settings → Manage Char.",
+            "Smart UI Brain & 8-Way World Map Spiral",
+            "Traceback to Nest",
+            "Mechanical Workshop • Insect Farm • Mantis Cave",
+            "Mantis Cave levels",
+            "Katydid Quiz",
+            "three-mode Arena activity",
+            "Snail",
+            "Peanut",
+            "Peace Shield Inventory Manager",
+            "ZERO-DIAMOND PROTECTION",
+        ):
+            self.assertIn(phrase, html)
 
     def test_startup_auto_update_reports_new_short_commit_and_runs_ff_only_pull(self):
         import app.desktop_launcher as launcher
@@ -79,8 +185,70 @@ class DesktopLauncherTemplateTests(unittest.TestCase):
             commit_hash, update_status = launcher._auto_update_repository(Path("repo"))
 
         self.assertEqual(commit_hash, "abc1234")
-        self.assertEqual(update_status, "Offline · Cached")
+        self.assertEqual(update_status, "Offline • Cached")
         self.assertEqual(run.call_args_list[1].kwargs["timeout"], 5)
+
+    def test_startup_repairs_desktop_shortcut_through_hidden_powershell(self):
+        import app.desktop_launcher as launcher
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+            pythonw.parent.mkdir(parents=True)
+            pythonw.touch()
+            script = root / "scripts" / "create_desktop_shortcut.ps1"
+            script.parent.mkdir(parents=True)
+            script.write_text("$shortcut.TargetPath = $PythonwPath", encoding="utf-8")
+            icon = root / "assets" / "monkeybot.ico"
+            icon.parent.mkdir(parents=True)
+            icon.touch()
+
+            completed = CompletedProcess(["powershell.exe"], 0, "", "")
+            with patch("app.desktop_launcher.run_hidden", return_value=completed) as run:
+                self.assertTrue(launcher._ensure_desktop_shortcut(root))
+
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], "powershell.exe")
+            self.assertIn("-WindowStyle", command)
+            self.assertEqual(command[command.index("-WindowStyle") + 1], "Hidden")
+            self.assertEqual(command[command.index("-PythonwPath") + 1], str(pythonw))
+            self.assertEqual(command[command.index("-File") + 1], str(script))
+            self.assertEqual(run.call_args.kwargs["cwd"], str(root))
+
+    def test_browser_fallback_uses_fresh_resizable_window_profile(self):
+        import os
+        import app.desktop_launcher as launcher
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            edge = root / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            edge.parent.mkdir(parents=True)
+            edge.touch()
+            env = {
+                "LOCALAPPDATA": str(root),
+                "ProgramFiles": str(root / "ProgramFiles"),
+                "ProgramFiles(x86)": str(root / "ProgramFilesX86"),
+            }
+            with patch.dict(os.environ, env, clear=False), patch(
+                "app.desktop_launcher.shutil.which", return_value=None,
+            ):
+                commands = launcher._browser_commands("http://127.0.0.1:8000/")
+
+            self.assertEqual(len(commands), 1)
+            command = commands[0]
+            self.assertIn("--window-size=1360,840", command)
+            self.assertIn("--window-position=100,60", command)
+            profile_arg = next(value for value in command if value.startswith("--user-data-dir="))
+            self.assertEqual(
+                Path(profile_arg.split("=", 1)[1]),
+                root / "monkeybot" / "app_profile",
+            )
+
+    def test_launcher_repairs_shortcut_after_generating_desktop_icons(self):
+        source = (ROOT / "app" / "desktop_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("_ensure_desktop_shortcut(root)", source)
+        self.assertLess(source.index("ensure_desktop_icons(root)"),
+                        source.index("_ensure_desktop_shortcut(root)"))
 
     def test_pythonw_missing_stdio_redirects_to_line_buffered_log_before_logging(self):
         import app.desktop_launcher as launcher
@@ -125,10 +293,25 @@ class DesktopLauncherTemplateTests(unittest.TestCase):
         self.assertIn("requirements-desktop.txt", desktop)
         self.assertIn("pythonw.exe", desktop)
         self.assertIn("create_desktop_shortcut.ps1", shortcut)
+        self.assertIn("-WindowStyle Hidden", shortcut)
         self.assertIn("MonkeyBot Desktop.lnk", shortcut_script)
         self.assertIn("pywebview", requirements)
         self.assertIn("pytesseract", requirements)
-        self.assertIn("frameless=True", launcher)
+        self.assertIn("frameless=False", launcher)
+        self.assertNotIn("frameless=True", launcher)
+        self.assertNotIn("windowControls", html)
+        self.assertNotIn("data-window=", html)
+        self.assertNotIn("pywebviewready", html)
+        self.assertNotIn("dragRegion", html)
+        self.assertIn("maximized=False", launcher)
+        self.assertIn('if(selectedNestId){', html)
+        self.assertIn(r"const preferred=instances.find(function(item){return /^\[(?:LD9|LD14)\]/i.test(String(item.name||''))})", html)
+        self.assertIn("Routine profiles can be edited for every discovered slot.", html)
+        self.assertNotIn("if(supportsAutomation&&selectedNestId)", html)
+        self.assertNotIn("Select an LDPlayer slot to load its 27 routine profiles.", html)
+        self.assertIn(' / "monkeybot" / "app_profile"', launcher)
+        self.assertIn("--window-size=1360,840", launcher)
+        self.assertIn("--window-position=100,60", launcher)
         self.assertIn("resizable=True", launcher)
         self.assertIn("fullscreen=False", launcher)
         self.assertIn("width=1360", launcher)
@@ -146,23 +329,20 @@ class DesktopLauncherTemplateTests(unittest.TestCase):
         self.assertIn("PIL", icon_generator)
         self.assertIn("monkeybot.ico", shortcut)
         self.assertIn("Up to Date", html)
-        self.assertIn("/api/desktop/build", html)
-        self.assertIn("scrollHeight-logPanel.scrollTop-logPanel.clientHeight)<48", html)
-        self.assertIn("AUTO-SCROLL", html)
-        self.assertIn("/favicon.png", html)
-        self.assertIn("monkeybot.ico", shortcut_script)
-        self.assertIn("--app=", launcher)
-        self.assertIn("grid-template-columns:minmax(260px,310px) minmax(490px,1fr) minmax(330px,410px)", html)
-        self.assertIn("#facc15", html)
-        self.assertIn("#07090e", html)
-        self.assertIn("Auto-Capture & Learn Screens", html)
-        self.assertIn("Clean Duplicates / Reset Library", html)
-        self.assertIn("/api/harvest/image?path=", html)
-        self.assertIn("/api/harvester/cleanup", html)
-        self.assertIn("setInterval(function(){refreshScreen()},1500)", html)
-        self.assertIn("api('/api/logs'", html)
-        self.assertNotIn("#00ff00", html.lower())
-        self.assertNotIn("#008000", html.lower())
+
+    def test_harvest_gallery_renders_only_when_full_screen_or_template_signature_changes(self):
+        html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        launcher = (ROOT / "app" / "desktop_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("function buildGallerySignature(gallery,screens,buttons)", html)
+        self.assertIn("gallerySignature!==lastGalleryRenderSignature", html)
+        self.assertIn("screenGallery.scrollTop=screenScrollTop", html)
+        self.assertIn("buttonGallery.scrollTop=buttonScrollTop", html)
+        self.assertIn("pageScroller.scrollTop=pageScrollTop", html)
+        self.assertIn("0 screens • 0 button templates", html)
+        self.assertIn("LIVE • ", html)
+        self.assertIn("Update Skipped • Cached", launcher)
+        self.assertNotIn("Â·", html)
+        self.assertNotIn("Â·", launcher)
 
     def test_desktop_shortcut_prefers_dot_venv_pythonw_then_falls_back_to_venv(self):
         from app.desktop_launcher import _preferred_pythonw
@@ -208,6 +388,62 @@ class DesktopLauncherTemplateTests(unittest.TestCase):
         self.assertIn("Template Matching", docs)
         self.assertIn("OCR Preflight", docs)
 
+
+    def test_local_discord_callback_selects_its_exact_registered_port(self):
+        import app.desktop_launcher as launcher
+
+        self.assertEqual(
+            launcher._desktop_discord_callback_port("http://127.0.0.1:8123/api/auth/discord/callback"),
+            8123,
+        )
+        self.assertIsNone(
+            launcher._desktop_discord_callback_port("https://bot.example.test/api/auth/discord/callback"),
+        )
+        with self.assertRaises(ValueError):
+            launcher._desktop_discord_callback_port("http://127.0.0.1:8123/api/auth/discord/start")
+
+    def test_configure_environment_creates_and_reuses_persistent_local_auth(self):
+        import app.desktop_launcher as launcher
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.dict(os.environ, {}, clear=True):
+                launcher._configure_environment(root)
+                auth_path = root / "data" / "desktop_auth.json"
+                self.assertTrue(auth_path.is_file())
+                stored = json.loads(auth_path.read_text(encoding="utf-8"))
+                session_secret = stored["MONKEY_BOT_SESSION_SECRET"]
+                beta_key = stored["MONKEY_BOT_BETA_ACCESS_KEY"]
+                self.assertGreaterEqual(len(session_secret), 32)
+                self.assertEqual(beta_key, "MONKEY-BETA-2026")
+                self.assertEqual(
+                    os.environ["DISCORD_REDIRECT_URI"],
+                    "http://localhost:8000/api/auth/discord/callback",
+                )
+                os.environ.pop("MONKEY_BOT_SESSION_SECRET")
+                os.environ.pop("MONKEY_BOT_BETA_ACCESS_KEY")
+                launcher._configure_environment(root)
+                self.assertEqual(os.environ["MONKEY_BOT_SESSION_SECRET"], session_secret)
+                self.assertEqual(os.environ["MONKEY_BOT_BETA_ACCESS_KEY"], beta_key)
+
+    def test_configure_environment_loads_dotenv_and_preserves_process_environment(self):
+        import app.desktop_launcher as launcher
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".env").write_text(
+                'MONKEY_BOT_SESSION_SECRET="file-session-secret"\n'
+                'MONKEY_BOT_BETA_ACCESS_KEY=file-beta-key\n'
+                'DISCORD_CLIENT_ID=file-client-id\n'
+                'DISCORD_CLIENT_SECRET="file-client-secret"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"MONKEY_BOT_SESSION_SECRET": "process-session-secret", "DISCORD_CLIENT_ID": "process-client-id"}, clear=True):
+                launcher._configure_environment(root)
+                self.assertEqual(os.environ["MONKEY_BOT_SESSION_SECRET"], "process-session-secret")
+                self.assertEqual(os.environ["DISCORD_CLIENT_ID"], "process-client-id")
+                self.assertEqual(os.environ["MONKEY_BOT_BETA_ACCESS_KEY"], "file-beta-key")
+                self.assertEqual(os.environ["DISCORD_CLIENT_SECRET"], "file-client-secret")
 
 if __name__ == "__main__":
     unittest.main()

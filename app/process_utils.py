@@ -38,3 +38,26 @@ def run_hidden(*popenargs: Any, **kwargs: Any) -> subprocess.CompletedProcess:
 def popen_hidden(*popenargs: Any, **kwargs: Any) -> subprocess.Popen:
     """Start a child process using hidden Windows console and startup-window flags."""
     return subprocess.Popen(*popenargs, **hidden_subprocess_kwargs(kwargs))
+
+
+def _install_windows_popen_hook() -> None:
+    """Make every subprocess.Popen caller inherit hidden Windows startup flags."""
+    if os.name != "nt":
+        return
+    current_popen = subprocess.Popen
+    if getattr(current_popen, "_monkeybot_hidden_console_hook", False):
+        return
+
+    class _SilentPopen(current_popen):  # type: ignore[misc, valid-type]
+        """Class-compatible Popen hook that preserves asyncio subclassing."""
+
+        _monkeybot_hidden_console_hook = True
+        _monkeybot_original_popen = current_popen
+
+        def __init__(self, *popenargs: Any, **kwargs: Any) -> None:
+            super().__init__(*popenargs, **hidden_subprocess_kwargs(kwargs))
+
+    subprocess.Popen = _SilentPopen  # type: ignore[assignment]
+
+
+_install_windows_popen_hook()

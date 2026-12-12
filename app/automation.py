@@ -7,11 +7,13 @@ import hmac
 import json
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from typing import Any,Literal
 from uuid import uuid4
 from fastapi import APIRouter,HTTPException,Query,Request
+from fastapi.responses import Response
 from pydantic import BaseModel,Field
 from .database import connect
 from .alerts_webhook import send_discord_alert
@@ -33,34 +35,131 @@ def parse_time(value):
         return d.astimezone(timezone.utc) if d.tzinfo and d.utcoffset() is not None else None
     except (TypeError,ValueError): return None
 
+PEACE_SHIELD_DURATIONS = (
+    "8-Hour Charged Peace Shield",
+    "2-Hour Peace Shield",
+    "8-Hour Peace Shield",
+    "10-Hour Peace Shield",
+    "24-Hour Peace Shield",
+    "3-Day Peace Shield",
+)
+MARCH_FORMATION_PRESETS = ("Preset 1", "Preset 2", "Preset 3", "Preset 4", "Auto-Fill")
+INSECT_QUALITIES = ("All", "Common", "Rare", "Epic", "Mythic")
+INSECT_UNITS = ("All", "Civil", "Melee", "Ranged", "Haste")
+INSECT_EGG_DURATIONS = ("2h", "4h", "8h")
+
+TRAIN_ANT_AUTO_TIER = "Highest Unlocked (Auto)"
+TRAIN_ANT_BARRACKS = (
+    ("Melee Barracks", "Melee Soldier Habitat", "melee_barracks_enabled", "melee_barracks_tier"),
+    ("Ranged Barracks", "Ranged Soldier Habitat", "ranged_barracks_enabled", "ranged_barracks_tier"),
+    ("Haste Barracks", "Haste Soldier Habitat", "haste_barracks_enabled", "haste_barracks_tier"),
+    ("Mover Barracks", "Mover Habitat", "mover_barracks_enabled", "mover_barracks_tier"),
+)
+
+
+BUILDING_UPGRADE_TARGETS = (
+    "Queen", "Research Lab", "Evolution Cave", "Fortification", "Scout Post",
+    "Entrance", "Vault", "Melee Soldier Habitat", "Haste Soldier Habitat", "Mover Habitat",
+    "Ranged Soldier Habitat", "Soldier Habitat", "Healing Pool", "Nursery",
+    "Rally Ground", "Alliance Hall", "Hatchery", "Daisy", "Snail", "Peanut",
+    "Katydid", "Mechanical Scorpion", "Beast Den", "Food Depot", "Leaf Pile",
+    "Juicy Root", "Fungus Farm", "Honey Jar", "Stash", "Merchant", "Dark Cavern",
+    "Adventure", "Arena",
+)
+
+def train_ants_barracks(options: dict) -> list[tuple[str, str, str]]:
+    """Return enabled barracks in stable order with their independent tier choices."""
+    return [
+        (label, building, str(options.get(tier_key, TRAIN_ANT_AUTO_TIER)))
+        for label, building, enabled_key, tier_key in TRAIN_ANT_BARRACKS
+        if options.get(enabled_key, True) is True
+    ]
+
+
 CATALOG={
 "daily_login_rewards":("Daily Login Rewards","Daily & Base",{"claim_available_only":True}),
 "base_rewards":("Base Rewards","Daily & Base",{"claim_available_only":True}),
 "quest_rewards":("Quest Rewards","Daily & Base",{"claim_available_only":True}),
 "alliance_tasks":("Alliance Tasks","Daily & Base",{"respect_daily_cap":True}),
-"building_upgrading":("Building Upgrading","Daily & Base",{"avoid_premium_speedups":True}),
+"building_upgrading":("Building Upgrading","Daily & Base",{"building_priority":list(BUILDING_UPGRADE_TARGETS),"auto_follow_queen_prerequisites":True,"require_resource_precheck":True,"block_diamond_instant_upgrade":True}),
 "research":("Research","Daily & Base",{"avoid_premium_speedups":True}),
-"talents":("Talents","Daily & Base",{"use_free_actions_only":True,"talent_path":"Economy"}),
-"shield":("Shield","Daily & Base",{"auto_shield":False,"auto_shield_below_minutes":30}),
-"hatch_special_ants":("Hatch Special Ants","Ants & Troops",{"free_hatchery_only":True,"block_diamond_spend":True,"hatch_tier":"Basic"}),
-"train_ants":("Train Ants","Ants & Troops",{"avoid_premium_speedups":True,"troop_tier":"T1","troop_type":"Melee"}),
+"talents":("Talents","Daily & Base",{"use_free_actions_only":True,"talent_path":"Economy","auto_switch_by_task":True,"manual_override_enabled":False,"unlocked_preset_only":True}),
+"shield":("Shield","Daily & Base",{
+    "auto_shield":False,"auto_shield_below_minutes":30,
+    "shield_priority":list(PEACE_SHIELD_DURATIONS),
+    "inventory_shields_only":True,"skip_if_outbound_combat_or_scout":True,
+}),
+"hatch_special_ants":("Hatch Special Ants","Ants & Troops",{
+    "free_hatchery_only":True,"block_diamond_spend":True,"hatch_tier":"Basic",
+    "skip_animation":True,"basic_free_hatches":5,"regal_free_hatches":1,
+    "superior_free_hatches":1,"hatch_owned_eggs":False,
+}),
+"train_ants":("Train Ants","Ants & Troops",{"avoid_premium_speedups":True,"melee_barracks_enabled":True,"melee_barracks_tier":"Highest Unlocked (Auto)","ranged_barracks_enabled":True,"ranged_barracks_tier":"Highest Unlocked (Auto)","haste_barracks_enabled":True,"haste_barracks_tier":"Highest Unlocked (Auto)","mover_barracks_enabled":True,"mover_barracks_tier":"Highest Unlocked (Auto)"}),
 "heal_wounded":("Heal Wounded","Ants & Troops",{"healing_pool_only":True,"block_diamond_spend":True}),
 "daisy":("Daisy","Ants & Troops",{"claim_free_rewards_only":True,"daisy_resource":"Food"}),
-"snail":("Snail","Ants & Troops",{"claim_available_only":True,"avoid_premium_purchases":True}),
-"peanut":("Peanut","Ants & Troops",{"claim_free_rewards_only":True,"block_paid_actions":True}),
+"snail":("Snail","Ants & Troops",{"claim_available_only":True,"avoid_premium_purchases":True,"feed_food":True,"give_water":True,"sun_bask":True}),
+"peanut":("Peanut","Ants & Troops",{"claim_free_rewards_only":True,"block_paid_actions":True,"water_back_visitors_daily":True,"free_water_harvest_enabled":True}),
 "pheromone":("Pheromone","Ants & Troops",{"claim_free_rewards_only":True,"respect_daily_cap":True}),
-"gather_resources":("Gather Resources","World Map & Combat",{"collection_tile_guard":True,"skip_occupied_tiles":True,"preferred_tile_level":1}),
+"gather_resources":("Gather Resources","World Map & Combat",{"collection_tile_guard":True,"skip_occupied_tiles":True,"preferred_tile_level":1,"resource_food_enabled":True,"resource_leaf_enabled":True,"resource_water_enabled":True,"resource_fungus_enabled":True,"max_marches":1,"march_formation_preset":"Auto-Fill"}),
 "collect_resources":("Collect Resources","World Map & Combat",{"claim_available_only":True}),
-"mantis_gathering":("Mantis Gathering","World Map & Combat",{"prefer_empty_tiles":True}),
-"hunt_predator":("Hunt Predator","World Map & Combat",{"respect_stamina_budget":True}),
-"host_rally":("Host Rally","World Map & Combat",{"require_confirmation":True,"respect_stamina_budget":True}),
-"join_rally":("Join Rally","World Map & Combat",{"require_confirmation":True,"respect_stamina_budget":True}),
-"adventure":("Adventure","World Map & Combat",{"avoid_premium_purchases":True}),
-"arena":("Arena","World Map & Combat",{"require_confirmation":True}),
+"mantis_gathering":("Mantis Gathering","World Map & Combat",{"prefer_empty_tiles":True,"min_mantis_level":1,"max_mantis_level":10,"max_marches":1,"mantis_cave_floor":1,"block_occupied_limbs":True}),
+"hunt_predator":("Hunt Predator","World Map & Combat",{"respect_stamina_budget":True,"predator_level":1,"max_marches":1,"stamina_reserve_floor":30,"march_formation_preset":"Auto-Fill"}),
+"host_rally":("Host Rally","World Map & Combat",{"require_confirmation":True,"respect_stamina_budget":True,"predator_nest_level":1,"rally_timer":"5 min","max_marches":1,"march_formation_preset":"Auto-Fill"}),
+"join_rally":("Join Rally","World Map & Combat",{"require_confirmation":True,"respect_stamina_budget":True,"max_marches":1,"march_formation_preset":"Auto-Fill"}),
+"adventure":("Adventure","World Map & Combat",{
+    "claim_daily_reward_chest":True,"claim_exchange_free_speedup":True,
+    "buy_regal_egg_with_wheat":False,"buy_superior_egg_with_wheat":False,
+    "challenge_highest_unlocked_stage":True,"avoid_diamond_spend":True,
+}),
+"arena":("Arena","World Map & Combat",{"queen_legion_war_enabled":True,"specialized_duel_enabled":True,"queen_legion_combat_enabled":False,"exchange_shop_enabled":True,"exchange_shop_free_token_only":True}),
 "rank_rewards":("Rank Rewards","World Map & Combat",{"claim_available_only":True}),
 "showdown_sweep":("Showdown Sweep","World Map & Combat",{"ocr_quest_preflight":True,"minimum_ocr_confidence":0.85}),
 "dark_cavern":("Dark Cavern","World Map & Combat",{"require_confirmation":True,"avoid_premium_purchases":True}),
-"in_game_quiz":("In-Game Quiz","World Map & Combat",{"verified_answer_lookup_only":True,"require_human_confirmation":True,"minimum_ocr_confidence":1.0}),
+"in_game_quiz":("In-Game Quiz","Ants & Troops",{"verified_answer_lookup_only":True,"require_human_confirmation":False,"minimum_ocr_confidence":0.80}),
+"daily_quest":("Daily Quest (Go & Milestone Claim)","Daily & Base",{"worship_personal_cp_rank":True,"boost_resource_output":True,"get_supplies":True,"odyssey":True,"challenge_dark_cavern":True,"challenge_adventure":True,"answer_quiz":True,"harvest_peanut":True,"donate_alliance_tech":True,"help_ally":True,"upgrade_gear_gene_cell":True,"mantis_shop_free_token_items":True,"alliance_shop_free_token_items":True,"dark_cavern_shop_free_token_items":True,"claim_milestone_chests":True,"block_diamond_spend":True,"skip_buy_box":True}),
+"mechanical_workshop":("Mechanical Workshop","Ants & Troops",{
+    "claim_test_facility_idle_rewards":True,
+    "use_free_test_facility_speedups":False,
+    "claim_permanent_privilege_card_reward":False,
+    "execute_ready_my_quests":True,
+    "allow_super_execute":False,
+    "free_refresh_only":True,
+    "assist_ally_quests":True,
+    "max_ally_assists":5,
+    "loot_unoccupied_nodes":True,
+    "max_loot_level":4,
+    "treasure_excavation":True,
+    "skip_treasure_animation":True,
+    "require_loot_requirements":True,
+    "require_all_seven_map_shards":True,
+    "block_diamond_spend":True,
+}),
+"insect_farm":("Insect Farm","Ants & Troops",{
+    "collect_all_finished_eggs":True,
+    "claim_permanent_hatch_card_reward":False,
+    "hatch_eggs":True,
+    "insect_quality":"All",
+    "insect_unit":"All",
+    "preferred_egg_duration":"2h",
+    "visit_helps":True,
+    "max_visit_helps":50,
+    "skip_animation":True,
+    "block_diamond_spend":True,
+}),
+"alliance_hub":("Alliance Hub","World Map & Combat",{"help_all_allies":True,"claim_gift_level_red_dot_only":True}),
+"alliance_shop":("Alliance Shop","World Map & Combat",{"free_claims_enabled":True,"coin_purchase_enabled":False,"coin_purchase_item":"T1 Gear Upgrade Material","max_daily_coin_spend":0}),
+"event_center_sweep":("Event Center Red-Dot Sweep","World Map & Combat",{"regular_events_enabled":True,"holiday_events_enabled":True,"upcoming_events_enabled":True,"collect_free_checkins_only":True,"block_diamond_spend":True}),
+"supply_caravan":("Supply Caravan — Auto-Send Surplus to Main","World Map & Combat",{
+    "target_main_nest_name":"",
+    "target_main_nest_coords":"",
+    "keep_food":100000,
+    "keep_leaf":100000,
+    "keep_water":100000,
+    "keep_fungus":100000,
+    "require_idle_march_queue":True,
+    "strict_zero_diamond_spend":True,
+}),
+
 }
 DEFAULT_EXECUTION_RULES={
     "daily_sleep_window":{"enabled":False,"start_time":"23:00","end_time":"07:00"},
@@ -70,6 +169,11 @@ DEFAULT_EXECUTION_RULES={
     "auto_dismiss_popups_and_reconnect":False,
     "block_all_diamond_confirmation_prompts":True,
     "strict_occupied_tile_guard":True,
+    "under_attack_override":{"enabled":True,"shield_threshold_minutes":15,"auto_bubble":False,"pause_outbound_marches":True},
+    "stamina_ap_reserve":{"enabled":True,"min_stamina":30,"min_ap":20},
+    "fatigue_micro_breaks":{"enabled":True,"min_active_minutes":45,"max_active_minutes":75,"min_rest_minutes":3,"max_rest_minutes":8},
+    "rotation_limits":{"max_minutes":30,"smart_fast_rotate":True},
+    "pre_sleep_sweep":{"enabled":True,"lead_minutes":5},
 }
 
 def safe_execution_rules(supplied):
@@ -121,6 +225,29 @@ def safe_execution_rules(supplied):
         raise HTTPException(422,"Diamond confirmation prompts must remain blocked.")
     if merged["strict_occupied_tile_guard"] is not True:
         raise HTTPException(422,"Strict occupied-tile guard must remain enabled.")
+    attack=merged["under_attack_override"]
+    for field in ("enabled","auto_bubble","pause_outbound_marches"):
+        if not isinstance(attack[field],bool): raise HTTPException(422,"under_attack_override."+field+" must be boolean")
+    if attack["pause_outbound_marches"] is not True: raise HTTPException(422,"Under-attack override must keep outbound marches paused.")
+    if isinstance(attack["shield_threshold_minutes"],bool) or not isinstance(attack["shield_threshold_minutes"],int) or not 1<=attack["shield_threshold_minutes"]<=60:
+        raise HTTPException(422,"under_attack_override.shield_threshold_minutes must be between 1 and 60")
+    reserve=merged["stamina_ap_reserve"]
+    if not isinstance(reserve["enabled"],bool): raise HTTPException(422,"stamina_ap_reserve.enabled must be boolean")
+    for field in ("min_stamina","min_ap"):
+        value=reserve[field]
+        if isinstance(value,bool) or not isinstance(value,int) or not 0<=value<=200: raise HTTPException(422,"stamina_ap_reserve."+field+" must be between 0 and 200")
+    fatigue=merged["fatigue_micro_breaks"]
+    if not isinstance(fatigue["enabled"],bool): raise HTTPException(422,"fatigue_micro_breaks.enabled must be boolean")
+    for field,low,high in (("min_active_minutes",45,75),("max_active_minutes",45,75),("min_rest_minutes",3,8),("max_rest_minutes",3,8)):
+        value=fatigue[field]
+        if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high: raise HTTPException(422,"fatigue_micro_breaks."+field+" is outside its supported range")
+    if fatigue["min_active_minutes"]>fatigue["max_active_minutes"] or fatigue["min_rest_minutes"]>fatigue["max_rest_minutes"]: raise HTTPException(422,"Fatigue break minimums cannot exceed maximums")
+    rotation=merged["rotation_limits"]
+    if isinstance(rotation["max_minutes"],bool) or not isinstance(rotation["max_minutes"],int) or not 15<=rotation["max_minutes"]<=45: raise HTTPException(422,"rotation_limits.max_minutes must be between 15 and 45")
+    if not isinstance(rotation["smart_fast_rotate"],bool): raise HTTPException(422,"rotation_limits.smart_fast_rotate must be boolean")
+    bedtime=merged["pre_sleep_sweep"]
+    if not isinstance(bedtime["enabled"],bool): raise HTTPException(422,"pre_sleep_sweep.enabled must be boolean")
+    if isinstance(bedtime["lead_minutes"],bool) or not isinstance(bedtime["lead_minutes"],int) or not 1<=bedtime["lead_minutes"]<=30: raise HTTPException(422,"pre_sleep_sweep.lead_minutes must be between 1 and 30")
     return merged
 
 class RoutineRule(BaseModel):
@@ -129,8 +256,27 @@ class RoutineRule(BaseModel):
     cooldown_hours:int=Field(default=24,ge=0,le=720)
     sub_options:dict[str,Any]=Field(default_factory=dict)
 class RoutineUpdate(BaseModel):
-    routines:list[RoutineRule]=Field(default_factory=list,max_length=27)
+    routines:list[RoutineRule]=Field(default_factory=list,max_length=34)
     execution_rules:dict[str,Any]|None=None
+    routine_order:list[str]|None=Field(default=None,max_length=34)
+class RoutineOrderUpdate(BaseModel):
+    routine_order:list[str]=Field(min_length=1,max_length=34)
+class ExecutionRulesUpdate(BaseModel):
+    execution_rules:dict[str,Any]
+class RoutineCloneInput(BaseModel):
+    source_instance_id:str=Field(min_length=1,max_length=120)
+    target_instance_ids:list[str]=Field(default_factory=list,max_length=1000)
+    source_nest_id:str|None=Field(default=None,max_length=160)
+    target_nest_ids:list[str]=Field(default_factory=list,max_length=1000)
+    confirmed:bool=False
+class PresetApplyInput(BaseModel):
+    instance_id:str=Field(min_length=1,max_length=120)
+    preset_id:str=Field(min_length=1,max_length=80)
+class CustomPresetInput(BaseModel):
+    label:str=Field(min_length=2,max_length=60)
+    routines:list[RoutineRule]=Field(min_length=1,max_length=34)
+    routine_order:list[str]=Field(min_length=1,max_length=34)
+    execution_rules:dict[str,Any]
 class ClaimInput(BaseModel):
     agent_id:str=Field(min_length=1,max_length=120)
     instance_id:str=Field(min_length=1,max_length=120)
@@ -179,55 +325,199 @@ QUIZ_ANSWER_BANK=Path(__file__).with_name('quiz_answers.json')
 
 def find_nest(db,nest_id):
     row=db.execute("SELECT id,label,account_reference FROM accounts WHERE account_reference=? OR id=? LIMIT 1",(nest_id,nest_id)).fetchone()
-    if not row: raise HTTPException(404,"Nest is not mirrored in Monkey Bot. Mirror the AccountMaster nest first.")
-    return row
+    if row:
+        return row
+    if str(nest_id).startswith("character:"):
+        character_id=str(nest_id).split(":",1)[1]
+        character=db.execute("""SELECT id,game_state,character_name FROM instance_characters
+            WHERE id=? LIMIT 1""",(character_id,)).fetchone()
+        if character:
+            return {
+                "id": "character:"+character["id"],
+                "label": f'{character["character_name"]} • {character["game_state"]}',
+                "account_reference": "character:"+character["id"],
+            }
+    raise HTTPException(404,"Nest profile was not found. Refresh the character roster or mirror the AccountMaster nest first.")
 
 def safe_options(key,supplied):
+    supplied=dict(supplied or {})
+    if key == "train_ants":
+        # Convert the former single troop selector into a one-barracks profile.
+        # New per-barracks values always take precedence over legacy values.
+        legacy_type=supplied.pop("troop_type",None)
+        legacy_tier=supplied.pop("troop_tier",None)
+        legacy_prefix={"Melee":"melee","Ranged":"ranged","Haste":"haste","Mover":"mover"}
+        if legacy_type is not None and legacy_type not in legacy_prefix:
+            raise HTTPException(422,"troop_type has an unsupported value")
+        for prefix in ("melee","ranged","haste","mover"):
+            if legacy_type is not None:
+                supplied.setdefault(prefix+"_barracks_enabled",prefix==legacy_prefix[legacy_type])
+            if legacy_tier is not None and (legacy_type is None or prefix==legacy_prefix[legacy_type]):
+                supplied.setdefault(prefix+"_barracks_tier",legacy_tier)
     defaults=CATALOG[key][2]
     unknown=set(supplied)-set(defaults)
     if unknown: raise HTTPException(422,"Unsupported sub-option(s): "+", ".join(sorted(unknown)))
     merged=dict(defaults)
     for name,value in supplied.items():
         default=defaults[name]
+        if isinstance(default,list):
+            if not isinstance(value,list) or any(not isinstance(item,str) for item in value):
+                raise HTTPException(422,name+" must be a list of exact text values")
+            if key=="building_upgrading" and name=="building_priority":
+                if len(value)>len(BUILDING_UPGRADE_TARGETS) or len(set(value))!=len(value) or any(item not in BUILDING_UPGRADE_TARGETS for item in value):
+                    raise HTTPException(422,"building_priority must contain unique exact nest building names.")
+            if key=="shield" and name=="shield_priority":
+                if not value or len(set(value))!=len(value) or any(item not in PEACE_SHIELD_DURATIONS for item in value):
+                    raise HTTPException(422,"shield_priority must contain unique verified Peace Shield durations only.")
+            value=list(value)
         if isinstance(default,bool) and not isinstance(value,bool): raise HTTPException(422,name+" must be boolean")
         if isinstance(default,int) and not isinstance(default,bool):
             if isinstance(value,bool) or not isinstance(value,int): raise HTTPException(422,name+" must be integer")
             if name=="auto_shield_below_minutes" and not 1<=value<=1440: raise HTTPException(422,name+" must be 1–1440")
         if isinstance(default,float):
             if isinstance(value,bool) or not isinstance(value,(float,int)) or not .5<=float(value)<=1: raise HTTPException(422,name+" must be 0.5–1.0")
+        if isinstance(default,str):
+            if not isinstance(value,str) or len(value)>120: raise HTTPException(422,name+" must be text up to 120 characters")
+            value=value.strip()
         merged[name]=value
+    train_tier_choices={TRAIN_ANT_AUTO_TIER, *(f"T{level}" for level in range(1,15))}
     enum_options={
         "train_ants": {
-            "troop_tier": {f"T{level}" for level in range(1, 15)},
-            "troop_type": {"Melee", "Ranged", "Haste", "Mover"},
+            f"{prefix}_barracks_tier": train_tier_choices
+            for prefix in ("melee","ranged","haste","mover")
         },
         "hatch_special_ants": {"hatch_tier": {"Basic", "Regal", "Superior"}},
         "daisy": {"daisy_resource": {"Food", "Leaf", "Water", "Fungi"}},
         "talents": {"talent_path": {"Economy", "Combat", "Balance"}},
+        "host_rally": {
+            "rally_timer": {"5 min", "15 min", "30 min", "1 hr"},
+            "march_formation_preset": set(MARCH_FORMATION_PRESETS),
+        },
+        "gather_resources": {"march_formation_preset": set(MARCH_FORMATION_PRESETS)},
+        "hunt_predator": {"march_formation_preset": set(MARCH_FORMATION_PRESETS)},
+        "join_rally": {"march_formation_preset": set(MARCH_FORMATION_PRESETS)},
+        "insect_farm": {
+            "insect_quality": set(INSECT_QUALITIES),
+            "insect_unit": set(INSECT_UNITS),
+            "preferred_egg_duration": set(INSECT_EGG_DURATIONS),
+        },
     }
+    enum_options.setdefault("alliance_shop", {})["coin_purchase_item"] = {
+        "T1 Gear Upgrade Material", "5-min Speed ↑",
+    }
+    if key == "alliance_shop" and not isinstance(merged["coin_purchase_item"], str):
+        raise HTTPException(422, "coin_purchase_item must be a supported Alliance Shop item")
     for option_name, allowed_values in enum_options.get(key, {}).items():
         if merged[option_name] not in allowed_values:
             raise HTTPException(422, option_name+" has an unsupported value")
-    if key=="gather_resources" and not 1<=merged["preferred_tile_level"]<=7:
-        raise HTTPException(422,"preferred_tile_level must be between 1 and 7")
-    if key=="in_game_quiz" and merged["minimum_ocr_confidence"] != 1.0:
-        raise HTTPException(422,"In-Game Quiz requires 100% OCR confidence.")
+    if key == "alliance_shop":
+        price = 1000 if merged["coin_purchase_item"] == "T1 Gear Upgrade Material" else 2400
+        budget = merged["max_daily_coin_spend"]
+        if not 0 <= budget <= 100000:
+            raise HTTPException(422, "max_daily_coin_spend must be between 0 and 100000")
+        if merged["coin_purchase_enabled"] and budget < price:
+            raise HTTPException(422, "Daily Alliance Coin budget is below the selected item's coin price")
+        if merged["coin_purchase_enabled"] and merged["free_claims_enabled"] is not True:
+            raise HTTPException(422, "Free Alliance Shop claims must remain enabled")
+    if key == "in_game_quiz" and merged["require_human_confirmation"] is not False:
+        raise HTTPException(422, "Verified exact-match quiz automation must not be downgraded to an unverified answer path")
+    if key=="building_upgrading":
+        if (merged["auto_follow_queen_prerequisites"] is not True
+                or merged["require_resource_precheck"] is not True
+                or merged["block_diamond_instant_upgrade"] is not True):
+            raise HTTPException(422,"Building Upgrades must keep Queen prerequisite-following, RSS/special-material pre-checks, and zero-Diamond instant-upgrade guards locked.")
+    if key=="gather_resources":
+        if not 1<=merged["preferred_tile_level"]<=7:
+            raise HTTPException(422,"preferred_tile_level must be between 1 and 7")
+        if not 1<=merged["max_marches"]<=5:
+            raise HTTPException(422,"max_marches must be between 1 and 5")
+        if not any(merged[field] for field in ("resource_food_enabled","resource_leaf_enabled","resource_water_enabled","resource_fungus_enabled")):
+            raise HTTPException(422,"Select at least one resource type for gathering.")
+        if merged["collection_tile_guard"] is not True or merged["skip_occupied_tiles"] is not True:
+            raise HTTPException(422,"Gather Resources must keep the occupied-tile safety guard enabled.")
+    if key=="mantis_gathering":
+        if not (1<=merged["min_mantis_level"]<=10 and 1<=merged["max_mantis_level"]<=10 and merged["min_mantis_level"]<=merged["max_mantis_level"]):
+            raise HTTPException(422,"Mantis level range must be within Lv. 1–10 and minimum cannot exceed maximum.")
+        if not 1<=merged["mantis_cave_floor"]<=10:
+            raise HTTPException(422,"mantis_cave_floor must be between 1 and 10")
+        if not 1<=merged["max_marches"]<=5:
+            raise HTTPException(422,"max_marches must be between 1 and 5")
+    if key=="hunt_predator":
+        if not 1<=merged["predator_level"]<=50:
+            raise HTTPException(422,"predator_level must be between 1 and 50")
+        if not 1<=merged["max_marches"]<=5:
+            raise HTTPException(422,"max_marches must be between 1 and 5")
+        if not 0<=merged["stamina_reserve_floor"]<=200:
+            raise HTTPException(422,"stamina_reserve_floor must be between 0 and 200")
+    if key=="host_rally":
+        if not 1<=merged["predator_nest_level"]<=60:
+            raise HTTPException(422,"predator_nest_level must be between 1 and 60")
+        if not 1<=merged["max_marches"]<=5:
+            raise HTTPException(422,"max_marches must be between 1 and 5")
+    if key=="join_rally" and not 1<=merged["max_marches"]<=5:
+        raise HTTPException(422,"max_marches must be between 1 and 5")
+    if key=="mechanical_workshop":
+        if not 1<=merged["max_ally_assists"]<=5 or not 1<=merged["max_loot_level"]<=4:
+            raise HTTPException(422,"Mechanical Workshop assist and loot levels exceed verified caps.")
+    if key=="insect_farm":
+        if not 1<=merged["max_visit_helps"]<=50:
+            raise HTTPException(422,"max_visit_helps must be between 1 and 50")
+    if key=="in_game_quiz" and merged["minimum_ocr_confidence"] < 0.8:
+        raise HTTPException(422,"In-Game Quiz minimum OCR confidence must be at least 0.80.")
     if key=="gather_resources" and (merged["collection_tile_guard"] is not True or merged["skip_occupied_tiles"] is not True):
         raise HTTPException(422,"Gather Resources must keep the occupied-tile safety guard enabled.")
+    if key=="supply_caravan":
+        for resource in ("food","leaf","water","fungus"):
+            floor=merged["keep_"+resource]
+            if isinstance(floor,bool) or not isinstance(floor,int) or not 0<=floor<=1_000_000_000_000:
+                raise HTTPException(422,"keep_"+resource+" must be a non-negative reserve floor.")
+        coords=merged["target_main_nest_coords"]
+        if coords and not re.fullmatch(r"\s*\d{1,3}\s*,\s*\d{1,3}\s*",coords):
+            raise HTTPException(422,"target_main_nest_coords must use X,Y coordinates.")
+        if merged["require_idle_march_queue"] is not True or merged["strict_zero_diamond_spend"] is not True:
+            raise HTTPException(422,"Supply Caravan must require an idle march queue and hard-block Diamond spending.")
     if key=="hatch_special_ants" and not all(merged[x] for x in ("free_hatchery_only","block_diamond_spend")):
         raise HTTPException(422,"Hatch Special Ants must remain free-only and block diamond spending.")
     if key=="heal_wounded" and not all(merged[x] for x in ("healing_pool_only","block_diamond_spend")):
         raise HTTPException(422,"Heal Wounded must use the Healing Pool and block diamond spending.")
     locked_options={
+        "shield":("inventory_shields_only","skip_if_outbound_combat_or_scout"),
+        "adventure":("avoid_diamond_spend",),
+        "hatch_special_ants":("free_hatchery_only","block_diamond_spend","skip_animation"),
+        "mechanical_workshop":("free_refresh_only","require_loot_requirements","require_all_seven_map_shards","block_diamond_spend","skip_treasure_animation"),
+        "insect_farm":("block_diamond_spend","skip_animation"),
+        "mantis_gathering":("prefer_empty_tiles","block_occupied_limbs"),
         "snail":("claim_available_only","avoid_premium_purchases"),
         "peanut":("claim_free_rewards_only","block_paid_actions"),
+        "building_upgrading":("auto_follow_queen_prerequisites","require_resource_precheck","block_diamond_instant_upgrade"),
+        "talents":("use_free_actions_only","unlocked_preset_only"),
+        "gather_resources":("collection_tile_guard","skip_occupied_tiles"),
         "pheromone":("claim_free_rewards_only","respect_daily_cap"),
         "dark_cavern":("require_confirmation","avoid_premium_purchases"),
-        "in_game_quiz":("verified_answer_lookup_only","require_human_confirmation"),
+        "in_game_quiz":("verified_answer_lookup_only",),
+        "event_center_sweep":("collect_free_checkins_only","block_diamond_spend"),
+        "arena":("exchange_shop_free_token_only",),
+        "daily_quest":("claim_milestone_chests","block_diamond_spend","skip_buy_box"),
     }
     if key in locked_options and not all(merged[name] is True for name in locked_options[key]):
         raise HTTPException(422,"This routine's free-only and human-confirmation guardrails cannot be disabled.")
     return merged
+
+def safe_routine_order(supplied):
+    expected=list(CATALOG)
+    if not isinstance(supplied,list) or len(supplied)!=len(expected) or len(set(supplied))!=len(expected) or set(supplied)!=set(expected):
+        raise HTTPException(422,"routine_order must contain every known routine exactly once")
+    return [str(key) for key in supplied]
+
+def routine_order_for_profile(db,nest_id):
+    for key in (nest_id,"__global__"):
+        row=db.execute("SELECT routine_order_json FROM nest_routine_orders WHERE nest_id=?",(key,)).fetchone()
+        if row:
+            try:
+                saved=json.loads(row["routine_order_json"] or "[]")
+                if isinstance(saved,list) and len(saved)==len(CATALOG) and len(set(saved))==len(CATALOG) and set(saved)==set(CATALOG): return saved
+            except (ValueError,TypeError): pass
+    return list(CATALOG)
 
 def profile_data(db,nest_id,account):
     rows=db.execute("SELECT * FROM nest_routine_profiles WHERE nest_id=?",(nest_id,)).fetchall()
@@ -239,14 +529,18 @@ def profile_data(db,nest_id,account):
         enabled=False; cooldown=24; last=None; last_status=None
         if row:
             enabled=bool(row["enabled"]); cooldown=int(row["cooldown_hours"]); last=row["last_run_at"]; last_status=row["last_status"]
-            try: options.update(json.loads(row["sub_options_json"] or "{}"))
-            except (ValueError,TypeError): pass
+            try: options=safe_options(key,json.loads(row["sub_options_json"] or "{}"))
+            except (ValueError,TypeError,HTTPException): pass
         last_dt=parse_time(last); next_dt=last_dt+timedelta(hours=cooldown) if last_dt else None
         remaining=max(0,int((next_dt-current).total_seconds())) if next_dt else 0
         routines.append({"routine_key":key,"label":label,"group":group,"enabled":enabled,"sub_options":options,
             "cooldown_hours":cooldown,"last_run_at":last,"next_available_at":next_dt.isoformat() if next_dt else None,
             "remaining_seconds":remaining,"cooldown_state":"Cooldown" if remaining else "Ready","last_status":last_status})
+    routine_order=routine_order_for_profile(db,nest_id)
+    order_index={key:index for index,key in enumerate(routine_order)}
+    routines.sort(key=lambda item:order_index.get(item["routine_key"],len(order_index)))
     rules_row=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id=?",(nest_id,)).fetchone()
+    if not rules_row:rules_row=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id='__global__'").fetchone()
     execution_rules={key:(dict(value) if isinstance(value,dict) else value) for key,value in DEFAULT_EXECUTION_RULES.items()}
     if rules_row:
         try:
@@ -254,12 +548,47 @@ def profile_data(db,nest_id,account):
             execution_rules=safe_execution_rules(saved)
         except (ValueError,TypeError,HTTPException):
             pass
-    return {"nest_id":nest_id,"nest_label":account["label"],"routine_count":len(routines),"routines":routines,"execution_rules":execution_rules}
+    return {"nest_id":nest_id,"nest_label":account["label"],"routine_count":len(routines),"routines":routines,"routine_order":routine_order,"execution_rules":execution_rules}
 
 def normalize_quiz_text(value:str)->str:
     value=unicodedata.normalize('NFKC',str(value or '')).casefold()
     value=re.sub(r"[^\w\s]"," ",value,flags=re.UNICODE)
     return " ".join(value.split())
+
+def quiz_question_similarity(left: str, right: str) -> float:
+    """Conservative normalized OCR similarity in [0, 1]; callers enforce 0.80."""
+    a=normalize_quiz_text(left)
+    b=normalize_quiz_text(right)
+    if not a or not b:
+        return 0.0
+    if a==b or a in b or b in a:
+        return 1.0
+    sequence=SequenceMatcher(None,a,b,autojunk=False).ratio()
+    left_tokens=set(a.split())
+    right_tokens=set(b.split())
+    overlap=(2*len(left_tokens & right_tokens)/max(1,len(left_tokens)+len(right_tokens)))
+    return max(sequence,overlap)
+
+
+def _unique_verified_quiz_match(question: str, entries: list[dict], threshold: float=0.80):
+    """Pick one unambiguous best entry; never break close scores by file order."""
+    ranked=[]
+    for entry in entries:
+        candidates=[entry.get("question",""),*(entry.get("aliases") or [])]
+        score=max(
+            (quiz_question_similarity(question,value)
+             for value in candidates if isinstance(value,str)),
+            default=0.0,
+        )
+        if score>=threshold:
+            ranked.append((score,entry))
+    ranked.sort(key=lambda item:item[0],reverse=True)
+    if not ranked:
+        return None
+    if len(ranked)>1 and ranked[0][0]-ranked[1][0]<0.05:
+        return None
+    return ranked[0]
+
 
 def load_quiz_bank():
     try:
@@ -267,6 +596,37 @@ def load_quiz_bank():
         return data if isinstance(data,dict) and isinstance(data.get('entries'),list) else {"bank_status":"invalid","entries":[]}
     except (OSError,ValueError,TypeError):
         return {"bank_status":"unavailable","entries":[]}
+
+def lookup_verified_quiz_entry(question: str):
+    """Return a unique >=80% verified quiz match with options and a valid answer index."""
+    needle=normalize_quiz_text(question)
+    if not needle:
+        return None
+    verified=[
+        entry for entry in load_quiz_bank().get("entries",[])
+        if isinstance(entry,dict) and entry.get("verified") is True
+    ]
+    match=_unique_verified_quiz_match(needle,verified,threshold=0.80)
+    if match is None:
+        return None
+    confidence,entry=match
+    options = entry.get("options")
+    correct_index = entry.get("correct_index")
+    if (
+        not isinstance(options, list)
+        or not options
+        or isinstance(correct_index, bool)
+        or not isinstance(correct_index, int)
+        or not 0 <= correct_index < len(options)
+        or options[correct_index] != entry.get("answer")
+    ):
+        return None
+    return {
+        **entry,
+        "options": [str(option) for option in options],
+        "correct_index": correct_index,
+        "match_confidence": round(confidence,4),
+    }
 
 @router.get("/api/quiz/status")
 def quiz_bank_status():
@@ -282,34 +642,89 @@ def quiz_bank_status():
         "source_revision": bank.get("source_revision"),
         "verified_count": verified_count,
         "entry_count": len(bank.get("entries", [])),
-        "require_human_confirmation": True,
+        "require_human_confirmation": False,
     }
 
 
 @router.post("/api/quiz/lookup")
-def quiz_lookup(payload:QuizLookupInput):
-    bank=load_quiz_bank(); needle=normalize_quiz_text(payload.question)
-    verified_count = sum(
-        1 for entry in bank.get('entries', [])
-        if isinstance(entry, dict) and entry.get('verified') is True
-    )
-    if not needle or not bank.get('entries'):
-        return {"matched":False,"status":"bank_empty" if not bank.get('entries') else "no_match","answer":None,
-            "bank_status":bank.get('bank_status','unknown'),"verified_count":verified_count,
-            "require_human_confirmation":True}
-    matches=[]
-    for entry in bank.get('entries',[]):
-        if not isinstance(entry,dict) or entry.get('verified') is not True: continue
-        candidates=[entry.get('question',''),*(entry.get('aliases') or [])]
-        if needle in [normalize_quiz_text(value) for value in candidates if isinstance(value,str)]: matches.append(entry)
-    if len(matches)!=1:
-        return {"matched":False,"status":"ambiguous" if matches else "no_match","answer":None,
-            "bank_status":bank.get('bank_status','unknown'),"verified_count":verified_count,
-            "require_human_confirmation":True}
-    match=matches[0]
-    return {"matched":True,"status":"exact_match","question":match.get('question'),"answer":match.get('answer'),
-        "verified":True,"source":match.get('source'),"bank_status":bank.get('bank_status','unknown'),
-        "require_human_confirmation":True}
+def quiz_lookup(payload: QuizLookupInput):
+    bank = load_quiz_bank()
+    needle = normalize_quiz_text(payload.question)
+    verified_entries = [
+        entry for entry in bank.get("entries", [])
+        if isinstance(entry, dict) and entry.get("verified") is True
+    ]
+    verified_count = len(verified_entries)
+    if not needle or not bank.get("entries"):
+        return {
+            "matched": False,
+            "status": "bank_empty" if not bank.get("entries") else "no_match",
+            "answer": None,
+            "bank_status": bank.get("bank_status", "unknown"),
+            "verified_count": verified_count,
+            "require_human_confirmation": False,
+        }
+    best=_unique_verified_quiz_match(needle,verified_entries,threshold=0.80)
+    if best is None:
+        return {
+            "matched": False,
+            "status": "no_match",
+            "answer": None,
+            "confidence_threshold": 0.80,
+            "bank_status": bank.get("bank_status", "unknown"),
+            "verified_count": verified_count,
+            "require_human_confirmation": False,
+        }
+    confidence,match=best
+    # The public lookup remains useful for older verified bank entries that
+    # only store question/answer. The Katydid executor uses the stricter
+    # lookup_verified_quiz_entry helper which requires the answer options/index.
+    return {
+        "matched": True,
+        "status": "exact_match" if confidence>=0.999 else "fuzzy_match",
+        "match_confidence": round(confidence,4),
+        "question": match.get("question"),
+        "answer": match.get("answer"),
+        "options": match.get("options") if isinstance(match.get("options"), list) else None,
+        "correct_index": match.get("correct_index"),
+        "verified": True,
+        "source": match.get("source"),
+        "bank_status": bank.get("bank_status", "unknown"),
+        "verified_count": verified_count,
+        "require_human_confirmation": False,
+    }
+
+@router.get("/api/routines/order-defaults")
+def get_routine_order_defaults():
+    with connect() as db: return {"routine_order":routine_order_for_profile(db,"__global__")}
+
+@router.put("/api/routines/order-defaults")
+def put_routine_order_defaults(payload:RoutineOrderUpdate):
+    order=safe_routine_order(payload.routine_order);ts=stamp()
+    with connect() as db:
+        db.execute("""INSERT INTO nest_routine_orders(nest_id,routine_order_json,updated_at)
+            VALUES('__global__',?,?) ON CONFLICT(nest_id) DO UPDATE SET
+            routine_order_json=excluded.routine_order_json,updated_at=excluded.updated_at""",
+            (json.dumps(order,separators=(",",":")),ts))
+    return {"routine_order":order,"updated_at":ts}
+
+@router.get("/api/rules/execution-defaults")
+def get_execution_rule_defaults():
+    with connect() as db:
+        row=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id='__global__'").fetchone()
+        try:rules=safe_execution_rules(json.loads(row["execution_rules_json"] or "{}")) if row else safe_execution_rules({})
+        except (ValueError,TypeError,HTTPException):rules=safe_execution_rules({})
+        return {"execution_rules":rules}
+
+@router.put("/api/rules/execution-defaults")
+def put_execution_rule_defaults(payload:ExecutionRulesUpdate):
+    rules=safe_execution_rules(payload.execution_rules);ts=stamp()
+    with connect() as db:
+        db.execute("""INSERT INTO nest_execution_rules(nest_id,execution_rules_json,updated_at)
+            VALUES('__global__',?,?) ON CONFLICT(nest_id) DO UPDATE SET
+            execution_rules_json=excluded.execution_rules_json,updated_at=excluded.updated_at""",
+            (json.dumps(rules,separators=(",",":")),ts))
+    return {"execution_rules":rules,"updated_at":ts}
 
 @router.get("/api/nests/{nest_id}/routines")
 def get_routines(nest_id:str):
@@ -334,6 +749,12 @@ def _persist_routine_profile(db, nest_id: str, account: dict, payload: RoutineUp
             VALUES(?,?,?) ON CONFLICT(nest_id) DO UPDATE SET
             execution_rules_json=excluded.execution_rules_json,updated_at=excluded.updated_at""",
             (nest_id,json.dumps(execution_rules,separators=(",",":")),ts))
+    if payload.routine_order is not None:
+        routine_order=safe_routine_order(payload.routine_order)
+        db.execute("""INSERT INTO nest_routine_orders(nest_id,routine_order_json,updated_at)
+            VALUES(?,?,?) ON CONFLICT(nest_id) DO UPDATE SET
+            routine_order_json=excluded.routine_order_json,updated_at=excluded.updated_at""",
+            (nest_id,json.dumps(routine_order,separators=(",",":")),ts))
     return profile_data(db,nest_id,account)
 
 
@@ -352,9 +773,10 @@ def _ensure_instance_profile(db, instance_id: str, instance_name: str) -> str:
             (nest_id,routine_key,enabled,sub_options_json,cooldown_hours,updated_at)
             VALUES(?,?,0,?,24,?)""",
             (profile_key,routine_key,json.dumps(defaults,separators=(",",":")),ts))
+    global_rules=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id='__global__'").fetchone()
+    initial_rules=global_rules["execution_rules_json"] if global_rules else json.dumps(DEFAULT_EXECUTION_RULES,separators=(",",":"))
     db.execute("""INSERT OR IGNORE INTO nest_execution_rules(nest_id,execution_rules_json,updated_at)
-        VALUES(?,?,?)""",
-        (profile_key,json.dumps(DEFAULT_EXECUTION_RULES,separators=(",",":")),ts))
+        VALUES(?,?,?)""",(profile_key,initial_rules,ts))
     return profile_key
 
 
@@ -362,9 +784,9 @@ def _ensure_instance_profile(db, instance_id: str, instance_name: str) -> str:
 def get_instance_routines(instance_id: str):
     with connect() as db:
         instance=db.execute("""SELECT id,name FROM android_instances
-            WHERE id=? AND emulator_engine='LDPlayer' AND emulator_index IS NOT NULL""",(instance_id,)).fetchone()
+            WHERE id=?""",(instance_id,)).fetchone()
         if not instance:
-            raise HTTPException(404,"Discovered LDPlayer instance not found")
+            raise HTTPException(404,"Android emulator instance not found")
         profile_key=_ensure_instance_profile(db,instance_id,instance["name"])
         return profile_data(db,profile_key,{"label":instance["name"]})
 
@@ -373,11 +795,317 @@ def get_instance_routines(instance_id: str):
 def put_instance_routines(instance_id: str,payload: RoutineUpdate):
     with connect() as db:
         instance=db.execute("""SELECT id,name FROM android_instances
-            WHERE id=? AND emulator_engine='LDPlayer' AND emulator_index IS NOT NULL""",(instance_id,)).fetchone()
+            WHERE id=?""",(instance_id,)).fetchone()
         if not instance:
-            raise HTTPException(404,"Discovered LDPlayer instance not found")
+            raise HTTPException(404,"Android emulator instance not found")
         profile_key=_ensure_instance_profile(db,instance_id,instance["name"])
         return _persist_routine_profile(db,profile_key,{"label":instance["name"]},payload)
+
+
+
+def _instance_profile_key(db, instance_id: str, instance_name: str) -> tuple[str, dict]:
+    instance=db.execute("SELECT id,name,emulator_engine FROM android_instances WHERE id=?",(instance_id,)).fetchone()
+    if not instance:
+        raise HTTPException(404,"Android emulator instance not found: "+instance_id)
+    if instance["emulator_engine"]!="LDPlayer":
+        raise HTTPException(422,"Farm profile operations currently support LDPlayer slots only.")
+    assignment=db.execute("""SELECT a.id,a.label,a.account_reference
+        FROM assignments x JOIN accounts a ON a.id=x.account_id
+        WHERE x.instance_id=? AND x.released_at IS NULL LIMIT 1""",(instance_id,)).fetchone()
+    if assignment:
+        key=str(assignment["account_reference"] or assignment["id"])
+        account={"label":assignment["label"]}
+    else:
+        key=_ensure_instance_profile(db,instance_id,instance["name"])
+        account={"label":instance["name"]}
+    return key,account
+
+
+def _resolve_clone_profile(db, profile_id: str) -> tuple[str, dict]:
+    value=str(profile_id or "").strip()
+    if value.startswith("character:"):
+        account=find_nest(db,value)
+        return value, {"label":account["label"]}
+    return _instance_profile_key(db,value,"")
+
+
+@router.post("/api/routines/clone")
+def clone_routine_settings(payload:RoutineCloneInput):
+    source_id=payload.source_nest_id or payload.source_instance_id
+    targets=list(dict.fromkeys(
+        str(value).strip() for value in
+        (payload.target_nest_ids if payload.target_nest_ids else payload.target_instance_ids)
+        if str(value).strip()
+    ))
+    if not source_id or not targets:
+        raise HTTPException(422,"Select a source nest profile and at least one destination nest profile.")
+    if source_id in targets:
+        raise HTTPException(422,"The source nest cannot also be a clone destination.")
+    with connect() as db:
+        source_key,source_account=_resolve_clone_profile(db,source_id)
+        source=profile_data(db,source_key,source_account)
+        target_records=[]
+        for target_id in targets:
+            target_key,target_account=_resolve_clone_profile(db,target_id)
+            if target_key==source_key:
+                raise HTTPException(422,"The source nest cannot also be a clone destination.")
+            target_records.append((target_id,target_key,target_account))
+        summary={
+            # Keep the original slot-level response keys for existing clients;
+            # character-aware clients additionally use the *_nest_id fields.
+            "source_instance_id":payload.source_instance_id,
+            "source_nest_id":source_id,
+            "source_nest":source["nest_label"],
+            "routine_count":len(source["routines"]),
+            "priority_count":len(source["routine_order"]),
+            "execution_rules_included":True,
+            "target_count":len(target_records),
+            "targets":[{"instance_id":item[0],"nest_id":item[0],"nest_label":item[2]["label"]} for item in target_records],
+            "confirmation_required":not payload.confirmed,
+        }
+        if not payload.confirmed:
+            return summary
+        update=RoutineUpdate(
+            routines=[
+                RoutineRule(
+                    routine_key=item["routine_key"],
+                    enabled=item["enabled"],
+                    cooldown_hours=item["cooldown_hours"],
+                    sub_options=item["sub_options"],
+                )
+                for item in source["routines"]
+            ],
+            routine_order=source["routine_order"],
+            execution_rules=source["execution_rules"],
+        )
+        updated=[]
+        for target_id,target_key,target_account in target_records:
+            cloned=_persist_routine_profile(db,target_key,target_account,update)
+            updated.append({
+                "instance_id":target_id,
+                "nest_id":target_id,
+                "nest_label":cloned["nest_label"],
+                "routine_count":cloned["routine_count"],
+            })
+    return {
+        **summary,
+        "confirmation_required":False,
+        "cloned":True,
+        "updated":updated,
+        "updated_at":stamp(),
+    }
+
+
+BUILTIN_FARM_PRESETS={
+    "standard_daily_farm":{
+        "label":"Standard Daily Farm",
+        "enabled":["daily_login_rewards","base_rewards","quest_rewards","daily_quest",
+                   "train_ants","gather_resources","collect_resources","shield",
+                   "alliance_hub","event_center_sweep"],
+        "priority":["daily_quest","daily_login_rewards","base_rewards","quest_rewards",
+                    "train_ants","gather_resources","collect_resources","shield",
+                    "alliance_hub","event_center_sweep"],
+        "rules":{},
+    },
+    "ace_ant_hatch_evolution":{
+        "label":"Ace Ant — Hatch & Evolution Day",
+        "enabled":["hatch_special_ants","research","building_upgrading","in_game_quiz","event_center_sweep"],
+        "priority":["hatch_special_ants","research","building_upgrading","in_game_quiz","event_center_sweep"],
+        "rules":{},
+    },
+    "ace_ant_troop_training":{
+        "label":"Ace Ant — Troop Training Day",
+        "enabled":["train_ants","alliance_hub","alliance_tasks","daily_quest","shield"],
+        "priority":["train_ants","alliance_hub","alliance_tasks","daily_quest","shield"],
+        "rules":{},
+    },
+    "kill_event_lockdown":{
+        "label":"Kill Event (KE) — Lockdown & Shield Watch",
+        "enabled":["shield","heal_wounded","alliance_hub"],
+        "priority":["shield","heal_wounded","alliance_hub"],
+        "rules":{
+            "under_attack_override":{"enabled":True,"auto_bubble":True,"pause_outbound_marches":True},
+        },
+    },
+}
+
+
+def _build_builtin_preset(profile:dict,preset_id:str)->RoutineUpdate:
+    preset=BUILTIN_FARM_PRESETS.get(preset_id)
+    if not preset:
+        raise HTTPException(404,"Farm preset not found.")
+    enabled=set(preset["enabled"])
+    by_key={item["routine_key"]:item for item in profile["routines"]}
+    order=[key for key in preset["priority"] if key in by_key]
+    order.extend(key for key in profile["routine_order"] if key not in order)
+    rules={key:(dict(value) if isinstance(value,dict) else value)
+           for key,value in profile["execution_rules"].items()}
+    for key,value in preset["rules"].items():
+        rules[key].update(value)
+    routines=[]
+    for key in order:
+        current=by_key[key]
+        options=dict(current["sub_options"])
+        if key=="train_ants":
+            for prefix in ("melee","ranged","haste","mover"):
+                options[prefix+"_barracks_enabled"]=True
+                options[prefix+"_barracks_tier"]=options.get(prefix+"_barracks_tier","Highest Unlocked (Auto)")
+        if key=="gather_resources" and preset_id=="kill_event_lockdown":
+            current["enabled"]=False
+        routines.append(RoutineRule(
+            routine_key=key,
+            enabled=(key in enabled),
+            cooldown_hours=current["cooldown_hours"],
+            sub_options=options,
+        ))
+    return RoutineUpdate(routines=routines,routine_order=order,execution_rules=rules)
+
+
+@router.get("/api/routines/presets")
+def get_farm_presets():
+    with connect() as db:
+        custom=db.execute("SELECT preset_id,label,created_at,updated_at FROM farm_presets ORDER BY label").fetchall()
+    return {
+        "built_in":[{"preset_id":key,"label":item["label"],"custom":False}
+                    for key,item in BUILTIN_FARM_PRESETS.items()],
+        "custom":[{**dict(row),"custom":True} for row in custom],
+    }
+
+
+@router.post("/api/routines/presets")
+def save_custom_farm_preset(payload:CustomPresetInput):
+    order=safe_routine_order(payload.routine_order)
+    execution_rules=safe_execution_rules(payload.execution_rules)
+    seen=set()
+    normalized=[]
+    for item in payload.routines:
+        if item.routine_key not in CATALOG or item.routine_key in seen:
+            raise HTTPException(422,"Custom preset contains an unknown or duplicate routine.")
+        seen.add(item.routine_key)
+        normalized.append(RoutineRule(
+            routine_key=item.routine_key,
+            enabled=item.enabled,
+            cooldown_hours=item.cooldown_hours,
+            sub_options=safe_options(item.routine_key,item.sub_options),
+        ))
+    if seen!=set(CATALOG):
+        raise HTTPException(422,"Custom preset must include every routine profile.")
+    preset_id="custom_"+uuid4().hex[:16]
+    ts=stamp()
+    data={
+        "routines":[item.model_dump() for item in normalized],
+        "routine_order":order,
+        "execution_rules":execution_rules,
+    }
+    with connect() as db:
+        db.execute("""INSERT INTO farm_presets(preset_id,label,preset_json,created_at,updated_at)
+            VALUES(?,?,?,?,?)""",(preset_id,payload.label.strip(),json.dumps(data,separators=(",",":")),ts,ts))
+    return {"preset_id":preset_id,"label":payload.label.strip(),"custom":True,"created_at":ts}
+
+
+@router.post("/api/routines/presets/apply")
+def apply_farm_preset(payload:PresetApplyInput):
+    blocked=0
+    with connect() as db:
+        profile_key,account=_instance_profile_key(db,payload.instance_id,"")
+        current=profile_data(db,profile_key,account)
+        if payload.preset_id in BUILTIN_FARM_PRESETS:
+            update=_build_builtin_preset(current,payload.preset_id)
+        else:
+            row=db.execute("SELECT preset_json FROM farm_presets WHERE preset_id=?",(payload.preset_id,)).fetchone()
+            if not row:
+                raise HTTPException(404,"Farm preset not found.")
+            try:
+                saved=json.loads(row["preset_json"])
+                update=RoutineUpdate(**saved)
+            except (ValueError,TypeError,Exception) as exc:
+                raise HTTPException(422,"Saved custom preset is invalid.") from exc
+        saved_profile=_persist_routine_profile(db,profile_key,account,update)
+        if payload.preset_id=="kill_event_lockdown":
+            # Do not let already queued outbound world-map work fire after the
+            # lockdown preset is applied. Running marches are left untouched;
+            # the executor cannot safely recall an existing field march yet.
+            blocked=db.execute("""UPDATE automation_tasks
+                SET status='blocked',last_error='Kill Event lockdown: queued outbound march task cancelled.',
+                    updated_at=?
+                WHERE instance_id=? AND status='queued'
+                  AND routine_key IN ('gather_resources','mantis_gathering','hunt_predator',
+                                      'host_rally','join_rally','adventure','dark_cavern')""",
+                (stamp(),payload.instance_id)).rowcount
+    # Log on a fresh connection only after the profile and queued-task
+    # transaction commits; this avoids locking SQLite from a second writer.
+    if payload.preset_id=="kill_event_lockdown":
+        record_execution_log(
+            payload.instance_id,"Kill Event Lockdown","WARN",
+            f"Disabled outbound routine scheduling and blocked {blocked} queued outbound task(s). "
+            "Already deployed field marches must still be recalled manually.",
+        )
+    return saved_profile
+
+
+@router.get("/api/farm-ledger")
+def get_farm_ledger():
+    with connect() as db:
+        rows=db.execute("""
+            SELECT l.*,i.name AS instance_name,i.emulator_index,i.status AS instance_status,
+                   a.label AS account_label
+            FROM nest_ledger l
+            JOIN android_instances i ON i.id=l.instance_id
+            LEFT JOIN assignments x ON x.instance_id=i.id AND x.released_at IS NULL
+            LEFT JOIN accounts a ON a.id=x.account_id
+            ORDER BY COALESCE(a.label,i.name),i.name
+        """).fetchall()
+    return {"entries":[dict(row) for row in rows],"count":len(rows),"captured_at":stamp()}
+
+
+@router.get("/api/farm-ledger/export")
+def export_farm_ledger_csv():
+    import csv
+    import io
+    data=get_farm_ledger()
+    stream=io.StringIO()
+    fields=("account_label","instance_name","food","leaf","water","fungus","diamonds",
+            "shield_seconds","daily_quest_points","daily_quest_total","last_run_at","captured_at")
+    writer=csv.DictWriter(stream,fieldnames=fields,extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(data["entries"])
+    return Response(
+        content=stream.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition":'attachment; filename="monkeybot-farm-ledger.csv"'},
+    )
+
+
+@router.post("/api/farm-ledger/sync")
+def sync_farm_ledger_to_swarm_hub():
+    import os
+    import urllib.request
+    from urllib.parse import urlparse
+    endpoint=os.getenv("SWARM_HUB_SYNC_URL","").strip()
+    token=os.getenv("SWARM_HUB_SYNC_TOKEN","").strip()
+    if not endpoint or not token:
+        return {
+            "synced":False,
+            "reason":"Swarm Hub sync is not configured on this desktop host. Set SWARM_HUB_SYNC_URL and SWARM_HUB_SYNC_TOKEN first.",
+        }
+    parsed=urlparse(endpoint)
+    if parsed.scheme!="https" or not parsed.hostname:
+        raise HTTPException(422,"Swarm Hub sync endpoint must be HTTPS.")
+    body=json.dumps(get_farm_ledger(),separators=(",",":")).encode("utf-8")
+    request=urllib.request.Request(
+        endpoint,data=body,method="POST",
+        headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request,timeout=8) as response:
+            status=int(response.status)
+            if not 200<=status<300:
+                raise HTTPException(502,"Swarm Hub rejected the ledger payload.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502,"Swarm Hub synchronization failed: "+str(exc)[:180]) from exc
+    return {"synced":True,"entry_count":get_farm_ledger()["count"],"status_code":status}
 
 
 @router.get("/api/logs")
@@ -459,17 +1187,44 @@ def claim_task(task_id:str,payload:ClaimInput):
         opts=dict(CATALOG[task["routine_key"]][2])
         try: opts.update(json.loads(rule["sub_options_json"] or "{}"))
         except (ValueError,TypeError): pass
-        if task["routine_key"]=="gather_resources" and opts.get("collection_tile_guard",True):
+        rules_row=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id=?",(task["nest_id"],)).fetchone()
+        if not rules_row:rules_row=db.execute("SELECT execution_rules_json FROM nest_execution_rules WHERE nest_id='__global__'").fetchone()
+        try:execution_rules=safe_execution_rules(json.loads(rules_row["execution_rules_json"] or "{}")) if rules_row else safe_execution_rules({})
+        except (ValueError,TypeError):execution_rules=safe_execution_rules({})
+        reserve=execution_rules.get("stamina_ap_reserve",{})
+        if reserve.get("enabled") and task["routine_key"] in {"hunt_predator","host_rally","join_rally"}:
+            for field,minimum in (("stamina",int(reserve.get("min_stamina",30))),("ap",int(reserve.get("min_ap",20)))):
+                value=payload.preflight.get(field)
+                if isinstance(value,bool) or not isinstance(value,(int,float)):
+                    blocked=f"Reserve Floor: verified {field.upper()} preflight is required before this stamina/AP routine can start."
+                    break
+                if float(value)<minimum:
+                    blocked=f"Reserve Floor: {field.upper()} is {value}, below the configured minimum of {minimum}; routine paused."
+                    break
+        override=execution_rules.get("under_attack_override",{})
+        preflight=payload.preflight or {}
+        if override.get("enabled",True):
+            if preflight.get("incoming_attack_border") is True or preflight.get("under_attack") is True:
+                blocked="Emergency Override: incoming-attack preflight detected; outbound activity is paused."
+            else:
+                shield_minutes=preflight.get("peace_shield_minutes")
+                if isinstance(shield_minutes,(int,float)) and not isinstance(shield_minutes,bool) and shield_minutes<=int(override.get("shield_threshold_minutes",15)):
+                    blocked=f"Emergency Override: Peace Shield has {shield_minutes} minute(s) remaining; outbound activity is paused."
+        if not blocked and task["routine_key"]=="gather_resources" and opts.get("collection_tile_guard",True):
             if not payload.target_tile_id or payload.target_tile_occupied is None: raise HTTPException(409,"Tile preflight requires tile ID and verified occupancy")
             if payload.target_tile_occupied: blocked="Occupied tile blocked by collection tile guard."
-        if task["routine_key"]=="dark_cavern" and opts.get("require_confirmation",True) and payload.preflight.get("operator_confirmed") is not True:
+        if not blocked and task["routine_key"]=="dark_cavern" and opts.get("require_confirmation",True) and payload.preflight.get("operator_confirmed") is not True:
             blocked="Dark Cavern requires explicit operator confirmation before the task can be claimed."
-        if task["routine_key"]=="showdown_sweep" and opts.get("ocr_quest_preflight",True):
+        if not blocked and task["routine_key"]=="showdown_sweep" and opts.get("ocr_quest_preflight",True):
             p=payload.preflight; score=p.get("ocr_confidence")
             if p.get("quest_visible") is not True or p.get("sweep_available") is not True or isinstance(score,bool) or not isinstance(score,(int,float)) or float(score)<float(opts["minimum_ocr_confidence"]):
                 blocked="Showdown OCR preflight did not verify quest visibility, sweep availability, and confidence."
         ts=current.isoformat()
         if blocked:
+            if blocked.startswith("Emergency Override:"):
+                db.execute("UPDATE android_instances SET bot_enabled=0,updated_at=? WHERE id=?",(ts,payload.instance_id))
+                db.execute("""UPDATE automation_tasks SET status='blocked',last_error=?,updated_at=?
+                    WHERE instance_id=? AND status='queued' AND id<>?""",(blocked,ts,payload.instance_id,task_id))
             db.execute("UPDATE automation_tasks SET status='blocked',last_error=?,updated_at=? WHERE id=?",(blocked,ts,task_id))
         else:
             lease=(current+timedelta(minutes=5)).isoformat()
@@ -675,9 +1430,21 @@ def post_screen(instance_id:str,payload:ScreenFrame,request:Request):
         db.execute("UPDATE android_instances SET runtime_seen_at=?,updated_at=? WHERE id=?",(ts,stamp(),instance_id))
     return {"instance_id":instance_id,"captured_at":ts,"screen_state":payload.screen_state}
 
+def _fast_screen_jpeg(frame:bytes)->tuple[bytes,int,int]:
+    from io import BytesIO
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(frame)) as opened:
+            opened.load();image=opened.convert("RGB");width,height=image.size
+            if width>640:image=image.resize((640,max(1,round(height*640/width))),Image.Resampling.LANCZOS)
+            width,height=image.size;buffer=BytesIO();image.save(buffer,format="JPEG",quality=72,optimize=True)
+            return buffer.getvalue(),width,height
+    except Exception as exc:
+        raise HTTPException(502,"Live screen frame could not be converted to a fast JPEG preview") from exc
+
 @router.get("/api/instances/{instance_id}/screen")
-def get_screen(instance_id:str):
-    """Return an Android-agent frame when available, otherwise capture LDPlayer on the host."""
+def get_screen(instance_id:str,mode:Literal["fast","full"]=Query(default="full")):
+    """Return a low-bandwidth JPEG preview or the full stored/captured frame."""
     with connect() as db:
         row=db.execute("""SELECT i.id,i.name,i.emulator_engine,i.emulator_index,i.adb_port,
                 i.endpoint,i.console_path,i.emulator_state,f.frame,f.mime_type,f.screen_state,
@@ -688,10 +1455,12 @@ def get_screen(instance_id:str):
     if not row:
         raise HTTPException(404,"Android emulator instance not found")
     if row["frame"] is not None:
-        return {"instance_id":instance_id,"instance_name":row["name"],"mime_type":row["mime_type"],
-            "screen_state":row["screen_state"],"width":row["width"],"height":row["height"],
+        frame=bytes(row["frame"]);mime_type=row["mime_type"];width=row["width"];height=row["height"]
+        if mode=="fast":frame,width,height=_fast_screen_jpeg(frame);mime_type="image/jpeg"
+        return {"instance_id":instance_id,"instance_name":row["name"],"mime_type":mime_type,
+            "screen_state":row["screen_state"],"width":width,"height":height,
             "captured_at":row["captured_at"],"recognized_at":row["recognized_at"],
-            "frame_base64":base64.b64encode(row["frame"]).decode("ascii")}
+            "frame_base64":base64.b64encode(frame).decode("ascii")}
     if row["emulator_engine"]!="LDPlayer" or row["emulator_index"] is None or not row["console_path"]:
         raise HTTPException(404,"No screen frame has been reported by this agent")
     if row["emulator_state"]!="running":
@@ -715,6 +1484,7 @@ def get_screen(instance_id:str):
         raise HTTPException(504,str(exc)) from exc
     except (RuntimeError,ValueError) as exc:
         raise HTTPException(502,str(exc)) from exc
+    if mode=="fast":frame,width,height=_fast_screen_jpeg(frame)
     return {"instance_id":instance_id,"instance_name":row["name"],"name":row["name"],
         "mime_type":"image/jpeg","screen_state":"running","width":width,"height":height,
         "captured_at":stamp(),"recognized_at":None,

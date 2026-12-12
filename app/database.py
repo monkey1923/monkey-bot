@@ -28,6 +28,22 @@ CREATE TABLE IF NOT EXISTS android_instances (
  adb_port INTEGER, emulator_state TEXT, console_path TEXT,
  bot_enabled INTEGER NOT NULL DEFAULT 0 CHECK(bot_enabled IN (0,1))
 );
+CREATE TABLE IF NOT EXISTS instance_characters (
+ id TEXT PRIMARY KEY,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ sort_order INTEGER NOT NULL,
+ game_state TEXT NOT NULL,
+ character_name TEXT NOT NULL,
+ queen_level INTEGER,
+ is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),
+ include_in_rotation INTEGER NOT NULL DEFAULT 1 CHECK(include_in_rotation IN (0,1)),
+ discovered_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(instance_id,game_state,character_name)
+);
+CREATE INDEX IF NOT EXISTS ix_instance_characters_order
+ ON instance_characters(instance_id,sort_order);
+
 CREATE TABLE IF NOT EXISTS compute_hosts (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT, architecture TEXT,
  provider TEXT, region TEXT, status TEXT NOT NULL DEFAULT 'planned'
@@ -78,6 +94,11 @@ CREATE TABLE IF NOT EXISTS nest_execution_rules (
  execution_rules_json TEXT NOT NULL DEFAULT '{}',
  updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS nest_routine_orders (
+ nest_id TEXT PRIMARY KEY,
+ routine_order_json TEXT NOT NULL DEFAULT '[]',
+ updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS automation_tasks (
  id TEXT PRIMARY KEY, nest_id TEXT NOT NULL, routine_key TEXT NOT NULL,
  instance_id TEXT REFERENCES android_instances(id) ON DELETE SET NULL,
@@ -117,6 +138,38 @@ CREATE TABLE IF NOT EXISTS network_guard_states (
  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS network_guard_recent ON network_guard_states(connected,checked_at DESC);
+CREATE TABLE IF NOT EXISTS nest_ledger (
+ instance_id TEXT PRIMARY KEY REFERENCES android_instances(id) ON DELETE CASCADE,
+ nest_id TEXT NOT NULL,
+ food INTEGER,
+ leaf INTEGER,
+ water INTEGER,
+ fungus INTEGER,
+ diamonds INTEGER,
+ shield_seconds INTEGER,
+ daily_quest_points INTEGER,
+ daily_quest_total INTEGER NOT NULL DEFAULT 150,
+ last_run_at TEXT,
+ captured_at TEXT NOT NULL,
+ raw_ocr TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS nest_ledger_nest ON nest_ledger(nest_id,captured_at DESC);
+CREATE TABLE IF NOT EXISTS farm_presets (
+ preset_id TEXT PRIMARY KEY,
+ label TEXT NOT NULL,
+ preset_json TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchdog_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ instance_id TEXT NOT NULL REFERENCES android_instances(id) ON DELETE CASCADE,
+ event_type TEXT NOT NULL,
+ detail TEXT NOT NULL,
+ occurred_at TEXT NOT NULL,
+ recovered INTEGER NOT NULL DEFAULT 0 CHECK(recovered IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS watchdog_events_instance ON watchdog_events(instance_id,occurred_at DESC);
 CREATE TABLE IF NOT EXISTS execution_logs (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  timestamp TEXT NOT NULL,

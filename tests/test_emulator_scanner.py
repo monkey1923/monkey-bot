@@ -14,7 +14,7 @@ from app.emulator_scanner import (
     capture_ldplayer_screen,
     _config_instance_index, _config_instance_name, _ldplayer_installation_records,
     _read_bluestacks_conf, read_ldplayer_adb_status, ldplayer_expected_adb_serials,
-    resolve_ldplayer_adb_serial,
+    resolve_ldplayer_adb_serial, resolve_tcp_adb_serial,
 )
 
 
@@ -150,6 +150,109 @@ class EmulatorScannerParserTests(unittest.TestCase):
         self.assertEqual(rows[0]["emulator_engine"], "BlueStacks")
 
 
+
+    def test_managed_ldplayer_slots_filter_ghost_adb_serials_by_console_and_transport_ports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            adb = root / "platform-tools" / "adb.exe"
+            adb.parent.mkdir()
+            adb.write_text("adb", encoding="utf-8")
+            managed = {
+                "discovery_key": "ldplayer9-3",
+                "name": "[LD9] Main Nest",
+                "provider": "LDPlayer",
+                "emulator_engine": "LDPlayer",
+                "emulator_index": 3,
+                "adb_port": 5561,
+                "emulator_state": "running",
+                "status": "online",
+                "endpoint": "127.0.0.1:5561",
+                "console_path": str(root / "ldconsole.exe"),
+            }
+
+            def find_executables(names):
+                return [] if "ldconsole.exe" in names else [adb]
+
+            adb_output = (
+                "List of devices attached\n"
+                "127.0.0.1:5561 device model:SM_G973N\n"
+                "emulator-5560 device model:V2218A\n"
+                "127.0.0.1:5579 device model:Other_Phone\n"
+            )
+            with (
+                patch("app.emulator_scanner.WINDOWS_ONLY", True),
+                patch("app.emulator_scanner._scan_ldplayer_filesystem", return_value=([], {})),
+                patch("app.emulator_scanner._find_executables", side_effect=find_executables),
+                patch("app.emulator_scanner._ldplayer_installation_records_with_status", return_value=([managed], {5561}, set())),
+                patch("app.emulator_scanner._provider_managed_records", return_value=([], set(), set())),
+                patch("app.emulator_scanner._run", return_value=adb_output),
+            ):
+                rows, _scanned = scan_host_emulators_with_status()
+
+        self.assertEqual([row["discovery_key"] for row in rows], ["ldplayer9-3", "adb:127.0.0.1:5579"])
+        self.assertEqual(rows[0]["name"], "[LD9] Main Nest")
+        self.assertEqual(rows[1]["name"], "[ADB] Other Phone")
+        self.assertNotIn("SM G973N", [row["name"] for row in rows])
+        self.assertNotIn("V2218A", [row["name"] for row in rows])
+
+    def test_ghost_adb_models_are_filtered_by_running_ld9_and_ld14_port_mappings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            adb = root / "platform-tools" / "adb.exe"
+            adb.parent.mkdir()
+            adb.write_text("adb", encoding="utf-8")
+            managed = [
+                {
+                    "discovery_key": "ldplayer9-0",
+                    "name": "[LD9] Main Nest",
+                    "provider": "LDPlayer",
+                    "emulator_engine": "LDPlayer",
+                    "emulator_index": 0,
+                    "adb_port": 5555,
+                    "emulator_state": "running",
+                    "status": "online",
+                    "endpoint": "127.0.0.1:5555",
+                    "console_path": str(root / "LDPlayer9" / "ldconsole.exe"),
+                },
+                {
+                    "discovery_key": "ldplayer14-5",
+                    "name": "[LD14] Farm Nest",
+                    "provider": "LDPlayer",
+                    "emulator_engine": "LDPlayer",
+                    "emulator_index": 5,
+                    "adb_port": 5565,
+                    "emulator_state": "running",
+                    "status": "online",
+                    "endpoint": "127.0.0.1:5565",
+                    "console_path": str(root / "LDPlayer14" / "ldconsole.exe"),
+                },
+            ]
+
+            def find_executables(names):
+                return [] if "ldconsole.exe" in names else [adb]
+
+            adb_output = (
+                "List of devices attached\n"
+                "127.0.0.1:5555 device model:SM_G973N\n"
+                "emulator-5564 device model:V2218A\n"
+                "127.0.0.1:5599 device model:Independent_Device\n"
+            )
+            with (
+                patch("app.emulator_scanner.WINDOWS_ONLY", True),
+                patch("app.emulator_scanner._scan_ldplayer_filesystem", return_value=([], {})),
+                patch("app.emulator_scanner._find_executables", side_effect=find_executables),
+                patch("app.emulator_scanner._ldplayer_installation_records_with_status", return_value=(managed, {5555, 5565}, set())),
+                patch("app.emulator_scanner._provider_managed_records", return_value=([], set(), set())),
+                patch("app.emulator_scanner._run", return_value=adb_output),
+            ):
+                rows, _scanned = scan_host_emulators_with_status()
+
+        self.assertEqual(
+            [row["discovery_key"] for row in rows],
+            ["ldplayer9-0", "ldplayer14-5", "adb:127.0.0.1:5599"],
+        )
+        self.assertEqual([row["name"] for row in rows[:2]], ["[LD9] Main Nest", "[LD14] Farm Nest"])
+        self.assertEqual(rows[2]["name"], "[ADB] Independent Device")
 
     def test_unmanaged_adb_devices_are_normalized_and_deduplicated_by_serial(self):
         with tempfile.TemporaryDirectory() as folder:

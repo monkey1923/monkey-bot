@@ -6,11 +6,14 @@ import json
 from datetime import datetime, timezone
 from unittest.mock import patch
 from pathlib import Path
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app.main import app
-from app.runtime_worker import enqueue_due_tasks
+from app.runtime_worker import enqueue_due_tasks, parse_reserve_readings
 from app.database import connect
-from app.automation import CATALOG, safe_options
+from app.automation import CATALOG, BUILDING_UPGRADE_TARGETS, safe_options, safe_execution_rules, _fast_screen_jpeg, train_ants_barracks
+from io import BytesIO
+from PIL import Image
 
 class AutomationTests(unittest.TestCase):
     def setUp(self):
@@ -33,7 +36,7 @@ class AutomationTests(unittest.TestCase):
         inst=self.client.post("/api/instances",headers=self.headers,json={"name":"emu"}).json()
         self.client.patch("/api/instances/"+inst["id"]+"/status",headers=self.headers,json={"status":"online"})
         self.client.post("/api/assignments",headers=self.headers,json={"account_id":self.account["id"],"instance_id":inst["id"]})
-        with connect() as db: db.execute("UPDATE android_instances SET bot_enabled=1 WHERE id=?",(inst["id"],))
+        with connect() as db: db.execute("UPDATE android_instances SET bot_enabled=1,emulator_engine='LDPlayer' WHERE id=?",(inst["id"],))
         token=self.client.post("/api/instances/"+inst["id"]+"/heartbeat-token",headers=self.headers).json()["heartbeat_token"]
         report=self.client.post("/api/instances/"+inst["id"]+"/network-health",headers={"Authorization":"Bearer "+token},json={"connected":True})
         self.assertEqual(report.status_code,200)
@@ -41,9 +44,73 @@ class AutomationTests(unittest.TestCase):
         return inst
     def set_rule(self,key,opts=None,cooldown=12):
         return self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"routines":[{"routine_key":key,"enabled":True,"cooldown_hours":cooldown,"sub_options":opts or {}}]})
-    def test_catalog_contains_all_27_safe_defaults(self):
+    def test_routine_order_persists_per_nest_and_uses_global_fallback(self):
+        original=self.client.get("/api/routines/order-defaults",headers=self.headers)
+        self.assertEqual(original.status_code,200)
+        default_order=original.json()["routine_order"]
+        custom_order=list(reversed(default_order))
+        saved_global=self.client.put("/api/routines/order-defaults",headers=self.headers,json={"routine_order":custom_order})
+        self.assertEqual(saved_global.status_code,200,saved_global.text)
+        created=self.client.post("/api/accounts",headers=self.headers,json={"label":"Global Defaults","account_reference":"nest-global-default"}).json()
+        inherited=self.client.get("/api/nests/nest-global-default/routines",headers=self.headers)
+        self.assertEqual(inherited.status_code,200,inherited.text)
+        self.assertEqual(inherited.json()["routine_order"],custom_order)
+        local_order=custom_order[1:]+custom_order[:1]
+        saved_local=self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"routines":[],"routine_order":local_order})
+        self.assertEqual(saved_local.status_code,200,saved_local.text)
+        loaded=self.client.get("/api/nests/nest-1/routines",headers=self.headers).json()
+        self.assertEqual(loaded["routine_order"],local_order)
+        with connect() as db:
+            rows=db.execute("SELECT nest_id,routine_order_json FROM nest_routine_orders WHERE nest_id IN ('__global__','nest-1')").fetchall()
+        self.assertEqual({row["nest_id"] for row in rows},{"__global__","nest-1"})
+
+    def test_execution_rule_defaults_persist_globally_with_validated_limits(self):
+        defaults=self.client.get("/api/rules/execution-defaults",headers=self.headers)
+        self.assertEqual(defaults.status_code,200)
+        rules=defaults.json()["execution_rules"]
+        self.assertEqual(rules["under_attack_override"]["shield_threshold_minutes"],15)
+        self.assertEqual(rules["stamina_ap_reserve"]["min_stamina"],30)
+        self.assertEqual(rules["rotation_limits"]["max_minutes"],30)
+        saved=self.client.put("/api/rules/execution-defaults",headers=self.headers,json={"execution_rules":{"rotation_limits":{"max_minutes":35}}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.client.post("/api/accounts",headers=self.headers,json={"label":"Global Rule Defaults","account_reference":"nest-global-rules"})
+        inherited_response=self.client.get("/api/nests/nest-global-rules/routines",headers=self.headers)
+        self.assertEqual(inherited_response.status_code,200,inherited_response.text)
+        inherited=inherited_response.json()
+        self.assertEqual(inherited["execution_rules"]["rotation_limits"]["max_minutes"],35)
+        with self.assertRaises(Exception) as caught:
+            safe_execution_rules({"rotation_limits":{"max_minutes":46}})
+        self.assertEqual(getattr(caught.exception,"status_code",None),422)
+        with self.assertRaises(Exception):
+            safe_execution_rules({"fatigue_micro_breaks":{"min_active_minutes":76}})
+
+    def test_reserve_parser_requires_explicit_stamina_and_ap_ocr_values(self):
+        self.assertEqual(
+            parse_reserve_readings("Stamina: 34/100   AP: 21/50"),
+            {"stamina": 34, "ap": 21},
+        )
+        self.assertEqual(
+            parse_reserve_readings("Stamina 19"),
+            {"stamina": 19, "ap": None},
+        )
+        self.assertEqual(
+            parse_reserve_readings("No reserve values visible"),
+            {"stamina": None, "ap": None},
+        )
+
+    def test_fast_screen_preview_resizes_to_640px_and_emits_jpeg(self):
+        source=Image.new("RGB",(1280,720),(22,33,44))
+        buffer=BytesIO();source.save(buffer,format="PNG")
+        jpeg,width,height=_fast_screen_jpeg(buffer.getvalue())
+        self.assertEqual((width,height),(640,360))
+        self.assertTrue(jpeg.startswith(bytes((255,216))))
+        with Image.open(BytesIO(jpeg)) as preview:
+            self.assertEqual(preview.format,"JPEG")
+            self.assertEqual(preview.size,(640,360))
+
+    def test_catalog_contains_all_28_safe_defaults(self):
         result=self.client.get("/api/nests/nest-1/routines",headers=self.headers)
-        self.assertEqual(result.status_code,200);self.assertEqual(result.json()["routine_count"],27)
+        self.assertEqual(result.status_code,200);self.assertEqual(result.json()["routine_count"],34)
         by_key={x["routine_key"]:x for x in result.json()["routines"]}
         self.assertTrue(by_key["gather_resources"]["sub_options"]["collection_tile_guard"])
         self.assertEqual(by_key["snail"]["group"],"Ants & Troops")
@@ -51,10 +118,175 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(by_key["pheromone"]["group"],"Ants & Troops")
         self.assertEqual(by_key["dark_cavern"]["group"],"World Map & Combat")
         self.assertTrue(by_key["in_game_quiz"]["sub_options"]["verified_answer_lookup_only"])
-    def test_desktop_game_specific_options_are_validated_and_100_percent_quiz_is_locked(self):
-        self.assertEqual(len(CATALOG), 27)
-        train = safe_options("train_ants", {"troop_tier": "T14", "troop_type": "Mover"})
-        self.assertEqual((train["troop_tier"], train["troop_type"]), ("T14", "Mover"))
+    def test_ant_legion_exact_building_catalog_and_zero_diamond_guards(self):
+        self.assertEqual(len(BUILDING_UPGRADE_TARGETS), 33)
+        self.assertEqual(len(set(BUILDING_UPGRADE_TARGETS)), 33)
+        self.assertIn("Vault", BUILDING_UPGRADE_TARGETS)
+        self.assertIn("Mechanical Scorpion", BUILDING_UPGRADE_TARGETS)
+        self.assertIn("Beast Den", BUILDING_UPGRADE_TARGETS)
+        building = safe_options("building_upgrading", {})
+        self.assertEqual(building["building_priority"], list(BUILDING_UPGRADE_TARGETS))
+        self.assertTrue(building["auto_follow_queen_prerequisites"])
+        self.assertTrue(building["require_resource_precheck"])
+        self.assertTrue(building["block_diamond_instant_upgrade"])
+        with self.assertRaises(HTTPException):
+            safe_options("building_upgrading", {"building_priority": ["Queen", "Not a Nest Building"]})
+        with self.assertRaises(HTTPException):
+            safe_options("building_upgrading", {"building_priority": ["Queen", "Queen"]})
+        with self.assertRaises(HTTPException):
+            safe_options("building_upgrading", {"block_diamond_instant_upgrade": False})
+        with self.assertRaises(HTTPException):
+            safe_options("building_upgrading", {"auto_follow_queen_prerequisites": False})
+
+    def test_building_priority_grid_covers_all_canonical_buildings_and_keeps_guardrails_locked(self):
+        html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function renderBuildingPrioritySelector", html)
+        for category in (
+            "Core & Tech", "Troop Habitats & Healing", "Hatchery & Companions",
+            "Resource Depots & Farms", "Combat & Exploration",
+        ):
+            self.assertIn(category, html)
+        for building in BUILDING_UPGRADE_TARGETS:
+            self.assertIn("'" + building + "'", html)
+        for action in ("all", "clear", "essentials", "toggle", "up", "down", "remove"):
+            self.assertIn("data-building-action", html)
+            self.assertIn("'" + action + "'", html)
+        self.assertIn("Auto-Follow Queen Prerequisites • LOCKED", html)
+        self.assertIn("Pre-Check RSS & Special Materials (Blueprint / Battle Badge / Mutant Spore) • LOCKED", html)
+        self.assertIn("Never use Diamond instant-upgrade • LOCKED", html)
+
+    def test_talent_task_switching_is_opt_in_to_unlocked_preset_path_and_locked_no_spend(self):
+        talents = safe_options("talents", {})
+        self.assertTrue(talents["auto_switch_by_task"])
+        self.assertFalse(talents["manual_override_enabled"])
+        self.assertTrue(safe_options("talents", {"manual_override_enabled": True})["manual_override_enabled"])
+        self.assertTrue(talents["use_free_actions_only"])
+        self.assertTrue(talents["unlocked_preset_only"])
+        self.assertEqual(talents["talent_path"], "Economy")
+        self.assertEqual(safe_options("talents", {"talent_path": "Combat"})["talent_path"], "Combat")
+        with self.assertRaises(HTTPException):
+            safe_options("talents", {"talent_path": "Diamonds"})
+        with self.assertRaises(HTTPException):
+            safe_options("talents", {"unlocked_preset_only": False})
+
+    def test_peanut_and_snail_defaults_expose_exact_free_daily_care_actions(self):
+        peanut = safe_options("peanut", {})
+        self.assertTrue(peanut["water_back_visitors_daily"])
+        self.assertTrue(peanut["free_water_harvest_enabled"])
+        snail = safe_options("snail", {})
+        self.assertTrue(snail["feed_food"])
+        self.assertTrue(snail["give_water"])
+        self.assertTrue(snail["sun_bask"])
+        self.assertTrue(snail["claim_available_only"])
+        self.assertTrue(snail["avoid_premium_purchases"])
+
+    def test_world_map_controls_validate_resource_selection_levels_and_march_limits(self):
+        gather = safe_options("gather_resources", {})
+        self.assertEqual(gather["preferred_tile_level"], 1)
+        self.assertEqual(gather["max_marches"], 1)
+        self.assertTrue(all(gather[key] for key in (
+            "resource_food_enabled", "resource_leaf_enabled",
+            "resource_water_enabled", "resource_fungus_enabled",
+        )))
+        self.assertEqual(safe_options("gather_resources", {"preferred_tile_level": 7, "max_marches": 5})["max_marches"], 5)
+        with self.assertRaises(HTTPException):
+            safe_options("gather_resources", {"max_marches": 6})
+        with self.assertRaises(HTTPException):
+            safe_options("gather_resources", {"resource_food_enabled": False, "resource_leaf_enabled": False,
+                                             "resource_water_enabled": False, "resource_fungus_enabled": False})
+        mantis = safe_options("mantis_gathering", {"min_mantis_level": 3, "max_mantis_level": 8, "max_marches": 4})
+        self.assertEqual((mantis["min_mantis_level"], mantis["max_mantis_level"], mantis["max_marches"]), (3, 8, 4))
+        with self.assertRaises(HTTPException):
+            safe_options("mantis_gathering", {"min_mantis_level": 9, "max_mantis_level": 8})
+        with self.assertRaises(HTTPException):
+            safe_options("mantis_gathering", {"max_marches": 0})
+        with self.assertRaises(HTTPException):
+            safe_options("mantis_gathering", {"prefer_empty_tiles": False})
+        hunt = safe_options("hunt_predator", {"predator_level": 50, "max_marches": 5, "stamina_reserve_floor": 100})
+        self.assertEqual((hunt["predator_level"], hunt["max_marches"], hunt["stamina_reserve_floor"]), (50, 5, 100))
+        with self.assertRaises(HTTPException):
+            safe_options("hunt_predator", {"predator_level": 51})
+        rally = safe_options("host_rally", {"predator_nest_level": 60, "rally_timer": "1 hr"})
+        self.assertEqual((rally["predator_nest_level"], rally["rally_timer"]), (60, "1 hr"))
+        with self.assertRaises(HTTPException):
+            safe_options("host_rally", {"rally_timer": "2 hr"})
+
+    def test_alliance_hub_event_sweep_and_shop_defaults_are_safe_and_optional(self):
+        self.assertEqual(len(CATALOG), 34)
+        self.assertEqual(list(CATALOG).index("mechanical_workshop") + 1, 29)
+        self.assertEqual(list(CATALOG).index("insect_farm") + 1, 30)
+        self.assertIn("alliance_hub", CATALOG)
+        self.assertIn("alliance_shop", CATALOG)
+        self.assertIn("event_center_sweep", CATALOG)
+        shop = safe_options("alliance_shop", {})
+        self.assertFalse(shop["coin_purchase_enabled"])
+        self.assertEqual(shop["max_daily_coin_spend"], 0)
+        self.assertTrue(shop["free_claims_enabled"])
+        selected = safe_options("alliance_shop", {
+            "coin_purchase_enabled": True,
+            "coin_purchase_item": "T1 Gear Upgrade Material",
+            "max_daily_coin_spend": 1000,
+        })
+        self.assertTrue(selected["coin_purchase_enabled"])
+        self.assertEqual(selected["max_daily_coin_spend"], 1000)
+        with self.assertRaises(HTTPException):
+            safe_options("alliance_shop", {"coin_purchase_item": "Diamond Bundle"})
+        with self.assertRaises(HTTPException):
+            safe_options("alliance_shop", {"max_daily_coin_spend": -1})
+
+    def test_arena_and_daily_quest_defaults_and_locked_spend_guards(self):
+        self.assertEqual(len(CATALOG), 34)
+        arena = safe_options("arena", {})
+        self.assertTrue(arena["queen_legion_war_enabled"])
+        self.assertTrue(arena["specialized_duel_enabled"])
+        self.assertFalse(arena["queen_legion_combat_enabled"])
+        self.assertTrue(arena["exchange_shop_free_token_only"])
+        daily = safe_options("daily_quest", {})
+        self.assertTrue(daily["claim_milestone_chests"])
+        self.assertTrue(daily["block_diamond_spend"])
+        self.assertTrue(daily["skip_buy_box"])
+        with self.assertRaises(HTTPException):
+            safe_options("arena", {"exchange_shop_free_token_only": False})
+        with self.assertRaises(HTTPException):
+            safe_options("daily_quest", {"block_diamond_spend": False})
+        with self.assertRaises(HTTPException):
+            safe_options("daily_quest", {"skip_buy_box": False})
+
+    def test_four_barracks_options_and_quiz_ocr_confidence_are_validated(self):
+        self.assertEqual(len(CATALOG), 34)
+        train_defaults = safe_options("train_ants", {})
+        self.assertEqual(
+            train_ants_barracks(train_defaults),
+            [
+                ("Melee Barracks", "Melee Soldier Habitat", "Highest Unlocked (Auto)"),
+                ("Ranged Barracks", "Ranged Soldier Habitat", "Highest Unlocked (Auto)"),
+                ("Haste Barracks", "Haste Soldier Habitat", "Highest Unlocked (Auto)"),
+                ("Mover Barracks", "Mover Habitat", "Highest Unlocked (Auto)"),
+            ],
+        )
+        custom = safe_options("train_ants", {
+            "melee_barracks_enabled": False,
+            "ranged_barracks_enabled": True,
+            "ranged_barracks_tier": "T14",
+            "haste_barracks_enabled": True,
+            "haste_barracks_tier": "T8",
+            "mover_barracks_enabled": False,
+        })
+        self.assertEqual(
+            train_ants_barracks(custom),
+            [
+                ("Ranged Barracks", "Ranged Soldier Habitat", "T14"),
+                ("Haste Barracks", "Haste Soldier Habitat", "T8"),
+            ],
+        )
+
+        # Existing saved profiles using troop_type/troop_tier retain their selection.
+        legacy = safe_options("train_ants", {"troop_type": "Mover", "troop_tier": "T14"})
+        self.assertEqual(
+            train_ants_barracks(legacy),
+            [("Mover Barracks", "Mover Habitat", "T14")],
+        )
+
         hatch = safe_options("hatch_special_ants", {"hatch_tier": "Superior"})
         self.assertEqual(hatch["hatch_tier"], "Superior")
         daisy = safe_options("daisy", {"daisy_resource": "Fungi"})
@@ -63,17 +295,22 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(talents["talent_path"], "Combat")
         gather = safe_options("gather_resources", {"preferred_tile_level": 7})
         self.assertEqual(gather["preferred_tile_level"], 7)
-        quiz = safe_options("in_game_quiz", {"minimum_ocr_confidence": 1.0})
-        self.assertEqual(quiz["minimum_ocr_confidence"], 1.0)
+
+        quiz_default = safe_options("in_game_quiz", {})
+        self.assertEqual(quiz_default["minimum_ocr_confidence"], 0.80)
+        quiz = safe_options("in_game_quiz", {"minimum_ocr_confidence": 0.9})
+        self.assertEqual(quiz["minimum_ocr_confidence"], 0.9)
 
         invalid = [
-            ("train_ants", {"troop_tier": "T15"}),
+            ("train_ants", {"melee_barracks_tier": "T15"}),
+            ("train_ants", {"ranged_barracks_tier": "T0"}),
+            ("train_ants", {"haste_barracks_enabled": "yes"}),
             ("train_ants", {"troop_type": "Magic"}),
             ("hatch_special_ants", {"hatch_tier": "Elite"}),
             ("daisy", {"daisy_resource": "Gold"}),
             ("talents", {"talent_path": "Premium"}),
             ("gather_resources", {"preferred_tile_level": 8}),
-            ("in_game_quiz", {"minimum_ocr_confidence": 0.99}),
+            ("in_game_quiz", {"minimum_ocr_confidence": 0.79}),
         ]
         for key, options in invalid:
             with self.subTest(key=key, options=options):
@@ -81,7 +318,7 @@ class AutomationTests(unittest.TestCase):
                     safe_options(key, options)
                 self.assertEqual(getattr(caught.exception, "status_code", None), 422)
 
-    def test_unassigned_ldplayer_can_load_and_save_its_own_27_routine_profile(self):
+    def test_unassigned_ldplayer_can_load_and_save_its_own_28_routine_profile(self):
         instance=self.client.post("/api/instances",headers=self.headers,json={"name":"[LD9] Ants052026"}).json()
         with connect() as db:
             db.execute("""UPDATE android_instances SET emulator_engine='LDPlayer',
@@ -90,14 +327,14 @@ class AutomationTests(unittest.TestCase):
         url="/api/instances/"+instance["id"]+"/routines"
         initial=self.client.get(url,headers=self.headers)
         self.assertEqual(initial.status_code,200,initial.text)
-        self.assertEqual(initial.json()["routine_count"],27)
+        self.assertEqual(initial.json()["routine_count"],34)
         self.assertEqual(initial.json()["nest_id"],"instance:"+instance["id"])
         with connect() as db:
             persisted=db.execute("SELECT COUNT(*) AS total FROM nest_routine_profiles WHERE nest_id=?",
                                   ("instance:"+instance["id"],)).fetchone()["total"]
             rules=db.execute("SELECT COUNT(*) AS total FROM nest_execution_rules WHERE nest_id=?",
                              ("instance:"+instance["id"],)).fetchone()["total"]
-        self.assertEqual(persisted,27)
+        self.assertEqual(persisted,34)
         self.assertEqual(rules,1)
         saved=self.client.put(url,headers=self.headers,json={"routines":[{
             "routine_key":"daily_login_rewards","enabled":True,"cooldown_hours":6,"sub_options":{}
@@ -107,6 +344,51 @@ class AutomationTests(unittest.TestCase):
         routine=next(item for item in profile["routines"] if item["routine_key"]=="daily_login_rewards")
         self.assertTrue(routine["enabled"])
         self.assertEqual(routine["cooldown_hours"],6)
+
+    def test_non_ldplayer_instance_can_load_and_save_its_own_28_routine_profile(self):
+        instance = self.client.post(
+            "/api/instances", headers=self.headers, json={"name": "SM-G973N"},
+        ).json()
+        with connect() as db:
+            db.execute(
+                "UPDATE android_instances SET emulator_engine='Android Device',emulator_index=NULL WHERE id=?",
+                (instance["id"],),
+            )
+
+        url = "/api/instances/" + instance["id"] + "/routines"
+        initial = self.client.get(url, headers=self.headers)
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()["routine_count"], 34)
+        self.assertEqual(initial.json()["nest_id"], "instance:" + instance["id"])
+
+        saved = self.client.put(url, headers=self.headers, json={"routines": [{
+            "routine_key": "daily_login_rewards",
+            "enabled": True,
+            "cooldown_hours": 6,
+            "sub_options": {},
+        }]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        profile = self.client.get(url, headers=self.headers).json()
+        routine = next(item for item in profile["routines"]
+                       if item["routine_key"] == "daily_login_rewards")
+        self.assertTrue(routine["enabled"])
+        self.assertEqual(routine["cooldown_hours"], 6)
+
+    def test_non_ldplayer_routine_profile_editing_does_not_enable_bot_execution(self):
+        instance = self.client.post(
+            "/api/instances", headers=self.headers, json={"name": "SM-G973N"},
+        ).json()
+        with connect() as db:
+            db.execute(
+                "UPDATE android_instances SET emulator_engine='Android Device',status='online' WHERE id=?",
+                (instance["id"],),
+            )
+        started = self.client.post(
+            "/api/instances/" + instance["id"] + "/start-bot",
+            headers=self.headers,
+        )
+        self.assertEqual(started.status_code, 409)
+        self.assertIn("Direct routine automation", started.json()["detail"])
 
     def test_start_bot_works_without_nest_assignment_when_instance_profile_exists(self):
         instance=self.client.post("/api/instances",headers=self.headers,json={"name":"[LD9] Standalone"}).json()
@@ -166,11 +448,12 @@ class AutomationTests(unittest.TestCase):
             "block_all_diamond_confirmation_prompts":True,
             "strict_occupied_tile_guard":True
         }
+        expected=safe_execution_rules(rules)
         saved=self.client.put("/api/nests/nest-1/routines",headers=self.headers,json={"execution_rules":rules})
         self.assertEqual(saved.status_code,200)
-        self.assertEqual(saved.json()["execution_rules"],rules)
+        self.assertEqual(saved.json()["execution_rules"],expected)
         fetched=self.client.get("/api/nests/nest-1/routines",headers=self.headers).json()
-        self.assertEqual(fetched["execution_rules"],rules)
+        self.assertEqual(fetched["execution_rules"],expected)
 
     def test_execution_rules_cannot_disable_hard_safety_locks(self):
         for key in ("block_all_diamond_confirmation_prompts","strict_occupied_tile_guard"):
@@ -191,7 +474,7 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(result.status_code,422,rules)
 
     def test_new_routine_guardrails_cannot_be_disabled(self):
-        for key,opts in (("snail",{"avoid_premium_purchases":False}),("peanut",{"block_paid_actions":False}),("pheromone",{"respect_daily_cap":False}),("dark_cavern",{"require_confirmation":False}),("in_game_quiz",{"require_human_confirmation":False})):
+        for key,opts in (("snail",{"avoid_premium_purchases":False}),("peanut",{"block_paid_actions":False}),("pheromone",{"respect_daily_cap":False}),("dark_cavern",{"require_confirmation":False}),("in_game_quiz",{"verified_answer_lookup_only":False})):
             result=self.set_rule(key,opts)
             self.assertEqual(result.status_code,422,key)
     def test_tile_guard_cannot_be_disabled(self):
@@ -238,7 +521,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(result.status_code,200)
         self.assertTrue(result.json()["matched"])
         self.assertEqual(result.json()["answer"],"Leafcutter ant")
-        self.assertTrue(result.json()["require_human_confirmation"])
+        self.assertFalse(result.json()["require_human_confirmation"])
     def test_network_guard_pauses_slot_and_scheduler(self):
         inst=self.online();self.set_rule("daily_login_rewards")
         token=inst["heartbeat_token"]

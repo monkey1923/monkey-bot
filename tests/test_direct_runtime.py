@@ -12,9 +12,15 @@ from app.auto_harvester import AutoHarvester, canonical_button_label
 from app.runtime_worker import (
     DirectADBExecutor,
     has_diamond_purchase_prompt,
+    next_sleep_start,
+    quiz_question_confidence_ok,
     routine_action_plan,
     shield_timer_seconds,
     tile_is_verified_empty,
+    routine_talent_tree,
+    parse_compact_amount,
+    parse_upgrade_resource_requirements,
+    building_upgrade_precheck,
 )
 from app.rotation_scheduler import RotationScheduler
 
@@ -74,10 +80,29 @@ class DirectRuntimeSafetyTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(canonical_button_label(text), label)
 
+    def test_exact_nest_building_arena_and_daily_quest_labels_are_canonical(self):
+        from app.auto_explorer import BUILDING_EXPLORATION_TARGETS, DAILY_QUEST_TASKS, ARENA_MODES
+
+        for label in BUILDING_EXPLORATION_TARGETS:
+            with self.subTest(building=label):
+                self.assertEqual(canonical_button_label(label), label)
+        for label in (*ARENA_MODES, "Exchange Shop", "Daily Quest"):
+            with self.subTest(label=label):
+                self.assertEqual(canonical_button_label(label), label)
+        for task in DAILY_QUEST_TASKS:
+            for alias in task["aliases"]:
+                with self.subTest(task=alias):
+                    expected = alias if alias == "Alliance Shop" else task["label"]
+                    self.assertEqual(canonical_button_label(alias), expected)
+        self.assertEqual(canonical_button_label("120 pts"), "Milestone 120")
+        self.assertEqual(canonical_button_label("Buy box x1"), "Buy Box")
+
     def test_diamond_prompt_is_hard_blocked_and_empty_tile_proof_is_required(self):
         self.assertTrue(has_diamond_purchase_prompt("Confirm spend 500 Diamonds"))
         self.assertTrue(has_diamond_purchase_prompt("Buy pack with 💎"))
         self.assertFalse(has_diamond_purchase_prompt("Diamonds: 500"))
+        self.assertFalse(has_diamond_purchase_prompt("Buy box x1"))
+        self.assertFalse(has_diamond_purchase_prompt("Buy box x1 • Diamonds: 500"))
         self.assertTrue(tile_is_verified_empty("Tile is Unoccupied"))
         self.assertTrue(tile_is_verified_empty("Empty tile"))
         self.assertFalse(tile_is_verified_empty("Tile Occupied"))
@@ -97,14 +122,201 @@ class DirectRuntimeSafetyTests(unittest.TestCase):
         self.assertIsNone(routine_action_plan("dark_cavern", {}, "Dark Cavern"))
         self.assertIsNone(routine_action_plan("in_game_quiz", {}, "Question"))
         self.assertIsNone(routine_action_plan("host_rally", {}, "Rally"))
-        self.assertEqual(
-            routine_action_plan("train_ants", {"troop_tier": "T14", "troop_type": "Mover"}),
-            [("Train",), ("T14",), ("Mover",), ("Train",)],
-        )
+        # Training is routed through the dedicated four-barracks OCR executor.
+        self.assertIsNone(routine_action_plan("train_ants", {
+            "melee_barracks_enabled": True,
+            "melee_barracks_tier": "Highest Unlocked (Auto)",
+        }))
         self.assertEqual(
             routine_action_plan("gather_resources", {"preferred_tile_level": 7, "collection_tile_guard": True}),
             [("Level 7",), ("Gather", "March")],
         )
+
+    def test_talent_task_mapping_matches_economy_balance_and_combat_categories(self):
+        self.assertEqual(routine_talent_tree("building_upgrading"), "Economy")
+        self.assertEqual(routine_talent_tree("research"), "Economy")
+        self.assertEqual(routine_talent_tree("gather_resources"), "Economy")
+        self.assertEqual(routine_talent_tree("train_ants"), "Balance")
+        self.assertEqual(routine_talent_tree("heal_wounded"), "Balance")
+        for key in ("hunt_predator", "host_rally", "join_rally", "arena", "dark_cavern"):
+            with self.subTest(routine=key):
+                self.assertEqual(routine_talent_tree(key), "Combat")
+        self.assertIsNone(routine_talent_tree("daily_login_rewards"))
+
+    def test_compact_upgrade_amount_parser_handles_kmb_and_rejects_ambiguous_values(self):
+        self.assertEqual(parse_compact_amount("1.2K"), 1200)
+        self.assertEqual(parse_compact_amount("3.4M"), 3_400_000)
+        self.assertEqual(parse_compact_amount("2B"), 2_000_000_000)
+        self.assertEqual(parse_compact_amount("12,345"), 12345)
+        self.assertIsNone(parse_compact_amount("1.2M gold"))
+        self.assertIsNone(parse_compact_amount("—"))
+
+    def test_building_upgrade_precheck_requires_all_base_resources_and_visible_special_materials(self):
+        text = (
+            "Food: 1.2M/1M Leaf: 600K/500K Water: 400K/300K Fungus: 12K/10K "
+            "Queen Blueprint: 3/2 Battle Badge: 2/1 Mutant Spore: 5/3"
+        )
+        parsed = parse_upgrade_resource_requirements(text)
+        self.assertTrue(parsed["complete"])
+        self.assertEqual(parsed["requirements"]["Queen Blueprint"], {"have": 3, "need": 2})
+        self.assertEqual(parsed["requirements"]["Battle Badge"], {"have": 2, "need": 1})
+        self.assertEqual(parsed["requirements"]["Mutant Spore"], {"have": 5, "need": 3})
+        self.assertEqual(
+            parse_upgrade_resource_requirements(
+                "Food: 500K/1M Leaf: 600K/500K Water: 400K/300K Fungus: 12K/10K"
+            )["shortages"],
+            ["Food"],
+        )
+        self.assertIn(
+            "Queen Blueprint",
+            parse_upgrade_resource_requirements(
+                "Food: 1M/1M Leaf: 1M/1M Water: 1M/1M Fungus: 1M/1M Queen Blueprint"
+            )["missing"],
+        )
+
+    def test_building_upgrade_precheck_fails_closed_when_color_is_red_or_unverified(self):
+        from PIL import Image
+        resources = ("Food", "Leaf", "Water", "Fungus", "Queen Blueprint")
+        text = (
+            "Food: 1.2M/1M Leaf: 600K/500K Water: 400K/300K Fungus: 12K/10K "
+            "Queen Blueprint: 3/2"
+        )
+        regions = [
+            {"label": label, "left": 0, "top": index * 32, "width": 60, "height": 16, "confidence": 99}
+            for index, label in enumerate(resources)
+        ]
+        image = Image.new("RGB", (240, 180), "black")
+        clean = building_upgrade_precheck(text, image, regions)
+        self.assertTrue(clean["ok"], clean)
+        for x in range(8, 32):
+            for y in range(66, 70):
+                image.putpixel((x, y), (255, 0, 0))
+        red = building_upgrade_precheck(text, image, regions)
+        self.assertFalse(red["ok"])
+        self.assertIn("Water", red["red_shortages"])
+        unverified = building_upgrade_precheck(text, image, regions[:-1])
+        self.assertFalse(unverified["ok"])
+        self.assertIn("Queen Blueprint", unverified["unverified_color"])
+
+    def test_train_ants_auto_tier_selects_highest_visible_unlocked_tier(self):
+        executor=DirectADBExecutor(harvester=object())
+        inspection={"regions":[
+            {"label":"T14","left":100,"top":100,"width":50,"height":30,"confidence":99},
+            {"label":"T13","left":100,"top":160,"width":50,"height":30,"confidence":99},
+            {"label":"T12","left":100,"top":220,"width":50,"height":30,"confidence":99},
+        ]}
+        tier,region=executor._training_tier_region(inspection,"Highest Unlocked (Auto)")
+        self.assertEqual(tier,"T14")
+        self.assertEqual(region["label"],"T14")
+
+    def test_train_ants_auto_tier_skips_explicitly_locked_rows(self):
+        executor=DirectADBExecutor(harvester=object())
+        inspection={"regions":[
+            {"label":"T14","left":100,"top":100,"width":50,"height":30,"confidence":99},
+            {"label":"Locked","left":160,"top":108,"width":45,"height":20,"confidence":99},
+            {"label":"T13","left":100,"top":160,"width":50,"height":30,"confidence":99},
+        ]}
+        tier,region=executor._training_tier_region(inspection,"Highest Unlocked (Auto)")
+        self.assertEqual(tier,"T13")
+        self.assertEqual(region["label"],"T13")
+        self.assertIsNone(executor._training_tier_region(inspection,"T14"))
+
+    def test_next_sleep_start_handles_after_midnight_windows(self):
+        from datetime import datetime, timezone
+        before_midnight=datetime(2026,12,11,23,58,tzinfo=timezone.utc)
+        self.assertEqual(
+            next_sleep_start(before_midnight,"00:02"),
+            datetime(2026,12,12,0,2,tzinfo=timezone.utc),
+        )
+        just_after_midnight=datetime(2026,12,12,0,0,tzinfo=timezone.utc)
+        self.assertEqual(
+            next_sleep_start(just_after_midnight,"00:02"),
+            datetime(2026,12,12,0,2,tzinfo=timezone.utc),
+        )
+        after_start=datetime(2026,12,12,0,5,tzinfo=timezone.utc)
+        self.assertEqual(
+            next_sleep_start(after_start,"00:02"),
+            datetime(2026,12,13,0,2,tzinfo=timezone.utc),
+        )
+
+    def test_pre_sleep_shield_check_is_read_only_and_never_spends(self):
+        from unittest.mock import patch
+        executor=DirectADBExecutor(harvester=object())
+        executor._capture_inspection=lambda *_args: {"text":"Peace Shield expires in 2h"}
+        with patch("app.runtime_worker.record_execution_log") as log:
+            result=executor._execute_pre_sleep_shield_check(
+                {"routine_key":"shield"},{"id":"slot-1"},{},
+                "adb.exe","127.0.0.1:5555",
+            )
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["tap_count"],0)
+        self.assertEqual(result["shield_seconds_remaining"],7200)
+        log.assert_called_once()
+        self.assertIn("no control was tapped",log.call_args.args[-1].lower())
+
+    def test_kill_event_shield_watch_only_taps_a_visible_free_bubble_and_verifies_timer(self):
+        from unittest.mock import patch
+        executor=DirectADBExecutor(harvester=object())
+        region={"label":"Free","left":10,"top":10,"width":60,"height":20,"confidence":99}
+        executor._capture_inspection=lambda *_args: {
+            "text":"Peace Shield expires in 10m • Free Peace Shield",
+            "regions":[region],
+        }
+        executor._best_region=lambda *_args: region
+        def tap_free(_instance_id,_routine,_adb_path,_adb_serial,_inspection,_region,taps,_stop_event):
+            taps.append({"label":"Free"})
+            return {"text":"Peace Shield expires in 8h","regions":[]}
+        executor._tap_verified_region=tap_free
+        stop_event=threading.Event()
+        rules={"under_attack_override":{
+            "enabled":True,"auto_bubble":True,"pause_outbound_marches":True,
+            "shield_threshold_minutes":15,
+        }}
+        with patch("app.runtime_worker._pause_outbound_for_emergency") as pause, \
+             patch("app.runtime_worker.record_execution_log") as log:
+            result=executor._execute_pre_sleep_shield_check(
+                {"routine_key":"shield"},{"id":"slot-1"},{},
+                "adb.exe","127.0.0.1:5555",routine_label="Shield Watch",
+                rules=rules,stop_event=stop_event,
+            )
+        self.assertTrue(result["verified"])
+        self.assertTrue(result["free_bubble_verified"])
+        self.assertEqual(result["tap_count"],1)
+        self.assertEqual(result["shield_seconds_remaining"],8*3600)
+        pause.assert_called_once()
+        log.assert_called_once()
+
+    def test_kill_event_shield_watch_pauses_when_no_verified_free_bubble_exists(self):
+        from unittest.mock import patch
+        executor=DirectADBExecutor(harvester=object())
+        executor._capture_inspection=lambda *_args: {
+            "text":"Peace Shield expires in 10m",
+            "regions":[],
+        }
+        rules={"under_attack_override":{
+            "enabled":True,"auto_bubble":True,"pause_outbound_marches":True,
+            "shield_threshold_minutes":15,
+        }}
+        with patch("app.runtime_worker._pause_outbound_for_emergency") as pause, \
+             patch("app.runtime_worker.record_execution_log") as log:
+            with self.assertRaisesRegex(RuntimeError,"No Diamonds were spent"):
+                executor._execute_pre_sleep_shield_check(
+                    {"routine_key":"shield"},{"id":"slot-1"},{},
+                    "adb.exe","127.0.0.1:5555",routine_label="Shield Watch",
+                    rules=rules,stop_event=threading.Event(),
+                )
+        pause.assert_called_once()
+
+    def test_quiz_question_ocr_confidence_uses_configured_floor(self):
+        question="Which ant produces water"
+        regions=[
+            {"label":"Which ant","confidence":91},
+            {"label":"produces","confidence":84},
+            {"label":"water","confidence":80},
+        ]
+        self.assertTrue(quiz_question_confidence_ok(regions,question,80))
+        self.assertFalse(quiz_question_confidence_ok(regions,question,81))
+        self.assertFalse(quiz_question_confidence_ok(regions[:2],question,80))
 
     def test_adb_tap_uses_the_selected_loopback_port_and_exact_coordinates(self):
         executor = DirectADBExecutor(harvester=object(), sleeper=lambda _seconds: None)
@@ -130,6 +342,20 @@ class DirectRuntimeSafetyTests(unittest.TestCase):
             {"regions": [{"label": "Claim", "confidence": 40, "template_score": 0.2}]},
             ("Claim",),
         ))
+
+    def test_extended_spend_guard_blocks_topup_pass_rebate_price_and_gem_spend(self):
+        for screen in (
+            "First Top-up", "Timed Top-Up", "1st Top-up Rebate",
+            "Gene Weekly Pass $4.99", "Spend 100 Diamonds 💎",
+        ):
+            with self.subTest(screen=screen):
+                self.assertTrue(has_diamond_purchase_prompt(screen))
+        self.assertFalse(has_diamond_purchase_prompt("Alliance Coin 5,000"))
+        self.assertFalse(has_diamond_purchase_prompt("Buy box x1"))
+
+    def test_arena_and_daily_quest_use_stateful_dedicated_executors(self):
+        self.assertIsNone(routine_action_plan("arena", {}, "Arena"))
+        self.assertIsNone(routine_action_plan("daily_quest", {}, "Daily Quest"))
 
     def test_rotation_rejects_concurrency_outside_one_to_six(self):
         scheduler = RotationScheduler(slot_runner=lambda *_args: {"state": "completed"})
