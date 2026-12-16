@@ -50,17 +50,21 @@ class ShowdownStore:
             db.execute("INSERT INTO sd_pending VALUES (?,?,?,?,?,?)",
                        (*key.values(), quest, previous, expected))
 
-    def confirm_submission(self, key, observed_points, active_quest_cleared):
+    def confirm_submission(self, key, observed_points, active_quest_cleared, *, state=None, alliance=None):
         if active_quest_cleared is not True or type(observed_points) is not int:
             return False
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT previous,expected FROM sd_pending WHERE owner=? AND nest=? AND event=?", key.values()).fetchone()
-            if not row or observed_points < sum(row):
+            row = db.execute("SELECT previous,expected,quest FROM sd_pending WHERE owner=? AND nest=? AND event=?", key.values()).fetchone()
+            if not row or observed_points < row[0] + row[1]:
                 return False
             db.execute("""INSERT INTO sd_progress VALUES (?,?,?,?)
                 ON CONFLICT(owner,nest,event) DO UPDATE SET points=max(points,excluded.points)""",
                        (*key.values(), observed_points))
+            if state is not None and alliance is not None:
+                db.execute("""DELETE FROM sd_reservations WHERE state=? AND alliance=?
+                    AND event=? AND quest=? AND nest=?""",
+                    (state, alliance, key.event, row[2], key.nest))
             db.execute("DELETE FROM sd_pending WHERE owner=? AND nest=? AND event=?", key.values())
             return True
 
