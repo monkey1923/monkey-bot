@@ -21,7 +21,7 @@ class ShowdownController:
 
     def plan(self, *, key, state, alliance, settings, identity_verified,
              elapsed_hours, event_ended, rewards_available, personal_points,
-             attempts, alliance_points, active=None, quests=(), visible_phases=()):
+             attempts, alliance_points, active=None, quests=(), visible_phases=(), active_slot_verified=False):
         # Identity verification must include owner, nest, state, alliance and event.
         phase = event_phase(elapsed_hours, event_ended=event_ended,
                             rewards_available=rewards_available)
@@ -33,7 +33,7 @@ class ShowdownController:
                                visible_phases=visible_phases,
                                recorded_claims=saved.get("claimed_phases", ()))
         pending = saved.get("pending")
-        if (identity_verified is True and pending and active is None
+        if (identity_verified is True and pending and active is None and active_slot_verified is True
                 and type(personal_points) is int
                 and phase in (Phase.QUESTS, Phase.LATE_QUESTS)):
             if self.store.confirm_submission(key, personal_points, True,
@@ -46,4 +46,4 @@ class ShowdownController:
                            enabled=settings.quests_enabled, personal_points=personal_points,
                            attempts=attempts, active=active,
                            pending=PendingSubmission(*pending) if pending else None,
-                           quests=quests, reserved_ids=reserved, target=settings.target)
+                           quests=quests if active_slot_verified is True else (), reserved_ids=reserved, target=settings.target)
