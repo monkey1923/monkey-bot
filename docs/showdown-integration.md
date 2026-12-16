@@ -14,7 +14,7 @@ This branch adds decision logic, persistence, reward selection and worker interf
 - Display persisted progress as observations, not live readings.
 
 ## Validation
-Run python -m pytest tests/test_showdown_policy.py tests/test_showdown_workflow.py tests/test_showdown_controller.py.
+Run `python -m pytest tests -k showdown` from the repository root. This includes the six standalone Showdown test modules (55 prepared cases). Results have not yet been verified.
 Add adapter and integration tests before enabling live actions. Verify one nest first, then multiple nests sharing an alliance board, then separate alliances. Test restart, uncertain acceptance, uncertain submission, shuffled reward positions and event rollover.
 
 No live gameplay validation has been completed on this branch. Do not enable by default. Existing main runtime and dashboard remain the integration owner's responsibility.
