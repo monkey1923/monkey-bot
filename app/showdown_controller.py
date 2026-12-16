@@ -33,6 +33,12 @@ class ShowdownController:
                                visible_phases=visible_phases,
                                recorded_claims=saved.get("claimed_phases", ()))
         pending = saved.get("pending")
+        if (identity_verified is True and pending and active is None
+                and type(personal_points) is int
+                and phase in (Phase.QUESTS, Phase.LATE_QUESTS)):
+            if self.store.confirm_submission(key, personal_points, True,
+                                             state=state, alliance=alliance):
+                pending = None
         reserved = self.reservations.reserved_ids(state=state, alliance=alliance,
                                                    event=key.event) if identity_verified is True else ()
         # Never replace a fresh screen reading with cached points.
