@@ -19,7 +19,10 @@ def test_next_quest_after_restart(tmp_path):
                 quests=[Quest("second", "training", 240, True, True, 1)])
     assert controller.plan(**args, personal_points=0).action is Action.VERIFY_POINTS
     assert reservations.reserved_ids(**scope) == {"first"}
-    decision = controller.plan(**args, personal_points=240)
+    controller.plan(**args, personal_points=240)
+    assert store.load(key)["pending"] is not None
+    assert reservations.reserved_ids(**scope) == {"first"}
+    decision = controller.plan(**args, personal_points=240, active_slot_verified=True)
     assert decision.action is Action.ACCEPT
     assert decision.quest_id == "second"
     assert store.load(key)["pending"] is None
