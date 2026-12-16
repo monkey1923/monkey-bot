@@ -32,6 +32,9 @@ class ShowdownController:
                                alliance_points=alliance_points,
                                visible_phases=visible_phases,
                                recorded_claims=saved.get("claimed_phases", ()))
+        if (identity_verified is True and type(personal_points) is int
+                and personal_points >= 0 and phase in (Phase.QUESTS, Phase.LATE_QUESTS)):
+            self.store.observe_points(key, personal_points)
         pending = saved.get("pending")
         if (identity_verified is True and pending and active is None and active_slot_verified is True
                 and type(personal_points) is int
