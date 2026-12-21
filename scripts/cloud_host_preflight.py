@@ -1,4 +1,5 @@
 """Read-only Linux cloud host readiness checks; no provisioning or secrets."""
+import argparse
 import json
 import os
 import platform
@@ -7,14 +8,16 @@ import sys
 from pathlib import Path
 
 
-def evaluate(*, linux, kvm_access, qemu, adb, memory_mib, disk_mib):
+def evaluate(*, linux, kvm_access, qemu, adb, memory_mib, disk_mib, min_memory_mib=4096, min_disk_mib=20480):
+    if min_memory_mib <= 0 or min_disk_mib <= 0:
+        raise ValueError("Resource thresholds must be positive")
     checks = {
         "linux": linux,
         "kvm_access": kvm_access,
         "qemu": qemu,
         "adb": adb,
-        "memory_budget": memory_mib >= 4096,
-        "disk_budget": disk_mib >= 20480,
+        "memory_budget": memory_mib >= min_memory_mib,
+        "disk_budget": disk_mib >= min_disk_mib,
     }
     return {"checks": checks, "ready_for_boot_test": all(checks.values()),
             "available_memory_mib": memory_mib, "free_disk_mib": disk_mib}
@@ -30,9 +33,22 @@ def available_memory_mib():
     return 0
 
 
+def positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--min-memory-mib", type=positive_int, default=4096)
+    parser.add_argument("--min-disk-mib", type=positive_int, default=20480)
+    args = parser.parse_args()
     linux = platform.system() == "Linux"
     result = evaluate(
+        min_memory_mib=args.min_memory_mib,
+        min_disk_mib=args.min_disk_mib,
         linux=linux,
         kvm_access=linux and os.access("/dev/kvm", os.R_OK | os.W_OK),
         qemu=bool(shutil.which("qemu-system-x86_64")),
@@ -40,6 +56,7 @@ def main():
         memory_mib=available_memory_mib() if linux else 0,
         disk_mib=shutil.disk_usage(Path.cwd()).free // (1024 * 1024),
     )
+    result["thresholds_mib"] = {"memory": args.min_memory_mib, "disk": args.min_disk_mib}
     print(json.dumps(result, indent=2))
     return 0 if result["ready_for_boot_test"] else 1
 
