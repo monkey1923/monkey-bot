@@ -40,10 +40,20 @@ def positive_int(value):
     return number
 
 
+def apply_kvm_probe(result, probe_result):
+    """Require a successful functional probe when explicitly requested."""
+    result["kvm_probe"] = probe_result
+    result["checks"]["kvm_functional"] = probe_result.get("ready") is True
+    result["ready_for_boot_test"] = all(result["checks"].values())
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--min-memory-mib", type=positive_int, default=4096)
     parser.add_argument("--min-disk-mib", type=positive_int, default=20480)
+    parser.add_argument("--probe-kvm", action="store_true",
+                        help="Create and immediately release an empty KVM VM")
     args = parser.parse_args()
     linux = platform.system() == "Linux"
     result = evaluate(
@@ -57,6 +67,14 @@ def main():
         disk_mib=shutil.disk_usage(Path.cwd()).free // (1024 * 1024),
     )
     result["thresholds_mib"] = {"memory": args.min_memory_mib, "disk": args.min_disk_mib}
+    if args.probe_kvm:
+        if __package__:
+            from .cloud_kvm_probe import probe
+        else:
+            from cloud_kvm_probe import probe
+        apply_kvm_probe(result, probe())
+    else:
+        result["kvm_probe"] = {"stage": "not_requested"}
     print(json.dumps(result, indent=2))
     return 0 if result["ready_for_boot_test"] else 1
 
