@@ -67,7 +67,7 @@ jobs:
           python -m py_compile app/linux_desktop_launcher.py app/multiplayer_launcher.py
           python -m compileall -q app scripts tests
       - name: Set up Node.js for dashboard syntax checks
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Check dashboard JavaScript syntax
@@ -140,7 +140,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.lock
       - name: Set up Node.js for dashboard tests
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Test harvest gallery change detection
