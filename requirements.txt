@@ -6,7 +6,7 @@
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 Pillow>=10.0,<12.0
-psutil>=5.9,<8
+psutil>=7.2.2,<8
 keyring>=25,<26
 # Single OpenCV build: headless only (provides the cv2 module).
 # rapidocr 3.x also declares opencv-python-headless, so no GUI build is
