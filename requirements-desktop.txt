@@ -3,7 +3,7 @@
 # are CI/contributor tools and must not land on a user machine.
 -r requirements.txt
 # Optional desktop chrome. pywebview supplies a native window; Edge/Chrome app mode is the fallback.
-pywebview>=5.4,<6
+pywebview>=6.2.1,<7
 # Optional OCR wrapper. The Tesseract OCR executable is separate:
 # install_windows.ps1 optionally installs it via winget
 # (UB-Mannheim.TesseractOCR, non-fatal) and install_linux.sh via apt;
