@@ -3,7 +3,7 @@
 # requirements-runtime.lock with --no-deps, constrained by
 # requirements.lock + constraints.txt. Bump a version here only together
 # with regenerating both locks (see docs/INSTALL.md).
-fastapi>=0.115,<1.0
+fastapi>=0.168.4,<1.0
 uvicorn[standard]>=0.30,<1.0
 Pillow>=10.0,<12.0
 psutil>=5.9,<8
