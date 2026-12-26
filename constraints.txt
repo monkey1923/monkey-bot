@@ -12,7 +12,7 @@
 # runtime lock omits it entirely so user PCs get the single headless
 # build. Do not bump either line to OpenCV 5.x without testing routine
 # vision against it first.
-opencv-python==4.14.0.94
+opencv-python==5.1.0.95
 opencv-python-headless==4.14.0.94
 onnxruntime==1.32.0
 rapidocr==3.10.1
