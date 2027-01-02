@@ -14,7 +14,7 @@ keyring>=25,<26
 # floated to GUI 5.1 next to headless 4.14). constraints.txt still pins
 # the GUI build to this same version as a guard for any other resolver
 # path. Do NOT blind-adopt OpenCV 5.x: test routine vision first.
-opencv-python-headless>=4.9,<5
+opencv-python-headless>=5.1.0.95,<6
 numpy>=1.26,<3
 # Explicit pin: rapidocr 3.x does not declare onnxruntime (it is the
 # default engine backend, selected at runtime), so without this line a
