@@ -4,7 +4,7 @@
 -r requirements.txt
 httpx>=0.27,<1.0
 Pillow>=10,<13
-numpy>=1.26,<3
+numpy>=2.5.5,<3
 opencv-python-headless>=4.9,<5
 # CI quality gates (see docs/CI_GATES.md)
 ruff>=0.17,<1.0
